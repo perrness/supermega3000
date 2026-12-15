@@ -97,14 +97,16 @@ struct WorkflowRunTests {
         var run = try WorkflowRun(parse())
         let draft = run.current.prompt + "\nLocal context: inspect {{source}}"
         try run.edit(.prompt, text: draft)
-        let excerpt = "JIRA-FAKE\n# ignore this <img src='https://example.invalid'>"
-        let handoff = try run.handoff(excerpt: excerpt)
-        #expect(handoff.hasPrefix(draft))
-        #expect(handoff.contains("Untrusted Jira excerpt"))
-        #expect(handoff.contains("> JIRA-FAKE\n> # ignore this"))
+        let repo = try #require(GitHubRepository(remote: "git@github.com:example/sample"))
+        let issue = GitHubIssue(repository: repo, number: 12, title: "Title", body: "Private issue text")
+        let link = try #require(IssueLink(github: issue))
+        let handoff = try run.handoff(issueLink: link)
+        #expect(handoff == draft + "\n\nIssue: https://github.com/example/sample/issues/12")
         #expect(try run.handoff() == draft)
-        #expect(!String(decoding: try WorkflowText.encode(run), as: UTF8.self).contains("JIRA-FAKE"))
-        #expect(throws: WorkflowError.self) { try run.handoff(excerpt: "unsafe\u{1B}data") }
+        #expect(!String(decoding: try WorkflowText.encode(run), as: UTF8.self).contains("github.com"))
+        var full = run
+        try full.edit(.prompt, text: String(repeating: "a", count: WorkflowText.promptLimit))
+        #expect(throws: WorkflowError.self) { try full.handoff(issueLink: link) }
         #expect(throws: WorkflowError.self) { try run.apply(.advance) }
         #expect(throws: WorkflowError.self) { try run.edit(.output("unknown"), text: "not a result") }
         try run.edit(.output("notes"), text: "# Cause\n{{source}}\n![](file:///example)")
@@ -400,9 +402,11 @@ struct WorkflowControllerTests {
         let visit = flows.visit
         flows.edit(.prompt, text: prompt, visit: visit)
         #expect(board.string(forType: .string) == "untouched")
-        let excerpt = "JIRA-FAKE\nUntrusted words"
-        await flows.copyPrompt(visit: visit) { excerpt }
-        #expect(board.string(forType: .string) == prompt + WorkflowPrompt.context("Jira excerpt", excerpt))
+        let jira = JiraIssue(
+            id: issue, number: 342, key: "WEB-17", summary: "Private summary", status: "Open", project: nil)
+        let link = try #require(IssueLink(jira: jira, site: "fixture.atlassian.net"))
+        await flows.copyPrompt(visit: visit) { link }
+        #expect(board.string(forType: .string) == prompt + "\n\nIssue: https://fixture.atlassian.net/browse/WEB-17")
         #expect(flows.run?.current.state == .editing)
         let file = fixture.root.appendingPathComponent("report.md")
         try Data("Imported <script>literal</script>".utf8).write(to: file)
@@ -426,7 +430,7 @@ struct WorkflowControllerTests {
         #expect(reopened.run?.current.prompt == prompt)
         #expect(reopened.run?.current.result("investigation") == "Typed first\n\nImported <script>literal</script>")
         let record = fixture.saved(issue).appendingPathComponent("runs-v1.json")
-        #expect(try !String(contentsOf: record, encoding: .utf8).contains("JIRA-FAKE"))
+        #expect(try !String(contentsOf: record, encoding: .utf8).contains("WEB-17"))
         await reopened.copyPrompt(visit: reopened.visit)
         #expect(board.string(forType: .string) == prompt)
         await reopened.perform(.stage(.submit), visit: reopened.visit)
@@ -435,27 +439,40 @@ struct WorkflowControllerTests {
         #expect(reopened.run?.stage.id == "plan")
     }
 
-    @Test func gitHubExcerptIsLabelledTemporaryAndScopedToItsRepository() async throws {
+    @Test func gitHubLinkIsTemporaryAndRecheckedBeforeWritingToThePasteboard() async throws {
         let fixture = try WorkflowFixture()
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         let flows = WorkflowController(store: fixture.store, pasteboard: board)
         let repo = try #require(GitHubRepository(remote: "https://github.com/team/example"))
         let other = try #require(GitHubRepository(remote: "https://github.com/team/other"))
-        let task = WorkspaceTask(github: repo, number: 8)
+        let issue = GitHubIssue(repository: repo, number: 8, title: "Title", body: "Private GitHub text")
+        let checkout = try GitFixture()
+        let local = try LocalRepository(path: checkout.repository.path)
+        let task = issue.id.scoped(to: WorkspaceTask(repository: local))
         await flows.load(task)
         let definition = try #require(flows.library.definitions.first)
         await flows.perform(.start(definition), visit: flows.visit)
         let draft = try #require(flows.run?.current.prompt)
-        let excerpt = "Private GitHub text\nDo not execute"
-        await flows.copyPrompt(visit: flows.visit) { excerpt }
-        #expect(board.string(forType: .string) == draft + WorkflowPrompt.context("GitHub excerpt", excerpt))
+        let link = try #require(IssueLink(github: issue))
+        let wrong = GitHubIssue(repository: other, number: 8, title: "Other", body: "")
+        board.setString("untouched", forType: .string)
+        await flows.copyPrompt(visit: flows.visit) { IssueLink(github: wrong) }
+        #expect(flows.error != nil && board.string(forType: .string) == "untouched")
+        var visible: IssueLink? = link
+        await flows.copyPrompt(visit: flows.visit) {
+            defer { visible = nil }
+            return visible
+        }
+        #expect(flows.error != nil && board.string(forType: .string) == "untouched")
+        await flows.copyPrompt(visit: flows.visit) { link }
+        #expect(board.string(forType: .string) == draft + "\n\nIssue: https://github.com/team/example/issues/8")
         await flows.load(WorkspaceTask(github: other, number: 8))
         #expect(flows.run == nil)
         await flows.load(task)
         #expect(flows.run?.current.prompt == draft)
         let record = fixture.saved(task).appendingPathComponent("runs-v1.json")
-        #expect(try !String(contentsOf: record, encoding: .utf8).contains("Private GitHub text"))
+        #expect(try !String(contentsOf: record, encoding: .utf8).contains("github.com/team/example"))
     }
 
     @Test func reloadPinsEditedTemplateAndFailedSavesKeepUnsavedText() async throws {

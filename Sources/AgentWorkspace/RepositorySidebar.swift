@@ -122,22 +122,32 @@ struct GitHubIssueView: View {
     let issue: GitHubIssue
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text(verbatim: "\(issue.repository.slug) \(issue.key)").bold()
-                    Text("Open").foregroundStyle(.secondary)
-                    Spacer()
-                    if let url = issue.url { Link("View on GitHub", destination: url) }
-                }
-                Text(verbatim: issue.title).font(.title2).textSelection(.enabled)
-                Divider()
-                Text(verbatim: issue.body.isEmpty ? "No description available." : issue.body).textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading).padding(20)
+        IssueReader(
+            issue: issue.id, key: issue.key, title: issue.title, status: "Open",
+            project: issue.repository.slug, url: issue.url
+        ) {
+            GitHubDescription(markdown: issue.body)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.background)
+    }
+}
+
+private struct GitHubDescription: View {
+    let markdown: String
+    @ViewState private var blocks: [IssueBlock]?
+
+    var body: some View {
+        Group {
+            if let blocks {
+                IssueBody(blocks: blocks)
+            } else {
+                ProgressView("Formatting description...").controlSize(.small)
+            }
+        }
+        .task(id: markdown) {
+            // Parse just the selected issue, off the main actor.
+            blocks = nil
+            let parsed = await Task.detached { [markdown] in IssueBlock.markdown(markdown) }.value
+            if !Task.isCancelled { blocks = parsed }
+        }
     }
 }

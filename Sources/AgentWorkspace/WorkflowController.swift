@@ -267,19 +267,19 @@ final class WorkflowController {
         }
     }
 
-    func copyPrompt(visit: UUID, excerpt: () -> String? = { nil }) async {
+    func copyPrompt(visit: UUID, issueLink: () -> IssueLink? = { nil }) async {
         guard self.visit == visit, !busy, run != nil else { return }
         resultCheck = nil
         deciding = true
         defer { deciding = false }
-        let selected = excerpt()
+        let selected = issueLink()
         guard await flush(), self.visit == visit, let snapshot = document else { return }
         do {
             let checked = try await refreshResults(snapshot, visit: visit)
-            guard selected.map({ Data($0.utf8) }) == excerpt().map({ Data($0.utf8) }) else {
-                throw WorkflowError("The issue context changed. Review the prompt again.")
+            guard selected == issueLink(), selected == nil || selected?.source == task.source else {
+                throw WorkflowError("The issue link changed. Review the prompt again.")
             }
-            let text = try checked.handoff(excerpt: selected, source: task.issueSource)
+            let text = try checked.handoff(issueLink: selected)
             let board = pasteboard ?? .general
             board.clearContents()
             guard board.setString(text, forType: .string) else { throw WorkflowError("Could not copy the prompt.") }

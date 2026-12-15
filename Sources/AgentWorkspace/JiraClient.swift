@@ -61,7 +61,7 @@ actor JiraClient {
         var host = site.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if host.hasPrefix("https://") { host.removeFirst(8) }
         if host.hasSuffix("/") { host.removeLast() }
-        guard host.wholeMatch(of: /[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.atlassian\.net/) != nil,
+        guard JiraAccount.isValidSite(host),
             let url = URL(string: "https://\(host)/_edge/tenant_info")
         else { throw JiraError.invalidSite }
         let email = email.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -94,7 +94,17 @@ actor JiraClient {
         struct Page: Decodable {
             struct Row: Decodable {
                 struct Fields: Decodable {
-                    struct Status: Decodable { let name: String? }
+                    struct Status: Decodable {
+                        struct Category: Decodable { let key: String? }
+                        let name: String?
+                        let statusCategory: Category?
+
+                        var completed: Bool {
+                            if let key = statusCategory?.key { return key.lowercased() == "done" }
+                            return ["done", "closed", "resolved", "canceled", "cancelled"].contains(
+                                name?.lowercased() ?? "")
+                        }
+                    }
                     let summary: String?
                     let status: Status?
                     let project: JiraProject.Reference?
@@ -130,13 +140,16 @@ actor JiraClient {
         var next: String?
         repeat {
             var query = [
-                URLQueryItem(name: "jql", value: "assignee = currentUser() ORDER BY updated DESC, key ASC"),
+                URLQueryItem(
+                    name: "jql",
+                    value: "assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC, key ASC"),
                 URLQueryItem(name: "fields", value: "key,summary,status,project,components"),
                 URLQueryItem(name: "maxResults", value: "100"),
             ]
             if let next { query.append(URLQueryItem(name: "nextPageToken", value: next)) }
             let page: Page = try await get("search/jql", access, query)
             for row in page.issues {
+                guard row.fields?.status?.completed != true else { continue }
                 guard let number = UInt64(row.id), number > 0, String(number) == row.id
                 else { throw JiraError.invalidResponse }
                 guard seen.insert(number).inserted else { continue }
@@ -199,9 +212,9 @@ actor JiraClient {
                 URLQueryItem(name: "updateHistory", value: "false"),
             ])
         guard issue.id == String(number) else { throw JiraError.invalidResponse }
-        var value: String?
-        if case .mapped(let id) = criteria { value = issue.fields?[id]?.value }
-        return JiraDetails(description: issue.fields?["description"]?.value, criteria: value)
+        var value: JiraText?
+        if case .mapped(let id) = criteria { value = issue.fields?[id] }
+        return JiraDetails(description: issue.fields?["description"], criteria: value)
     }
 
     func comments(_ number: UInt64, account: JiraAccount, start: Int) async throws -> JiraCommentPage {

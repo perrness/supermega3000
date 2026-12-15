@@ -36,6 +36,10 @@ final class JiraController {
     private(set) var nextComment: Int?
 
     var site: String? { account?.site }
+    var issueLink: IssueLink? {
+        guard let issue, let site else { return nil }
+        return IssueLink(jira: issue, site: site)
+    }
     var hasAssignments: Bool { assignments?.issues.isEmpty == false }
     var criteria: CriteriaField { assignments?.criteria ?? .unmapped }
 

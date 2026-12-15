@@ -55,11 +55,12 @@ See [usage](../README.md#use-a-workflow-optional) and the
   no rich paste, link detection or automatic substitutions. Markdown is
   source, not HTML, executable templates or links to load. Import explicitly
   copies or appends text, never adopts a file path.
-- Only **Copy Prompt** hands off the preview to the pasteboard. An optional
-  Jira or GitHub field is an untrusted suffix, rechecked against current
-  visible context before copying. Its selection is temporary, outside the
-  stored prompt. Quoting isn't protection against a model following bad
-  instructions. Review before manual paste and submission. Workflows don't
+- Only **Copy Prompt** hands off the preview to the pasteboard. **Add Link
+  to Issue** selects a temporary URL built from the current GitHub or Jira
+  issue identity. The controller rechecks the visible link and task after
+  validating the saved results. The URL is appended only to the clipboard
+  copy. The workflow never reads issue body links or embeds provider text.
+  Review before manual paste and submission. Workflows don't
   generate CLI flags, override repository instructions, parse transcripts
   or consume provider state. Model, effort and session policies are advice.
 
@@ -283,8 +284,10 @@ echoing a remote URL or CLI diagnostics.
 Fetch open issues in increments of 50 plus a lookahead row. Bound command
 time and output, recheck the origin after fetching and reject malformed
 records or duplicate numbers. Only the latest request for this checkout
-can publish results. Search and issue text stay in memory. Render plain text
-and build the issue link from the validated slug and positive issue number.
+can publish results. Search and issue text stay in memory. Parse the selected
+description with Foundation's Markdown parser off the main actor. Use block
+and inline presentation intents to populate the native issue reader. Build
+the issue link from the validated slug and positive issue number.
 Neither provider supplies terminal input. Suggested Git names may include
 issue text and are visible before Start.
 
@@ -323,8 +326,10 @@ Remote token revocation remains the user's responsibility.
 
 ### Reading issues
 
-- `GET search/jql` uses the bounded `assignee = currentUser()` query across
-  projects, ordered by update time and key. Follow opaque `nextPageToken`s,
+- `GET search/jql` uses `assignee = currentUser() AND statusCategory != Done`
+  across projects, ordered by update time and key. This filters by
+  [Jira status category](https://support.atlassian.com/jira/kb/how-to-search-using-statuscategory-statuscategorychangeddate-function-with-jql/)
+  on every page. Follow opaque `nextPageToken`s,
   reject cycles or incomplete pagination and deduplicate by numeric ID.
   Fetch key, summary, status, project and components. Search and status
   filtering are local. Large assignment sets cost more reads up front.
@@ -342,11 +347,14 @@ Remote token revocation remains the user's responsibility.
   selection loses its context. Loss of issue access removes the affected row;
   expired access clears the snapshot. A comment-only failure can be retried
   without losing the description. Failed Jira reads never gate tmux discovery.
-- All issue content is untrusted. Flatten ADF blocks, lists, breaks and inline
-  text to plain strings; ignore marks, link targets and media. Show verbatim
-  native text in the idle workspace or a popover. No HTML, remote assets,
-  executable markup, JQL from search input, terminal input or automatic
-  prompt inclusion.
+- All issue content is untrusted. Convert [ADF](https://developer.atlassian.com/cloud/jira/platform/apis/document/structure/)
+  nodes and supported marks to the same native blocks as GitHub Markdown.
+  Keep ADF text literal and retain separate plain strings for Review.
+  The reader uses selectable native text in the workspace and the popover.
+  Only HTTP(S) links with a host and no credentials are active. No HTML
+  execution, remote embeds, JQL from search input, terminal input or
+  automatic prompt inclusion. **View in Jira** and **Add Link to Issue**
+  build a browse URL from the validated account site and issue key.
   Route editing through the key window's native responder unless the attached
   terminal itself has focus. A late terminal load must not steal a field editor
   or sheet's keyboard input.

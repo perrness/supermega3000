@@ -71,12 +71,12 @@ struct ReviewIssue {
     }
 
     var description: String? {
-        guard let text = details?.description, supported(text) else { return nil }
+        guard let text = details?.description?.value, supported(text) else { return nil }
         return text
     }
 
     var criteriaProblem: String? {
-        guard let text = details?.criteria else { return nil }
+        guard let text = details?.criteria?.value else { return nil }
         if !supported(text) || text.split(maxSplits: 64, whereSeparator: \.isNewline).count > 64 {
             return "Mapped criteria omitted. Check Issue Details. Review supports 64 lines and 32 KiB of plain text."
         }
@@ -84,7 +84,9 @@ struct ReviewIssue {
     }
 
     var criteria: [ReviewCriterion] {
-        guard case .mapped(let id) = field, let text = details?.criteria, criteriaProblem == nil else { return [] }
+        guard case .mapped(let id) = field, let text = details?.criteria?.value, criteriaProblem == nil else {
+            return []
+        }
         let lines = text.split(whereSeparator: \.isNewline)
         return lines.enumerated().compactMap { index, line in
             guard !line.allSatisfy(\.isWhitespace) else { return nil }

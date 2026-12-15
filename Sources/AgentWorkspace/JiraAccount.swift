@@ -14,6 +14,10 @@ struct JiraAccount: Codable, Sendable {
     let criteriaField: String
 
     var scope: String { "\(access.cloudID.uuidString.lowercased()):\(accountID)" }
+
+    static func isValidSite(_ host: String) -> Bool {
+        host.wholeMatch(of: /[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.atlassian\.net/) != nil
+    }
 }
 
 protocol JiraCredentialStore: Sendable {

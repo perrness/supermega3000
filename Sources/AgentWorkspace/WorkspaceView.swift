@@ -248,7 +248,7 @@ struct WorkspaceView: View {
                     Button("Issue Details") { showIssue.toggle() }
                         .fixedSize()
                         .popover(isPresented: $showIssue) {
-                            issueDetails.frame(width: 480, height: 420)
+                            issueDetails.frame(width: 540, height: 460)
                         }
                 }
                 .padding(.horizontal, 16)
@@ -355,7 +355,7 @@ struct WorkspaceView: View {
                     GitHubIssueControls(github: github, repository: repository)
                     ForEach(issues) { issue in
                         let task = terminal.contextualTask(issue.id)
-                        taskRow(task, key: issue.key, title: issue.title, sessions: grouped[task] ?? [])
+                        taskRow(task, key: issue.key, title: issue.title, status: "Open", sessions: grouped[task] ?? [])
                     }
                     if github.query.isEmpty && matches.count > 3 {
                         Button(allGitHub ? "Show Fewer" : "Show \(matches.count) Issues") { allGitHub.toggle() }
@@ -416,7 +416,7 @@ struct WorkspaceView: View {
     ) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text(verbatim: key).monospacedDigit()
+                Text(verbatim: key).monospacedDigit().fontWeight(.semibold).layoutPriority(1)
                 if let repository = terminal.repository,
                     let tree = terminal.catalog.workspace(for: task, in: repository)
                 {
@@ -424,11 +424,11 @@ struct WorkspaceView: View {
                 }
                 if let status {
                     Spacer()
-                    Text(verbatim: status)
+                    IssueStatus(status: status, github: task.isGitHub)
                 }
             }
             .lineLimit(1).font(.caption).foregroundStyle(.secondary)
-            Text(verbatim: title).lineLimit(2)
+            Text(verbatim: title).lineLimit(2).help(title)
         }
         .padding(.vertical, 5)
         .tag(Selection.task(task))

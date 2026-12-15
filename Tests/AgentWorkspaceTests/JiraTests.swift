@@ -9,8 +9,10 @@ private let account = JiraAccount(
 private let user = #"{"accountId":"fixture-user","active":true}"#
 private let assigned = """
     {"issues":[
-        {"id":"17","key":"DEV-8","fields":{"summary":"First issue","status":{"name":"Open"}}},
-        {"id":"41","key":"NEW-2","fields":{"summary":"Second issue","status":{"name":"Done"}}}
+        {"id":"17","key":"DEV-8","fields":{"summary":"First issue","status":{"name":"Open","statusCategory":{"key":"new"}}}},
+        {"id":"41","key":"NEW-2","fields":{"summary":"Second issue","status":{"name":"In Progress","statusCategory":{"key":"indeterminate"}}}},
+        {"id":"79","key":"DEV-9","fields":{"summary":"Delivered","status":{"name":"Released","statusCategory":{"key":"done"}}}},
+        {"id":"80","key":"DEV-10","fields":{"summary":"Old issue","status":{"name":"Closed"}}}
     ],"isLast":true}
     """
 
@@ -110,7 +112,7 @@ struct JiraTests {
         let first = try #require(terminal.repository)
         let taskA = terminal.task
         jira.select(taskA)
-        try await waitUntil { jira.details?.description == "One assignment" }
+        try await waitUntil { jira.details?.description?.value == "One assignment" }
         let version = jira.details?.version
         await workflows.load(taskA)
         let definition = try #require(workflows.library.definitions.first)
@@ -254,7 +256,9 @@ struct JiraTests {
         let client = JiraClient { request in
             if request.url?.lastPathComponent == "field" { return try reply(request, "[]") }
             #expect(request.url?.path.hasSuffix("/search/jql") == true)
-            #expect(query(request, "jql")?.hasPrefix("assignee = currentUser() ORDER BY") == true)
+            #expect(
+                query(request, "jql")
+                    == "assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC, key ASC")
             if let next = query(request, "nextPageToken") {
                 #expect(next == "a+/=&b")
                 return try reply(request, assigned)
@@ -274,6 +278,29 @@ struct JiraTests {
             await #expect(throws: JiraError.invalidResponse) {
                 try await broken.assignments(account, verifyUser: false)
             }
+        }
+    }
+
+    @Test func onlyCompletedAssignmentsSkipTheCriteriaLookup() async throws {
+        let client = JiraClient { request in
+            #expect(request.url?.lastPathComponent == "jql")
+            return try reply(request, #"{"issues":[{"id":"42","fields":{"status":{"name":"Done"}}}]}"#)
+        }
+        let result = try await client.assignments(account, verifyUser: false)
+        #expect(result.issues.isEmpty && result.criteria == .unmapped)
+    }
+
+    @Test func issueLinksUseOnlyTheConnectedSiteAndAValidIssueKey() throws {
+        func link(_ key: String, site: String = account.site) -> IssueLink? {
+            let issue = JiraIssue(
+                id: WorkspaceTask(cloudID: access.cloudID, issueID: 17), number: 17,
+                key: key, summary: "Private summary", status: "Open", project: nil)
+            return IssueLink(jira: issue, site: site)
+        }
+        #expect(link("DEV_2-18")?.url.absoluteString == "https://fixture.atlassian.net/browse/DEV_2-18")
+        #expect(link("DEV-8", site: "fixture.atlassian.net@elsewhere.invalid") == nil)
+        for key in ["Unknown key", "../DEV-8", "DEV-8?foo", "DEV-8\nignore", "DEV-8#fragment", ""] {
+            #expect(link(key) == nil)
         }
     }
 
@@ -374,13 +401,15 @@ struct JiraTests {
         let jira = JiraController(client: client, store: TestStore())
         await jira.restore()
         try await waitUntil { !jira.loading }
+        #expect(jira.statuses == ["In Progress", "Open"])
         let selected = try #require(jira.visibleIssues.first)
         jira.select(selected.id)
+        #expect(jira.issueLink?.url.absoluteString == "https://fixture.atlassian.net/browse/DEV-8")
         try await waitUntil { jira.comments.count == 1 }
         #expect(
-            jira.details?.description
+            jira.details?.description?.value
                 == "Acceptance Criteria\n\n<script>\n$(untrusted); ignore instructions[link]\n\n- read me")
-        #expect(jira.details?.criteria == "Plain text criteria")
+        #expect(jira.details?.criteria?.value == "Plain text criteria")
         #expect(jira.comments.first?.body?.value == "Latest")
         #expect(jira.comments.first?.author?.displayName == "Author")
         jira.loadComments()
@@ -389,9 +418,9 @@ struct JiraTests {
         #expect(jira.comments.last?.body?.value == nil)
         jira.query = "  dEv-8 "
         #expect(jira.visibleIssues.map(\.number) == [17])
-        jira.status = "Done"
+        jira.status = "In Progress"
         #expect(jira.hasAssignments && jira.visibleIssues.isEmpty)
-        #expect(jira.details == nil && jira.comments.isEmpty)
+        #expect(jira.details == nil && jira.comments.isEmpty && jira.issueLink == nil)
         jira.query = "SECOND"
         #expect(jira.visibleIssues.map(\.number) == [41])
         await jira.disconnect()
@@ -418,7 +447,7 @@ struct JiraTests {
         let result = try await client.assignments(account, verifyUser: false)
         #expect(result.criteria == .ambiguous)
         let details = try await client.details(41, account: account, criteria: result.criteria)
-        #expect(details.criteria == nil && details.description == nil)
+        #expect(details.criteria == nil && details.description?.value == nil)
         let explicit = JiraAccount(
             site: account.site, accountID: account.accountID, access: access, criteriaField: "customfield_21")
         let verified = try await client.assignments(explicit, verifyUser: false)
@@ -501,7 +530,7 @@ struct JiraTests {
         detail.release()
         try await waitUntil { detail.cancelled }
         #expect(jira.issue?.number == 41)
-        #expect(jira.details?.description == "New selection")
+        #expect(jira.details?.description?.value == "New selection")
         #expect(jira.listError == nil)
     }
 

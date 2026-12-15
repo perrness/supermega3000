@@ -2,7 +2,7 @@
 
 A native macOS workspace for an interactive shell, OpenAI Codex CLI or
 GitHub Copilot CLI. Pick a repository once, then start a session on its
-current branch, create a branch, or use a sibling worktree. Jira assignments
+current branch, create a branch, or use a sibling worktree. Active Jira assignments
 and the repository’s open GitHub issues share the sidebar. Multiple
 independent sessions run in tmux with one terminal visible at a time.
 
@@ -76,10 +76,13 @@ do not block local sessions or Jira.
 **GitHub issues** lists open issues, initially fetching up to 50. Expand
 the list, **Load More Issues** or refresh next to the repository name.
 Search matches loaded titles and numbers. Select an issue to read its
-description, or open **Issue Details** in a running session. **View on
-GitHub** opens the issue in your browser. The app keeps issue text in
-memory and never submits it to an agent. Check the suggested Git names
-before starting because they can include words from the title.
+Markdown description, or open **Issue Details** in a running session.
+The reader shows headings, emphasis, lists, checklists, quotes, code and
+tables. Web links open on click. Images appear as text and the app never
+loads embedded content. **View on GitHub** opens the original in your
+browser. The app keeps issue text in memory and never submits it to an
+agent. Check the suggested Git names before starting because they can
+include words from the title.
 
 ## Connect Jira Cloud (optional)
 
@@ -102,13 +105,15 @@ not an authentication scheme for distribution to customers.
    The app checks visible field metadata and shows the mapped ID. It never
    guesses between duplicates. If the field is missing, empty or unsupported,
    check the full description for inline criteria.
-4. **Assigned to me** includes all visible assignments, including done issues.
+4. **Assigned to me** includes assignments in Jira's To Do and In Progress
+   categories. Jira excludes the Done category, including custom statuses
+   in that category, before returning the list.
    Search by key or summary and filter by status locally. Use **Refresh Issues**
    beside the site to reload from Jira. This is separate from **Refresh Sessions**.
-   Select an issue to read the description, criteria and newest visible
-   comments; **Load Older Comments** pages back. Use **Issue Details** while
-   working in a session. The app never sends issue text to a shell or agent.
-   You can explicitly preview and copy an excerpt in a workflow.
+   Select an issue to read the formatted description, acceptance criteria
+   and newest visible comments. **Load Older Comments** pages back.
+   Use **Issue Details** while working in a session or **View in Jira** to
+   open the original. The app never sends issue text to a shell or agent.
 
 From **Jira Account**, choose **Disconnect and Forget** to clear the local
 connection and issue data without stopping sessions. This does not revoke the token at
@@ -264,8 +269,11 @@ a program.
    architecture and design review, or **Investigate, plan, implement and verify**.
 2. In **Prompt**, review the goal, required results, criteria and exact
    draft. Edit it or add task context. Accepted inputs are quoted as
-   untrusted data. **Add Jira Excerpt** or **Add GitHub Excerpt** shows a temporary suffix
-   for a visible issue. Check both parts before copying.
+   untrusted data. For a visible GitHub or Jira issue, **Add Link to Issue**
+   previews the URL below the draft. **Copy Prompt** appends that line once.
+   The title, description, criteria and comments stay out of the prompt.
+   Use the × beside the link to remove it. Filtering the issue out also
+   clears the link.
 3. Select an existing session or explicitly start one. Session, model and
    effort preferences are advice, not CLI settings. **Copy Prompt** copies
    the preview only. Paste and submit it yourself **in the intended CLI**,
@@ -325,9 +333,9 @@ saved before repository-specific identities.
 
 **More → Show Saved Runs** opens `Workflow Runs/<task-id>/` under the same
 app support directory. Drafts, feedback and results are saved locally in
-plain text. Don't enter secrets. The temporary issue selection isn't saved;
-anything you type, paste or import into a saved editor **is**. A copied
-excerpt can remain on the system clipboard.
+plain text. Don't enter secrets. The temporary issue link isn't saved.
+Anything you type, paste or import into a saved editor **is**. A copied
+link can remain on the system clipboard.
 
 Don't edit the saved JSON or reviewed Markdown in place. For a missing or
 changed result, restore its exact bytes and **Reload**, or explicitly retry

@@ -124,12 +124,15 @@ struct ReviewControllerTests {
     @Test func mappedCriteriaStaySeparateFromInlineTextAndNeverSilentlyTruncate() {
         let field = CriteriaField.mapped("customfield_42")
         let text = "First\n\nSecond"
-        let details = JiraDetails(description: String(repeating: "x", count: 33 * 1024), criteria: text)
+        let details = JiraDetails(
+            description: JiraText(String(repeating: "x", count: 33 * 1024)), criteria: JiraText(text))
         let issue = ReviewIssue(field: field, details: details)
         #expect(issue.description == nil && issue.criteria.map(\.text) == ["First", "Second"])
         #expect(ReviewIssue(field: .ambiguous, details: details).criteria.isEmpty)
         let oversized = ReviewIssue(
-            field: field, details: JiraDetails(description: "Inline", criteria: String(repeating: "Check\n", count: 65))
+            field: field,
+            details: JiraDetails(
+                description: JiraText("Inline"), criteria: JiraText(String(repeating: "Check\n", count: 65)))
         )
         #expect(oversized.criteriaProblem != nil && oversized.criteria.isEmpty && oversized.description == "Inline")
     }

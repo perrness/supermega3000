@@ -15,7 +15,7 @@ struct WorkflowStageView: View {
     let jira: JiraController
     let github: GitHubIssues
     @ViewState private var section = Section.prompt
-    @ViewState private var selectedExcerpt: String?
+    @ViewState private var selectedLink: IssueLink?
     @ViewState private var comparison: WorkflowAttempt?
     @ViewState private var reopening: WorkflowAttempt?
 
@@ -25,37 +25,46 @@ struct WorkflowStageView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Text("Stage \(run.accepted.count + 1) of \(run.definition.stages.count)")
-                        Spacer()
-                        Text(run.unavailable == nil ? (run.finished ? "Complete" : attempt.decision) : "Check files")
+            ScrollViewReader { reader in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("Stage \(run.accepted.count + 1) of \(run.definition.stages.count)")
+                            Spacer()
+                            Text(
+                                run.unavailable == nil ? (run.finished ? "Complete" : attempt.decision) : "Check files"
+                            )
                             .fontWeight(.medium)
+                        }
+                        .font(.caption)
+                        Text(verbatim: attempt.label).font(.headline)
+                        Text(verbatim: stage.goal).fixedSize(horizontal: false, vertical: true)
+                        StageRequirements(stage: stage)
+                        Picker("Stage", selection: $section) {
+                            ForEach(Section.allCases, id: \.self) { item in Text(item.rawValue).tag(item) }
+                        }
+                        .labelsHidden().pickerStyle(.segmented)
+                        switch section {
+                        case .prompt: prompt
+                        case .results: results
+                        case .history: history
+                        }
                     }
-                    .font(.caption)
-                    Text(verbatim: attempt.label).font(.headline)
-                    Text(verbatim: stage.goal).fixedSize(horizontal: false, vertical: true)
-                    StageRequirements(stage: stage)
-                    Picker("Stage", selection: $section) {
-                        ForEach(Section.allCases, id: \.self) { item in Text(item.rawValue).tag(item) }
-                    }
-                    .labelsHidden().pickerStyle(.segmented)
-                    switch section {
-                    case .prompt: prompt
-                    case .results: results
-                    case .history: history
-                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
+                .onChange(of: selectedLink) {
+                    if selectedLink != nil { reader.scrollTo("promptTarget") }
+                }
             }
             Divider()
             decisions
         }
         .onAppear { if !editing { section = .results } }
-        .onChange(of: jira.issue?.id) { selectedExcerpt = nil }
-        .onChange(of: githubIssue?.id) { selectedExcerpt = nil }
+        .onChange(of: availableLink) {
+            if selectedLink != nil { controller.notice = nil }
+            selectedLink = nil
+        }
         .sheet(item: $comparison) { earlier in
             WorkflowComparison(
                 earlier: earlier, current: (run.accepted + [attempt]).first { $0.stageID == earlier.stageID })
@@ -77,7 +86,14 @@ struct WorkflowStageView: View {
             Spacer()
             if editing {
                 if terminal.task.isIssue {
-                    issueContext
+                    if promptLink == nil {
+                        Button("Add Link to Issue", systemImage: "link") {
+                            selectedLink = availableLink
+                            controller.notice = nil
+                        }
+                        .disabled(availableLink == nil)
+                        .help(availableLink?.url.absoluteString ?? "No link available for this issue.")
+                    }
                 } else if !terminal.task.isRepository {
                     Button("Add Task Title") {
                         let task = terminal.task
@@ -89,28 +105,40 @@ struct WorkflowStageView: View {
         .controlSize(.small)
         Text("Template, goal, criteria and accepted inputs form the initial draft. Edits are saved locally.")
             .font(.caption).foregroundStyle(.secondary)
-        WorkflowTextView(label: "Stage prompt", text: attempt.prompt, edit: editing ? edit(.prompt) : nil)
-            .frame(height: 210)
-        if editing {
-            if let excerpt {
-                Text("Temporary \(source) text appended below. Not saved.").font(.caption.bold())
-                WorkflowTextView(
-                    label: "Untrusted \(source) excerpt", text: WorkflowPrompt.context("\(source) excerpt", excerpt)
-                )
-                .frame(height: 115)
-                Button("Remove \(source) Excerpt") { selectedExcerpt = nil }
+        VStack(alignment: .leading, spacing: 0) {
+            WorkflowTextView(label: "Stage prompt", text: attempt.prompt, edit: editing ? edit(.prompt) : nil)
+                .frame(height: 210)
+            if editing, let promptLink {
+                HStack(alignment: .firstTextBaseline) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: promptLink.promptLine)
+                            .font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text("Included only in the copied prompt.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    Button("Remove Issue Link", systemImage: "xmark.circle.fill") {
+                        selectedLink = nil
+                        controller.notice = nil
+                    }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless).help("Remove issue link")
+                }
+                .padding(8).background(.quaternary)
             }
+        }
+        if editing {
             if let notice = controller.notice { Text(verbatim: notice).font(.callout) }
             Button("Copy Prompt", systemImage: "doc.on.doc") {
-                Task { await controller.copyPrompt(visit: visit) { excerpt } }
+                Task { await controller.copyPrompt(visit: visit) { promptLink } }
             }
             .buttonStyle(.borderedProminent)
             .disabled(run.unavailable != nil || attempt.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            Text(verbatim: target).font(.callout)
+            Text(verbatim: target).font(.callout).id("promptTarget")
             Text("Paste and submit manually in your CLI, not at a shell prompt. Nothing is sent automatically.")
                 .font(.caption).foregroundStyle(.secondary)
         } else {
-            Text("Saved draft only. Temporary issue excerpts are never retained. Revise or retry to edit.")
+            Text("Saved draft only. Revise or retry to edit.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -126,51 +154,21 @@ struct WorkflowStageView: View {
         return terminal.phase == .attached ? "Attached: \(name)" : "\(name) is not attached. Resume explicitly."
     }
 
-    private var source: String { terminal.task.issueSource }
-
-    private var githubIssue: GitHubIssue? {
-        guard terminal.task.isGitHub, controller.task == terminal.task, github.repository == terminal.repository
-        else { return nil }
-        return github.visible.first { $0.id == terminal.task.source }
+    private var availableLink: IssueLink? {
+        let task = terminal.task
+        guard controller.task == task else { return nil }
+        if task.isGitHub, github.repository == terminal.repository,
+            let issue = github.visible.first(where: { $0.id == task.source })
+        {
+            return IssueLink(github: issue)
+        }
+        guard task.isJira, jira.issue?.id == task.source else { return nil }
+        return jira.issueLink
     }
 
-    private var excerpts: [(String, String)] {
-        if let githubIssue {
-            var choices = [("Title", githubIssue.title)]
-            if !githubIssue.body.isEmpty { choices.append(("Description", githubIssue.body)) }
-            return choices
-        }
-        guard let issue = jira.issue, issue.id == terminal.task.source, controller.task == terminal.task else {
-            return []
-        }
-        var choices = [("Summary", issue.summary)]
-        if let text = jira.details?.description { choices.append(("Description", text)) }
-        if let text = jira.details?.criteria { choices.append(("Acceptance criteria", text)) }
-        return choices
-    }
-
-    private var excerpt: String? {
-        guard let selectedExcerpt, excerpts.contains(where: { $0.1.utf8.elementsEqual(selectedExcerpt.utf8) }) else {
-            return nil
-        }
-        return selectedExcerpt
-    }
-
-    private var issueContext: some View {
-        Menu("Add \(source) Excerpt") {
-            ForEach(excerpts, id: \.0) { label, value in
-                Button(label) {
-                    do {
-                        try WorkflowText.check(value, limit: WorkflowText.sourceLimit, field: "\(source) excerpt")
-                        selectedExcerpt = value
-                        controller.notice = nil
-                    } catch {
-                        controller.error = error.localizedDescription
-                    }
-                }
-            }
-        }
-        .fixedSize().disabled(excerpts.isEmpty)
+    private var promptLink: IssueLink? {
+        guard let selectedLink, selectedLink == availableLink else { return nil }
+        return selectedLink
     }
 
     private func edit(_ field: WorkflowRun.Edit) -> (String) -> Bool {

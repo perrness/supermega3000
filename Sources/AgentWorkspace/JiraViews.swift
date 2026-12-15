@@ -23,7 +23,7 @@ struct JiraSidebar: View {
                     Spacer()
                     Button("Refresh Issues", systemImage: "arrow.clockwise") { jira.refresh() }
                         .labelStyle(.iconOnly).buttonStyle(.borderless)
-                        .help("Refresh assigned issues").disabled(jira.loading)
+                        .help("Refresh active assignments").disabled(jira.loading)
                     Menu("Jira Account", systemImage: "person.crop.circle") {
                         Button("Disconnect and Forget", role: .destructive) {
                             Task { await jira.disconnect() }
@@ -43,7 +43,7 @@ struct JiraSidebar: View {
                 }
                 if !jira.statuses.isEmpty {
                     Picker("Status", selection: $jira.status) {
-                        Text("All statuses").tag(String?.none)
+                        Text("All active statuses").tag(String?.none)
                         ForEach(jira.statuses, id: \.self) { status in
                             Text(verbatim: status).tag(Optional(status))
                         }
@@ -54,7 +54,7 @@ struct JiraSidebar: View {
                 } else if let error = jira.listError {
                     Text(error.message).font(.callout).fixedSize(horizontal: false, vertical: true)
                 } else if jira.visibleIssues.isEmpty {
-                    Text(jira.hasAssignments ? "No matching issues" : "No assigned issues")
+                    Text(jira.hasAssignments ? "No matching issues" : "No active assignments")
                         .foregroundStyle(.secondary)
                 }
             }
@@ -125,61 +125,58 @@ struct JiraIssueView: View {
     let jira: JiraController
 
     var body: some View {
-        ScrollView {
-            if let issue = jira.issue {
-                LazyVStack(alignment: .leading, spacing: 12) {
+        if let issue = jira.issue {
+            IssueReader(
+                issue: issue.id, key: issue.key, title: issue.summary, status: issue.status,
+                project: issue.project?.project.name, url: jira.issueLink?.url
+            ) {
+                if let details = jira.details {
+                    IssueBody(blocks: details.description?.blocks ?? [])
+                    Divider()
                     HStack {
-                        Text(verbatim: issue.key).bold()
-                        Text(verbatim: issue.status).foregroundStyle(.secondary)
-                    }
-                    Text(verbatim: issue.summary).font(.title2).textSelection(.enabled)
-                    if let details = jira.details {
-                        Divider()
-                        Text("Description").font(.headline)
-                        Text(verbatim: details.description ?? "No description available.").textSelection(.enabled)
-                        HStack {
-                            Text("Acceptance criteria").font(.headline)
-                            if case .mapped(let id) = jira.criteria {
-                                Text(verbatim: id).font(.caption).foregroundStyle(.secondary)
-                            }
+                        Text("Acceptance criteria").font(.headline).accessibilityAddTraits(.isHeader)
+                        if case .mapped(let id) = jira.criteria {
+                            Text(verbatim: id).font(.caption).foregroundStyle(.secondary)
                         }
-                        if let value = details.criteria {
-                            Text(verbatim: value).textSelection(.enabled)
-                        } else {
-                            Text("\(jira.criteria.explanation) Check the description for inline criteria.")
-                                .foregroundStyle(.secondary)
-                        }
-                        Divider()
-                        comments
-                    } else if let error = jira.detailError {
-                        Text(error.message)
-                        Button("Refresh Issues") { jira.refresh() }
-                    } else {
-                        ProgressView("Loading details...").controlSize(.small)
                     }
+                    IssueBody(
+                        blocks: details.criteria?.blocks ?? [],
+                        placeholder: "\(jira.criteria.explanation) Check the description for inline criteria.")
+                    Divider()
+                    comments
+                } else if let error = jira.detailError {
+                    Text(error.message)
+                    Button("Refresh Issues") { jira.refresh() }
+                } else {
+                    ProgressView("Loading details...").controlSize(.small)
                 }
-                .padding(20)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.background)
     }
 
     @ViewBuilder private var comments: some View {
-        Text("Comments (newest first)").font(.headline)
+        HStack {
+            Text("Comments").font(.headline).accessibilityAddTraits(.isHeader)
+            Text("Newest first").font(.caption).foregroundStyle(.secondary)
+        }
         ForEach(jira.comments) { comment in
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text(verbatim: comment.author?.displayName ?? "Unknown author").bold()
+                    Image(systemName: "person.crop.circle.fill").foregroundStyle(.secondary)
+                    Text(verbatim: comment.author?.displayName ?? "Unknown author").fontWeight(.semibold)
                     if let created = comment.created,
-                        let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(created)
+                        let date = (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(created))
+                            ?? (try? Date.ISO8601FormatStyle().parse(created))
                     {
                         Text(date.formatted(date: .abbreviated, time: .shortened))
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                Text(verbatim: comment.body?.value ?? "Comment text unavailable.").textSelection(.enabled)
+                IssueBody(blocks: comment.body?.blocks ?? [], placeholder: "Comment text unavailable.")
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 10))
         }
         if jira.loadingComments {
             ProgressView("Loading comments...").controlSize(.small)

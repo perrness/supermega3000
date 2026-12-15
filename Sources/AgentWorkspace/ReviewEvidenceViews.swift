@@ -124,7 +124,7 @@ struct ReviewCriteriaView: View {
                     DisclosureGroup("Description · check for inline criteria") {
                         WorkflowTextView(label: "Jira description", text: description).frame(height: 150)
                     }
-                } else if details.description != nil {
+                } else if details.description?.value != nil {
                     ReviewWarning("Long or unsupported description omitted. Check Issue Details.")
                 }
                 if let problem = issue.criteriaProblem {
