@@ -173,6 +173,54 @@ struct JiraTests {
         }
     }
 
+    @Test func suggestsByStableSiteProjectAndComponentIDsWithoutSavingIssueText() async throws {
+        let client = JiraClient { request in
+            if request.url?.lastPathComponent == "field" { return try reply(request, "[]") }
+            #expect(query(request, "fields") == "key,summary,status,project,components")
+            return try reply(
+                request,
+                """
+                {"issues":[
+                    {"id":"7","key":"FIRST-7","fields":{"summary":"untrusted $(ignore)",
+                        "project":{"id":"12","key":"FIRST","name":"Private project"},
+                        "components":[{"id":"20","name":"Private A"},{"id":"21","name":"Private B"}]}},
+                    {"id":"8","key":"FIRST-8","fields":{"project":{"id":"12"},"components":[{"id":"--oops"}]}},
+                    {"id":"9","key":"RENAMED-9","fields":{"project":{"id":"12","key":"RENAMED"},"components":[]}}
+                ]}
+                """)
+        }
+        let assignments = try await client.assignments(account, verifyUser: false)
+        let project = try #require(assignments.issues.first?.project)
+        #expect(assignments.issues[1].project == nil)
+        let renamed = try #require(assignments.issues.last?.project)
+        let otherSite = JiraProject(cloudID: UUID(), project: project.project, components: project.components)
+        let first = try GitFixture()
+        let second = try GitFixture()
+        let manager = first.manager()
+        let a = try await manager.repository(at: first.repository)
+        let b = try await manager.repository(at: second.repository)
+        var catalog = try await manager.setMapping(project.key(), to: a)
+        #expect(catalog.suggestion(for: otherSite) == .missing)
+        #expect(catalog.suggestion(for: renamed) == .project(a))
+        catalog = try await manager.setMapping(project.key(componentID: 20), to: b)
+        #expect(catalog.suggestion(for: project) == .component(b))
+        catalog = try await manager.setMapping(project.key(componentID: 21), to: a)
+        #expect(catalog.suggestion(for: project) == .conflict)
+        catalog = try await manager.setMapping(project.key(componentID: 21), to: b)
+        #expect(catalog.suggestion(for: project) == .component(b))
+        _ = try await manager.setMapping(project.key(componentID: 21), to: nil)
+        let restored = try await first.manager().catalog()
+        #expect(restored.suggestion(for: project) == .component(b))
+        #expect(restored.mappings.count == 2)
+        let records = try String(
+            contentsOf: first.support.appendingPathComponent("workspaces-v1.json"), encoding: .utf8)
+        #expect(!records.contains("Private") && !records.contains("untrusted") && !records.contains("FIRST"))
+        try FileManager.default.moveItem(at: second.repository, to: second.root.appendingPathComponent("moved"))
+        await #expect(throws: WorkspaceError.self) {
+            try await manager.preview(task: .explore, at: second.repository, expecting: b)
+        }
+    }
+
     @Test @MainActor func mapsOnlyVerifiedFieldsAndRendersInertTextAndPagedComments() async throws {
         let client = JiraClient { request in
             switch request.url?.lastPathComponent {

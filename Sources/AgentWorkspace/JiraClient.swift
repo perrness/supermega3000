@@ -97,6 +97,21 @@ actor JiraClient {
                     struct Status: Decodable { let name: String? }
                     let summary: String?
                     let status: Status?
+                    let project: JiraProject.Reference?
+                    let components: [JiraProject.Reference]
+
+                    init(from decoder: Decoder) throws {
+                        enum Key: CodingKey { case summary, status, project, components }
+                        let fields = try decoder.container(keyedBy: Key.self)
+                        summary = try fields.decodeIfPresent(String.self, forKey: .summary)
+                        status = try fields.decodeIfPresent(Status.self, forKey: .status)
+                        // Bad mapping data must not hide the issue or guess a project default.
+                        let values =
+                            try? fields.decodeIfPresent([JiraProject.Reference].self, forKey: .components) ?? []
+                        project = values == nil ? nil : try? fields.decode(JiraProject.Reference.self, forKey: .project)
+                        var seen = Set<UInt64>()
+                        components = (values ?? []).filter { seen.insert($0.id).inserted }
+                    }
                 }
                 let id: String
                 let key: String?
@@ -116,7 +131,7 @@ actor JiraClient {
         repeat {
             var query = [
                 URLQueryItem(name: "jql", value: "assignee = currentUser() ORDER BY updated DESC, key ASC"),
-                URLQueryItem(name: "fields", value: "key,summary,status"),
+                URLQueryItem(name: "fields", value: "key,summary,status,project,components"),
                 URLQueryItem(name: "maxResults", value: "100"),
             ]
             if let next { query.append(URLQueryItem(name: "nextPageToken", value: next)) }
@@ -129,7 +144,10 @@ actor JiraClient {
                     JiraIssue(
                         id: WorkspaceTask(cloudID: access.cloudID, issueID: number), number: number,
                         key: row.key ?? "Unknown key", summary: row.fields?.summary ?? "No summary",
-                        status: row.fields?.status?.name ?? "Unknown status"))
+                        status: row.fields?.status?.name ?? "Unknown status",
+                        project: row.fields?.project.map {
+                            JiraProject(cloudID: access.cloudID, project: $0, components: row.fields?.components ?? [])
+                        }))
             }
             if page.isLast == true { break }
             next = page.nextPageToken

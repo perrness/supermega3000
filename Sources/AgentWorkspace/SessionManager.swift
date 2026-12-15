@@ -6,25 +6,36 @@ actor SessionManager {
     private let environment: [String: String]
     private let sockets: URL
     private var tmux: URL?
+    let store: WorkspaceStore
+    let git: GitClient
 
-    init(environment: [String: String] = ProcessInfo.processInfo.environment) {
+    init(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        store: WorkspaceStore = WorkspaceStore(), git: GitClient = GitClient()
+    ) {
         self.environment = environment
+        self.store = store
+        self.git = git
         let root = environment["TMUX_TMPDIR"] ?? "/tmp"
         sockets = URL(fileURLWithPath: root, isDirectory: true).appendingPathComponent("tmux-\(getuid())")
     }
 
-    func discover() throws -> [WorkspaceSession] {
+    private func candidates() throws -> [String] {
         _ = try executable()
         let files = FileManager.default
-        guard files.fileExists(atPath: sockets.path) else { return [] }
+        guard try fileInfo(sockets.path) != nil else { return [] }
         let directory = try files.attributesOfItem(atPath: sockets.path)
         guard directory[.type] as? FileAttributeType == .typeDirectory,
             (directory[.ownerAccountID] as? NSNumber)?.uint32Value == getuid(),
             let permissions = directory[.posixPermissions] as? NSNumber, permissions.intValue & 0o007 == 0
         else { throw CocoaError(.fileReadNoPermission) }
 
-        return try files.contentsOfDirectory(atPath: sockets.path).sorted().compactMap { socket in
-            guard WorkspaceSession.socketID(socket) != nil else { return nil }
+        return try files.contentsOfDirectory(atPath: sockets.path).filter { WorkspaceSession.socketID($0) != nil }
+            .sorted()
+    }
+
+    func discover() throws -> [WorkspaceSession] {
+        try candidates().compactMap { socket in
             do {
                 return try lookup(socket)
             } catch LaunchError.timeout {
@@ -36,17 +47,71 @@ actor SessionManager {
 
     func start(
         task: WorkspaceTask, program: Program, directory: URL, size: TerminalSize,
-        replacing previous: WorkspaceSession? = nil
+        worktreeID: UUID? = nil, replacing previous: WorkspaceSession? = nil
     ) throws -> WorkspaceSession {
         guard let config = Assets.tmux, FileManager.default.isReadableFile(atPath: config.path)
         else { throw LaunchError.resources }
-        let launch = try TerminalLaunch(task: task, program: program, directory: directory, environment: environment)
+        if let previous {
+            guard task == previous.task, program == previous.program, directory.path == previous.directory.path,
+                worktreeID == nil || worktreeID == previous.worktreeID
+            else { throw LaunchError.unavailable }
+        }
+        let association = previous?.worktreeID ?? worktreeID
+        let launch = try TerminalLaunch(
+            task: task, program: program, directory: directory, worktreeID: association, environment: environment)
         tmux = launch.tmux
-        if let previous { try stop(previous) }
-        guard try output(launch.create(config: config, size: size)) != nil,
-            let live = try lookup(launch.session.socket), live.matches(launch.session)
-        else { throw LaunchError.start }
-        return live
+        func create() throws -> WorkspaceSession {
+            if let previous { try stop(previous) }
+            guard try output(launch.create(config: config, size: size)) != nil,
+                let live = try lookup(launch.session.socket), live.matches(launch.session)
+            else { throw LaunchError.start }
+            return live
+        }
+        guard association != nil || store.containsWorktreePath(directory) else { return try create() }
+        return try store.locked { catalog in
+            guard let association else { return try create() }
+            guard let tree = catalog.workspace(for: task), tree.id == association, tree.path == directory.path
+            else { throw WorkspaceError.stale }
+            if let problem = try status(of: tree).problem { throw WorkspaceError(problem) }
+            return try create()
+        }
+    }
+
+    // Discovery is best effort. Deletion instead requires a conclusive answer from every candidate.
+    func requireUnused(_ tree: ManagedWorktree) throws {
+        do {
+            for socket in try candidates() {
+                let path = sockets.appendingPathComponent(socket).path
+                guard let info = try fileInfo(path) else { continue }
+                guard info.st_mode & S_IFMT == S_IFSOCK, info.st_uid == getuid() else { throw WorkspaceError.sessions }
+                let format = "#{@aw-worktree-v1}\t#{@aw-directory}\t#{pane_current_path}"
+                let process = try command(socket, ["list-panes", "-a", "-F", format])
+                let result = try CommandOutput(process, timeout: 2)
+                // tmux leaves socket files behind on normal exit. Never unlink them.
+                if result.status == 1, result.stdout.isEmpty, result.stderr.starts(with: "no server running on ".utf8) {
+                    continue
+                }
+                guard result.status == 0, result.stderr.isEmpty,
+                    let rows = String(data: result.stdout, encoding: .utf8), rows.last == "\n"
+                else { throw WorkspaceError.sessions }
+                for row in rows.dropLast().split(separator: "\n", omittingEmptySubsequences: false) {
+                    let fields = row.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
+                    guard fields.count == 3, let bytes = Data(base64Encoded: String(fields[1])),
+                        let original = String(data: bytes, encoding: .utf8)
+                    else { throw WorkspaceError.sessions }
+                    if fields[0] == tree.id.uuidString { throw WorkspaceError.inUse }
+                    for directory in [original, String(fields[2])] {
+                        if try containsPath(tree.path, directory) || containsPath(tree.path, physicalPath(directory)) {
+                            throw WorkspaceError.inUse
+                        }
+                    }
+                }
+            }
+        } catch let error as WorkspaceError where error == .inUse {
+            throw WorkspaceError.inUse
+        } catch {
+            throw WorkspaceError.sessions
+        }
     }
 
     func attachment(to session: WorkspaceSession) throws -> Process {
@@ -91,20 +156,14 @@ actor SessionManager {
     }
 
     private func output(_ process: Process) throws -> String? {
-        let pipe = Pipe()
-        let finished = DispatchSemaphore(value: 0)
-        process.standardInput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        process.standardOutput = pipe
-        process.terminationHandler = { _ in finished.signal() }
-        try process.run()
-        // Each query returns at most one metadata row. Never wait indefinitely on a stale server.
-        guard finished.wait(timeout: .now() + 2) == .success else {
-            if process.isRunning { process.terminate() }
+        do {
+            let result = try CommandOutput(process, timeout: 2, limit: 64 * 1024)
+            guard result.status == 0 else { return nil }
+            return String(data: result.stdout, encoding: .utf8)
+        } catch CommandOutput.Failure.timeout {
             throw LaunchError.timeout
+        } catch is CommandOutput.Failure {
+            return nil
         }
-        guard process.terminationStatus == 0 else { return nil }
-        let bytes = try pipe.fileHandleForReading.readToEnd() ?? Data()
-        return String(data: bytes, encoding: .utf8)
     }
 }

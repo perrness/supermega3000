@@ -10,8 +10,8 @@ together without becoming another agent, LLM client or cloud service.
   GitHub Copilot CLI. Keep the installed tools, subscriptions, sign-in, permission
   prompts, repository instructions and shell setup.
 - Select an assigned Jira issue, inspect its context and choose a local
-  directory. Repository mapping and isolated workspaces come later. Issue
-  text is data, not trusted instructions.
+  directory or an isolated Git worktree. Repository mappings are suggestions.
+  Issue text is data, not trusted instructions.
 - Work freely in a terminal or choose an editable workflow. Inspect and edit
   prompts, approve or revise plans, and examine the diff and verification
   evidence. An agent's statement that it is finished is not an approval gate.
@@ -30,6 +30,6 @@ app-owned credentials and system SQLite only when local records are needed.
 Provider-specific lifecycle signals require separate investigation; terminal
 output is not a protocol for agent state.
 
-**M3** adds optional, read-only Jira Cloud context to persistent local sessions.
-One terminal is visible at a time. No provider orchestration or automatic
-delivery of issue text. See the [roadmap](roadmap.md).
+**M4** adds local Git workspaces to persistent sessions and optional, read-only
+Jira Cloud context. One terminal is visible at a time. No provider orchestration
+or automatic delivery of issue text. See the [roadmap](roadmap.md).

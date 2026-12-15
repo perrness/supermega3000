@@ -12,7 +12,11 @@ final class TerminalController {
     }
 
     var program: Program = .shell
-    var directory = FileManager.default.homeDirectoryForCurrentUser
+    private var folders: [WorkspaceTask: URL] = [:]
+    private(set) var catalog = WorkspaceCatalog()
+    private(set) var catalogLoaded = false
+    private(set) var catalogError: String?
+    private var catalogRequest: UUID?
     private(set) var task: WorkspaceTask = .explore
     private(set) var sessions: [WorkspaceSession] = []
     private(set) var selectedID: UUID?
@@ -25,20 +29,52 @@ final class TerminalController {
 
     @ObservationIgnored weak var display: TerminalDisplay?
     @ObservationIgnored private var client: PTYClient?
-    private let manager: SessionManager
+    let manager: SessionManager
     private var refreshID: UUID?
 
     var selected: WorkspaceSession? { sessions.first { $0.id == selectedID } }
+    var workspace: ManagedWorktree? { catalog.workspace(for: task) }
+    var launchWorkspace: ManagedWorktree? { folders[task] == nil ? workspace : nil }
+    var directory: URL {
+        get { folders[task] ?? workspace?.url ?? FileManager.default.homeDirectoryForCurrentUser }
+        set { folders[task] = newValue }
+    }
     var refreshing: Bool { refreshID != nil }
     var canLaunch: Bool {
         operation == nil && phase != .connecting && !refreshing && size != nil && !needsReload && Assets.tmux != nil
     }
+    var canStart: Bool { canLaunch && selectedID == nil && (catalogLoaded || folders[task] != nil) }
 
     init(manager: SessionManager = SessionManager()) {
         self.manager = manager
         if Assets.page == nil || Assets.tmux == nil {
             errorMessage = LaunchError.resources.localizedDescription
         }
+    }
+
+    func reloadWorkspaces() async {
+        let request = UUID()
+        catalogRequest = request
+        do {
+            let saved = try await manager.catalog()
+            if request == catalogRequest { applyCatalog(saved) }
+        } catch {
+            guard request == catalogRequest else { return }
+            catalogLoaded = false
+            catalogError = error.localizedDescription
+        }
+    }
+
+    func applyCatalog(_ saved: WorkspaceCatalog) {
+        catalogRequest = nil
+        catalog = saved
+        catalogLoaded = true
+        catalogError = nil
+    }
+
+    func useWorkspace(_ tree: ManagedWorktree) {
+        guard workspace == tree else { return }
+        folders[task] = nil
     }
 
     func refresh() async {
@@ -80,7 +116,7 @@ final class TerminalController {
     }
 
     func start() async {
-        guard selectedID == nil else { return }
+        guard canStart else { return }
         await launch(replacing: nil)
     }
 
@@ -97,7 +133,8 @@ final class TerminalController {
         do {
             let live = try await manager.start(
                 task: task, program: previous?.program ?? program, directory: previous?.directory ?? directory,
-                size: size, replacing: previous)
+                size: size, worktreeID: previous == nil ? launchWorkspace?.id : previous?.worktreeID,
+                replacing: previous)
             if let previous { sessions.removeAll { $0.id == previous.id } }
             sessions.append(live)
             operation = nil

@@ -38,7 +38,8 @@ struct PrivateTmux: Sendable {
         executable = URL(fileURLWithPath: try #require(TerminalLaunch.find("tmux", in: Self.path)))
         size = try #require(TerminalSize(columns: 90, rows: 25))
         environment = ["SHELL": "/bin/sh", "HOME": folder.path, "TMUX_TMPDIR": folder.path, "PATH": Self.path]
-        manager = SessionManager(environment: environment)
+        manager = SessionManager(
+            environment: environment, store: WorkspaceStore(location: folder.appendingPathComponent("Support")))
         try FileManager.default.createDirectory(
             at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     }

@@ -6,11 +6,34 @@ struct JiraIssue: Identifiable, Sendable {
     let key: String
     let summary: String
     let status: String
+    let project: JiraProject?
 
     func matches(search: String, status filter: String?) -> Bool {
         (filter == nil || filter == status)
             && (search.isEmpty || key.localizedStandardContains(search) || summary.localizedStandardContains(search))
     }
+}
+
+struct JiraProject: Equatable, Sendable {
+    struct Reference: Identifiable, Decodable, Equatable, Sendable {
+        let id: UInt64
+        let name: String
+
+        init(from decoder: Decoder) throws {
+            enum Key: CodingKey { case id, name, key }
+            let fields = try decoder.container(keyedBy: Key.self)
+            let raw = try fields.decode(String.self, forKey: .id)
+            guard let number = UInt64(raw), number > 0, String(number) == raw else { throw JiraError.invalidResponse }
+            id = number
+            name =
+                try fields.decodeIfPresent(String.self, forKey: .name)
+                ?? fields.decodeIfPresent(String.self, forKey: .key) ?? raw
+        }
+    }
+
+    let cloudID: UUID
+    let project: Reference
+    let components: [Reference]
 }
 
 struct JiraAssignments: Sendable {

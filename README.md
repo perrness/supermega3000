@@ -1,9 +1,9 @@
 # Agent Workspace
 
 A native macOS workspace for an interactive shell, OpenAI Codex CLI or GitHub
-Copilot CLI. **M3** adds optional, read-only Jira Cloud issues alongside the
-three local tasks. Multiple independent sessions run in tmux, with one
-terminal visible at a time. Shells and agents work without Jira.
+Copilot CLI. **M4** adds optional Git worktrees for local tasks and read-only
+Jira Cloud issues. Multiple independent sessions run in tmux, with one
+terminal visible at a time. You can still use any folder without Git or Jira.
 
 ## Build and run
 
@@ -63,7 +63,8 @@ not an authentication scheme for distribution to customers.
 
 From **Jira Account**, choose **Disconnect and Forget** to clear the local
 connection and issue data without stopping sessions. This does not revoke the token at
-Atlassian. Disconnect and reconnect to change the account, token or mapping.
+Atlassian. Disconnect and reconnect to change the account, token or criteria
+field. Local repository mappings and worktrees are managed separately.
 On expiry, use a new approved token. For access errors, check scopes and site
 permissions; for rate limits, wait the indicated interval before refreshing.
 If Keychain access fails, unlock the login keychain and retry. If needed,
@@ -74,6 +75,61 @@ There is no offline issue cache. **Other Jira sessions** lists live sessions
 by program and short ID when issues are filtered out, reassigned, inaccessible
 or offline, including after relaunch or disconnect. Select the session, not
 **Start**, to return to the existing process. Refresh issues when access returns.
+
+## Use a Git workspace (optional)
+
+Use a recent `/usr/bin/git` from Apple's developer tools and a **trusted,
+non-bare main checkout** with its own `.git` directory. A linked worktree
+has separate files, index and branch, but shares repository history and
+refs. It is not a sandbox.
+
+1. Select a task and open **Git Workspace...**. Use **Choose Repository...**
+   to inspect a checkout, or **Inspect Suggestion** for a mapped Jira issue.
+   A suggestion alone doesn't run Git. You can always override it.
+2. For Jira, pick a project or component under **Scope** and use **Save
+   Mapping**, **Replace Mapping** or **Forget Mapping**. A single distinct
+   component match wins over the project default. If components disagree,
+   there is no match, or inspection finds a stale path, choose explicitly.
+   **All Saved Mappings** also lets you forget mappings without Jira.
+3. Select a **Local base** and check the commit, new branch and destination.
+   **Create Worktree** uses that committed snapshot, not the staged or
+   unstaged files in your original checkout. It doesn't switch your branch,
+   fetch, pull or start a program. Names such as `aw/local-01` and
+   `aw/jira-<digest suffix>` don't contain issue text. When a retained name
+   is taken, review the numbered alternative before creating it.
+4. Click **Start** to launch in the worktree. Select the task again to
+   start another session, or a session row to resume that exact process.
+   Command-O overrides the launch folder for just this task in this app
+   run; **Use Workspace** switches back. Neither choice moves a live shell.
+
+The local catalog (`workspaces-v1.json`) and `Worktrees/` live under
+`~/Library/Application Support/Agent Workspace/`. Each task can have one
+managed worktree. It survives shell exit, Stop, quit, changes to mappings
+and Jira disconnect. **Other Jira workspaces** keeps saved checkouts
+accessible when their issues aren't visible, even with no running session.
+
+### Inspect, recover or remove
+
+**Refresh Status** in **Git Workspace...** checks the actual branch, changes
+and whether its tip is reachable from the **current local base branch**.
+Clean does not mean merged. A squash or cherry-pick need not preserve
+ancestry. The app never merges, pushes or deletes branches.
+
+Close external editors and processes first. Stop any sessions using the tree;
+detaching is not enough. **Remove Worktree...** asks separately about the
+exact path and branch, then checks again. It refuses changes, ignored files,
+unexpected directories, hidden index flags, submodules, locks, unmerged
+commits, live panes and uncertain ownership or state. It uses Git without
+force and **keeps the branch**. Keep the same `TMUX_TMPDIR` across launches;
+the app can't detect every external user of a directory.
+
+If something moved or creation failed, inspect the paths, local branches and
+`git worktree list --porcelain` in the main checkout. A partial add can leave
+a branch, directory or registration. Preserve the files and resolve the state
+in Git before retrying. **Forget Association...** on a stale record only
+forgets the link; it never removes files or sessions. Don't delete the app's
+support directory as a way to reset settings. If Git can't verify a checkout,
+use a manual folder or resume an existing session.
 
 ## Start, switch and return
 
@@ -128,11 +184,12 @@ tmux -N -L aw-UUID attach-session -t '=workspace'
 
 ## Verification
 
-`make test` runs Swift Testing with synthetic Jira responses, an isolated
-credential store and real PTY I/O. With tmux on PATH it also runs session,
-reconciliation, switching, exit and restart tests on private sockets. No
-account, network access to Jira or UI automation permissions are required.
-See [M3 design and verification](.agent/m3-design.md), [M2 verification](.agent/m2-design.md)
+`make test` runs Swift Testing with disposable Git repositories, synthetic
+Jira responses, an isolated credential store and real PTY I/O. With tmux on
+PATH it also runs removal, session, switching, exit and restart tests on
+private sockets. No account, network access to Jira or UI automation
+permissions are required. See [M4 design and verification](.agent/m4-design.md),
+[M3 verification](.agent/m3-design.md), [M2 verification](.agent/m2-design.md)
 and [M1 investigation](.agent/investigation.md) for the checks performed.
 
 Remaining manual checks on your Mac:
@@ -141,8 +198,9 @@ Remaining manual checks on your Mac:
   issue's field ID, inline criteria and multiple comment pages with Jira.
   Quit, reopen, refresh and verify that **Disconnect and Forget** leaves no
   connection after relaunch. Never paste credentials into diagnostic output.
-- Pick a protected folder using the native panel, check macOS permission
-  handling and try your own login shell setup.
+- Pick a disposable checkout with the native panel, check macOS permission
+  handling and try your own login shell setup. With authorization, compare
+  the project and component choices against a known issue.
 - Try your keyboard layout, dead keys/IME, trackpad, Option-drag and real
   Command-C/V across apps, including a harmless multiline paste.
 - In each signed-in CLI, check editing, Shift-Return, a harmless request,

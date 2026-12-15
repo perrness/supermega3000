@@ -57,7 +57,7 @@ struct TerminalLaunch: Sendable {
     let paneArguments: [String]
 
     init(
-        task: WorkspaceTask, program: Program, directory: URL,
+        task: WorkspaceTask, program: Program, directory: URL, worktreeID: UUID? = nil,
         environment inherited: [String: String] = ProcessInfo.processInfo.environment,
         loginPath: (String) throws -> String = TerminalLaunch.loginPath
     ) throws {
@@ -66,7 +66,8 @@ struct TerminalLaunch: Sendable {
         guard directory.isFileURL, files.fileExists(atPath: directory.path, isDirectory: &isDirectory),
             isDirectory.boolValue, files.isExecutableFile(atPath: directory.path)
         else { throw LaunchError.directory(directory.path) }
-        session = WorkspaceSession(id: UUID(), task: task, program: program, directory: directory)
+        session = WorkspaceSession(
+            id: UUID(), task: task, program: program, directory: directory, worktreeID: worktreeID)
         let (shell, path, executable) = try Self.tools(inherited, program: program, loginPath: loginPath)
         tmux = executable
 
@@ -74,6 +75,14 @@ struct TerminalLaunch: Sendable {
         env["SHELL"] = shell
         env["PATH"] = path
         env["PWD"] = directory.path
+        if worktreeID != nil {
+            // A parent Git command can export overrides that redirect a pane back to its original index or checkout.
+            for key in [
+                "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_IMPLICIT_WORK_TREE",
+                "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_SHALLOW_FILE",
+                "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+            ] { env[key] = nil }
+        }
         if let name = program.executable {
             guard let executable = Self.find(name, in: path) else { throw LaunchError.missing(name) }
             env["AGENT_WORKSPACE_CLI"] = executable

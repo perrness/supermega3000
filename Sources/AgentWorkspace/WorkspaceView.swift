@@ -62,6 +62,14 @@ struct WorkspaceView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
                 Divider()
+                if terminal.selected == nil
+                    || (terminal.workspace != nil && terminal.selected?.worktreeID == terminal.workspace?.id)
+                {
+                    GitWorkspaceBar(terminal: terminal, project: issue?.project)
+                        .id(terminal.task)
+                        .disabled(terminal.operation != nil)
+                    Divider()
+                }
                 if let issue, terminal.selected != nil {
                     HStack {
                         Text(verbatim: issue.key).bold().lineLimit(1)
@@ -97,13 +105,17 @@ struct WorkspaceView: View {
             .frame(minWidth: 630, minHeight: 420)
         }
         .task { await terminal.refresh() }
+        .task { await terminal.reloadWorkspaces() }
         .task { await jira.restore() }
         .onChange(of: terminal.task, initial: true) { _, task in
             showIssue = false
             jira.select(task)
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active && !terminal.refreshing { Task { await terminal.refresh() } }
+            if phase == .active {
+                if !terminal.refreshing { Task { await terminal.refresh() } }
+                Task { await terminal.reloadWorkspaces() }
+            }
         }
         .confirmationDialog(
             "\(confirmation?.verb ?? "End") this session?",
@@ -135,6 +147,7 @@ struct WorkspaceView: View {
         let grouped = Dictionary(grouping: terminal.sessions, by: \.task)
         let visible = Set(jira.visibleIssues.map(\.id))
         let other = terminal.sessions.filter { $0.task.isJira && !visible.contains($0.task) }
+        let saved = terminal.catalog.worktrees.filter { $0.task.isJira && !visible.contains($0.task) }
         return List(selection: selection) {
             if !other.isEmpty {
                 Section("Other Jira sessions") {
@@ -146,6 +159,16 @@ struct WorkspaceView: View {
             Section("Local tasks") {
                 ForEach(WorkspaceTask.local) { task in
                     taskRow(task, key: task.id, title: task.title, sessions: grouped[task] ?? [])
+                }
+            }
+            if !saved.isEmpty {
+                Section("Other Jira workspaces") {
+                    ForEach(saved) { tree in
+                        taskRow(
+                            tree.task, key: "Jira workspace \(tree.task.id.suffix(8))",
+                            title: URL(fileURLWithPath: tree.repository.path, isDirectory: true).lastPathComponent,
+                            sessions: [])
+                    }
                 }
             }
             if !jira.visibleIssues.isEmpty {
@@ -166,6 +189,9 @@ struct WorkspaceView: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(verbatim: key).monospacedDigit()
+                if let tree = terminal.catalog.workspace(for: task) {
+                    Image(systemName: "arrow.triangle.branch").help(tree.path)
+                }
                 if let status {
                     Spacer()
                     Text(verbatim: status)
@@ -210,8 +236,11 @@ struct WorkspaceView: View {
 
     @ViewBuilder private var launchControls: some View {
         Button(action: chooseFolder) {
-            Label(terminal.directory.path(percentEncoded: false), systemImage: "folder")
-                .lineLimit(1).truncationMode(.middle)
+            Label(
+                terminal.directory.path(percentEncoded: false),
+                systemImage: terminal.launchWorkspace == nil ? "folder" : "arrow.triangle.branch"
+            )
+            .lineLimit(1).truncationMode(.middle)
         }
         .buttonStyle(.borderless)
         .keyboardShortcut("o")
@@ -228,7 +257,7 @@ struct WorkspaceView: View {
         Button("Start", systemImage: "play.fill") { Task { await terminal.start() } }
             .buttonStyle(.borderedProminent)
             .keyboardShortcut(.return, modifiers: .command)
-            .disabled(!terminal.canLaunch || (terminal.task.isJira && issue == nil))
+            .disabled(!terminal.canStart || (terminal.task.isJira && issue == nil && terminal.workspace == nil))
     }
 
     @ViewBuilder private func sessionControls(_ session: WorkspaceSession) -> some View {
@@ -264,9 +293,18 @@ struct WorkspaceView: View {
             } else if let selected = terminal.selected {
                 Text("\(selected.program.rawValue) - \(connectionStatus(selected))").font(.headline)
                 Text("Resume to reconnect to this session.").foregroundStyle(.secondary)
+            } else if let tree = terminal.launchWorkspace {
+                Image(systemName: "arrow.triangle.branch").font(.system(size: 32, weight: .light))
+                Text(verbatim: "Saved workspace: \(tree.branch)").font(.headline).textSelection(.enabled)
+                Text("Start a new session here, or select an existing session in the sidebar.")
+                    .foregroundStyle(.secondary)
             } else if terminal.task.isJira {
                 Text("This issue is outside the current list.").font(.headline)
-                Text("Select a visible task or resume a session in the sidebar.").foregroundStyle(.secondary)
+                if terminal.workspace != nil {
+                    Text("Start in the selected folder or choose Use Workspace.").foregroundStyle(.secondary)
+                } else {
+                    Text("Select a visible task or resume a session in the sidebar.").foregroundStyle(.secondary)
+                }
             } else {
                 Image(systemName: "terminal").font(.system(size: 32, weight: .light))
                 Text("New \(terminal.program.rawValue) session for \(terminal.task.id)").font(.headline)
@@ -336,9 +374,10 @@ struct WorkspaceView: View {
         panel.canChooseDirectories = true
         panel.directoryURL = terminal.directory
         panel.prompt = "Choose"
+        let task = terminal.task
         guard let window = NSApp.keyWindow else { return }
         panel.beginSheetModal(for: window) { result in
-            if result == .OK, let url = panel.url { terminal.directory = url }
+            if result == .OK, let url = panel.url, terminal.task == task { terminal.directory = url }
         }
     }
 }

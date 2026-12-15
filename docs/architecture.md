@@ -1,4 +1,4 @@
-# Architecture: local sessions and read-only Jira context
+# Architecture: local sessions, Git workspaces and read-only Jira
 
 ## Decision
 
@@ -30,8 +30,9 @@ task changes launch context; resolving its text is separate from starting,
 attaching or stopping a process. The native sidebar groups visible issues and
 their sessions. **Other Jira sessions** is the difference between discovered
 live Jira sessions and the visible task IDs, not a cache of denied or stale
-issues. A missing task can still be resumed, stopped or restarted. New work
-requires selecting a visible task, choosing a directory and explicitly starting.
+issues. A missing task's sessions can still be resumed, stopped or restarted.
+**Other Jira workspaces** independently lists saved checkouts for issues
+outside the visible set. Neither fallback requires retrieving issue text.
 
 ### Connection and privacy
 
@@ -69,8 +70,9 @@ Remote token revocation remains the user's responsibility.
 - `GET search/jql` uses the bounded `assignee = currentUser()` query across
   projects, ordered by update time and key. Follow opaque `nextPageToken`s,
   reject cycles or incomplete pagination and deduplicate by numeric ID.
-  Fetch only row data; search and status filtering are local. Large assignment
-  sets cost more reads up front. There is no polling or offline issue cache.
+  Fetch key, summary, status, project and components. Search and status
+  filtering are local. Large assignment sets cost more reads up front.
+  There is no polling or offline issue cache.
 - On a nonempty refresh, check `GET field` for one visible custom field
   matching the configured name (case-insensitive) or exact ID. Only validated
   `customfield_` IDs with decimal digits enter the request. Read
@@ -92,6 +94,89 @@ Remote token revocation remains the user's responsibility.
   terminal itself has focus. A late terminal load must not steal a field editor
   or sheet's keyboard input.
 
+## Git workspaces
+
+The task ID joins three independent resources. The catalog owns the **association**,
+Git owns the **checkout and refs**, and tmux owns **live panes**. A task can
+have one managed checkout and many sessions, including manual ones. There is
+no Git state cache on disk. See the [M4 design and probes](../.agent/m4-design.md).
+
+### Selection and persistence
+
+- `JiraClient` decodes positive decimal project/component IDs from existing
+  search results. Invalid mapping metadata doesn't discard an issue. Match
+  Cloud UUID + project ID + optional component ID, never a name or key.
+  Collapse multiple component hits on the same repository. One distinct hit
+  wins; conflicting hits require a choice; only zero hits use the project
+  default. Never substitute another checkout for a stale suggestion.
+  Inspecting, saving a mapping, creating and starting are separate actions.
+- `WorkspaceStore` uses one atomically replaced `workspaces-v1.json` under
+  `~/Library/Application Support/Agent Workspace/`. Store mapping keys and
+  repository identities, plus task ID, workspace UUID, original local base
+  and commit, branch, path and directory identities for each managed tree.
+  No credentials, Jira text, assignment history or session index. Reject
+  malformed or duplicate records. For changes and starts in managed storage,
+  lock the private directory across instances and reread under the lock.
+- A repository must be the physical root of a main checkout with its own
+  `.git` directory, separate from app storage. Resolve aliases and compare
+  device, inode and birth time for the original, `.git`, linked checkout
+  and worktree admin directory. Match the common Git directory, exact
+  non-main registration and expected branch. No implicit adoption, repair
+  or recreation. A move or filesystem identity change can require manual
+  recovery even when the contents look familiar.
+- The native sheet previews committed local heads and requires a selection.
+  Use lowercased local IDs or `jira-` plus the last 20 hex digits of the M3
+  digest under `Worktrees/` and `aw/`. Only the full ID joins records.
+  Refuse occupied paths or checked-out branches; show a numbered alternative
+  for a retained branch. Revalidate the preview, reserve the empty directory
+  exclusively and use `worktree add --no-track -b` with a verified full
+  commit ID. Verify the result before writing the association. Git and JSON
+  cannot commit together. On partial failure leave the evidence for manual
+  inspection; forgetting an association touches only the catalog.
+
+### Execution and removal
+
+`GitClient` runs `/usr/bin/git` via `Process` off the main actor, with
+separate arguments, null stdin, bounded time and output, and a restricted
+environment. No inherited Git overrides, global/system configuration,
+interactive prompts, lazy network fetch, optional locks or replacement
+objects. Disable hooks in the filesystem, filesystem monitors and automatic
+maintenance; refuse configured command hooks and external filters. This
+deliberately doesn't emulate every user configuration. Choose trusted repos
+or use a manual folder. User-launched shells and CLIs retain their own
+normal configuration.
+
+Use NUL-framed `worktree list --porcelain -z` and status records. Don't
+assume success with warnings means complete information. Background status
+reads don't queue an attach behind Git; only publish results for the same
+request and workspace. `SessionManager` serializes mutations with tmux
+starts. New managed panes exclude inherited Git directory/index overrides.
+Start and Restart revalidate the saved target before launching or ending an
+old process. A per-task manual folder overrides only the next launch context.
+Resume, Detach, Stop, quit, remapping and Jira changes never clean a tree.
+
+Removal is separately confirmed against an exact snapshot. Check again:
+
+- Match ownership, registration, branch, tips and lock/operation state.
+  Require the original starting commit and current worktree tip to be
+  ancestors of the current named local base, not an upstream or arbitrary
+  HEAD. Only exit 0 from `merge-base --is-ancestor` proves reachability.
+- Query all candidate app servers in the current tmux root, including
+  detached panes. Check association, original directory and current path,
+  including subdirectories and aliases. Fail closed on ambiguous responses
+  or a missing tool. Discovery for Resume remains best effort.
+- Refuse staged, unstaged, untracked and ignored changes. Check index flags
+  and gitlinks, then compare the on-disk entries with the index, its parent
+  directories and the `.git` link. Even a clean Git status can miss a nested
+  repository inside a tracked folder. This extra walk costs time on removal
+  and also refuses unexpected empty directories.
+- Use only `worktree remove -- <absolute path>` without force. Verify the
+  path and registration are gone and the topic branch still has its tip
+  before retiring the record. Never delete a branch, prune or recursively
+  clean files. App locks can't exclude outside editors, shells using another
+  socket root or concurrent Git commands. Close those first; the checks
+  and Git's non-forced removal are not an atomic external transaction.
+
 ## Session boundary
 
 M2 keeps M1's independent servers. Each launch gets a random `aw-<UUID>`
@@ -105,8 +190,10 @@ control. Neither the renderer nor the app's tmux client owns its lifetime.
 at the fitted grid and sets session-local user options in the same command
 sequence. `@agent-workspace-v1` must match the canonical socket label.
 `@aw-task`, `@aw-program` and `@aw-directory` record the task ID, program
-and original absolute directory. M2's `LOCAL-01` through `LOCAL-03` remain
-valid. Jira tasks use `jira-v1-` and exactly 64 lowercase hex digits: SHA-256
+and original absolute directory. Managed launches add an optional
+`@aw-worktree-v1` UUID; unmodified M2/M3 sessions still attach without it
+or any lookup in Git or the catalog. M2's `LOCAL-01` through `LOCAL-03`
+remain valid. Jira tasks use `jira-v1-` and exactly 64 lowercase hex digits: SHA-256
 of UTF-8 `lowercase-cloud-uuid:decimal-issue-id`. The same issue survives a
 key or summary change; another site cannot collide just by reusing the number.
 The hash is an opaque join key, not encryption or proof of ownership. No
