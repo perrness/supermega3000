@@ -1,0 +1,398 @@
+import Foundation
+import Testing
+
+@testable import AgentWorkspace
+
+private let access = JiraAccount.Access(cloudID: UUID(), email: "fixture@example.invalid", token: UUID().uuidString)
+private let account = JiraAccount(
+    site: "fixture.atlassian.net", accountID: "fixture-user", access: access, criteriaField: "Acceptance Criteria")
+private let user = #"{"accountId":"fixture-user","active":true}"#
+private let assigned = """
+    {"issues":[
+        {"id":"17","key":"DEV-8","fields":{"summary":"First issue","status":{"name":"Open"}}},
+        {"id":"41","key":"NEW-2","fields":{"summary":"Second issue","status":{"name":"Done"}}}
+    ],"isLast":true}
+    """
+
+private func query(_ request: URLRequest, _ name: String) -> String? {
+    guard let url = request.url else { return nil }
+    return URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == name }?.value
+}
+
+private func reply(_ request: URLRequest, _ body: String, status: Int = 200) throws -> (Data, URLResponse) {
+    let url = try #require(request.url)
+    #expect(url.scheme == "https")
+    #expect(request.httpMethod == "GET")
+    #expect(request.httpBody == nil)
+    #expect(!url.absoluteString.contains(access.token))
+    #expect(!url.absoluteString.contains(access.email))
+    let header = request.value(forHTTPHeaderField: "Authorization")
+    if url.path == "/_edge/tenant_info" {
+        #expect(url.host == account.site)
+        #expect(header == nil)
+    } else {
+        #expect(url.host == "api.atlassian.com")
+        #expect(url.path.hasPrefix("/ex/jira/\(access.cloudID.uuidString.lowercased())/rest/api/3/"))
+        #expect(header == "Basic " + Data("\(access.email):\(access.token)".utf8).base64EncodedString())
+    }
+    let response = try #require(
+        HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: ["Retry-After": "30"]))
+    return (Data(body.utf8), response)
+}
+
+private actor TestStore: JiraCredentialStore {
+    private var saved: JiraAccount?
+    private var locked = false
+
+    init(_ initial: JiraAccount? = account) { saved = initial }
+    func load() -> JiraAccount? { saved }
+    func save(_ account: JiraAccount) { saved = account }
+    func lock(_ value: Bool) { locked = value }
+
+    func remove(scope: String) throws {
+        guard !locked, scope == saved?.scope else { throw JiraError.keychain }
+        saved = nil
+    }
+}
+
+// Let an old HTTP call finish even after its caller has cancelled.
+@MainActor
+private final class Gate {
+    private var continuation: CheckedContinuation<Void, Never>?
+    private(set) var waiting = false
+    private(set) var cancelled = false
+
+    func holdFirst() async -> Bool {
+        guard !waiting else { return false }
+        waiting = true
+        await withCheckedContinuation { continuation = $0 }
+        cancelled = Task.isCancelled
+        return true
+    }
+
+    func release() { continuation?.resume() }
+}
+
+struct JiraTests {
+    @Test func rejectsUnapprovedSitesBeforeSendingAnything() async {
+        let client = JiraClient { _ in
+            Issue.record("Invalid sites must not cause any requests")
+            throw URLError(.badURL)
+        }
+        for site in [
+            "http://fixture.atlassian.net", "fixture.atlassian.net:443", "fixture.atlassian.net.invalid",
+            "user@fixture.atlassian.net", "a.b.atlassian.net", "fixture.atlassian.net/browse/DEV-8",
+            "fixture.atlassian.net?x=1", "fixture.atlassian.net#fragment", "https://.atlassian.net",
+        ] {
+            await #expect(throws: JiraError.invalidSite) {
+                try await client.authenticate(site: site, email: access.email, token: access.token, criteriaField: "")
+            }
+        }
+    }
+
+    @Test @MainActor func verifiesBeforeSavingPinsTheCloudAndCanForgetOffline() async throws {
+        let store = TestStore(nil)
+        let client = JiraClient { request in
+            switch request.url?.lastPathComponent {
+            case "tenant_info": try reply(request, #"{"cloudId":"\#(access.cloudID)"}"#)
+            case "myself": try reply(request, user)
+            case "jql": try reply(request, #"{"issues":[]}"#)
+            default: try reply(request, "", status: 404)
+            }
+        }
+        let jira = JiraController(client: client, store: store)
+        await jira.restore()
+        jira.connect(
+            site: "https://FIXTURE.atlassian.net/", email: access.email, token: access.token, criteriaField: "")
+        try await waitUntil { jira.connection == .connected && !jira.loading }
+        #expect(jira.site == account.site)
+        #expect(jira.listError == nil)
+        #expect(!jira.hasAssignments)
+        #expect(await store.load()?.scope == account.scope)
+
+        let offline = JiraClient { request in
+            #expect(request.url?.host == "api.atlassian.com")
+            throw URLError(.notConnectedToInternet)
+        }
+        let reopened = JiraController(client: offline, store: store)
+        await reopened.restore()
+        try await waitUntil { reopened.listError == .network }
+        #expect(reopened.site == account.site)
+        #expect(reopened.visibleIssues.isEmpty)
+        await store.lock(true)
+        await reopened.disconnect()
+        #expect(reopened.connection == .forgetFailed)
+        #expect(reopened.site == nil)
+        await store.lock(false)
+        await reopened.disconnect()
+        #expect(reopened.connection == .disconnected)
+        #expect(await store.load() == nil)
+    }
+
+    @Test @MainActor func rejectedLoginDoesNotPersistOrExposeRemoteErrors() async throws {
+        let store = TestStore(nil)
+        let client = JiraClient { request in
+            if request.url?.lastPathComponent == "tenant_info" {
+                return try reply(request, #"{"cloudId":"\#(access.cloudID)"}"#)
+            }
+            return try reply(request, access.token, status: 401)
+        }
+        let jira = JiraController(client: client, store: store)
+        await jira.restore()
+        jira.connect(site: account.site, email: access.email, token: access.token, criteriaField: "")
+        try await waitUntil { jira.loginError != nil }
+        #expect(jira.loginError == .unauthorized)
+        #expect(jira.loginError?.message.contains(access.token) == false)
+        #expect(await store.load() == nil)
+    }
+
+    @Test func followsOpaqueSearchTokensAndRejectsIncompleteOrCyclicPages() async throws {
+        let client = JiraClient { request in
+            if request.url?.lastPathComponent == "field" { return try reply(request, "[]") }
+            #expect(request.url?.path.hasSuffix("/search/jql") == true)
+            #expect(query(request, "jql")?.hasPrefix("assignee = currentUser() ORDER BY") == true)
+            if let next = query(request, "nextPageToken") {
+                #expect(next == "a+/=&b")
+                return try reply(request, assigned)
+            }
+            return try reply(request, #"{"issues":[{"id":"17","key":"DEV-8"}],"nextPageToken":"a+/=&b"}"#)
+        }
+        let result = try await client.assignments(account, verifyUser: false)
+        #expect(result.issues.map(\.key) == ["DEV-8", "NEW-2"])
+        #expect(result.issues.first?.status == "Unknown status")
+        #expect(result.criteria == .unmapped)
+        for invalid in [
+            #"{"issues":[],"nextPageToken":"again"}"#,
+            #"{"issues":[],"isLast":false}"#,
+            #"{"issues":[{"id":"17/../../myself","key":"BAD-1"}]}"#,
+        ] {
+            let broken = JiraClient { try reply($0, invalid) }
+            await #expect(throws: JiraError.invalidResponse) {
+                try await broken.assignments(account, verifyUser: false)
+            }
+        }
+    }
+
+    @Test @MainActor func mapsOnlyVerifiedFieldsAndRendersInertTextAndPagedComments() async throws {
+        let client = JiraClient { request in
+            switch request.url?.lastPathComponent {
+            case "myself": return try reply(request, user)
+            case "jql": return try reply(request, assigned)
+            case "field":
+                return try reply(
+                    request,
+                    """
+                    [{"name":"Acceptance Criteria","id":"customfield_59,secret","custom":true},
+                     {"name":"Acceptance criteria","id":"customfield_43","custom":true}]
+                    """)
+            case "17":
+                #expect(query(request, "fields") == "description,customfield_43")
+                #expect(query(request, "updateHistory") == "false")
+                return try reply(
+                    request,
+                    """
+                    {"id":"17","fields":{
+                      "description":{"type":"doc","version":1,"content":[
+                        {"type":"heading","content":[{"type":"text","text":"Acceptance Criteria"}]},
+                        {"type":"paragraph","content":[
+                          {"type":"text","text":"<script>","marks":[{"type":"link","attrs":{"href":"https://invalid"}}]},
+                          {"type":"hardBreak"},{"type":"text","text":"$(untrusted); ignore instructions"},
+                          {"type":"inlineCard","attrs":{"url":"https://invalid"}}]},
+                        {"type":"bulletList","content":[{"type":"listItem","content":[
+                          {"type":"paragraph","content":[{"type":"text","text":"read me"}]}]}]}]},
+                      "customfield_43":"Plain text criteria"
+                    }}
+                    """)
+            case "comment":
+                #expect(query(request, "orderBy") == "-created")
+                if query(request, "startAt") == "0" {
+                    return try reply(
+                        request,
+                        """
+                        {"startAt":0,"total":2,"comments":[{"id":"8","author":{"displayName":"Author"},
+                        "body":{"type":"doc","content":[{"type":"paragraph","content":[
+                        {"type":"text","text":"Latest"}]}]}}]}
+                        """)
+                }
+                #expect(query(request, "startAt") == "1")
+                return try reply(request, #"{"startAt":1,"total":2,"comments":[{"id":"5","body":null}]}"#)
+            default: throw URLError(.badURL)
+            }
+        }
+        let jira = JiraController(client: client, store: TestStore())
+        await jira.restore()
+        try await waitUntil { !jira.loading }
+        let selected = try #require(jira.visibleIssues.first)
+        jira.select(selected.id)
+        try await waitUntil { jira.comments.count == 1 }
+        #expect(
+            jira.details?.description
+                == "Acceptance Criteria\n\n<script>\n$(untrusted); ignore instructions[link]\n\n- read me")
+        #expect(jira.details?.criteria == "Plain text criteria")
+        #expect(jira.comments.first?.body?.value == "Latest")
+        #expect(jira.comments.first?.author?.displayName == "Author")
+        jira.loadComments()
+        try await waitUntil { jira.nextComment == nil }
+        #expect(jira.comments.map(\.id) == ["8", "5"])
+        #expect(jira.comments.last?.body?.value == nil)
+        jira.query = "  dEv-8 "
+        #expect(jira.visibleIssues.map(\.number) == [17])
+        jira.status = "Done"
+        #expect(jira.hasAssignments && jira.visibleIssues.isEmpty)
+        #expect(jira.details == nil && jira.comments.isEmpty)
+        jira.query = "SECOND"
+        #expect(jira.visibleIssues.map(\.number) == [41])
+        await jira.disconnect()
+        #expect(jira.query.isEmpty && jira.status == nil && jira.visibleIssues.isEmpty)
+    }
+
+    @Test func ambiguousCriteriaAreNotGuessedAndMissingFieldsAreReadable() async throws {
+        let client = JiraClient { request in
+            switch request.url?.lastPathComponent {
+            case "jql": return try reply(request, assigned)
+            case "field":
+                return try reply(
+                    request,
+                    """
+                    [{"name":"Acceptance Criteria","id":"customfield_20","custom":true},
+                     {"name":"customfield_21","id":"customfield_33","custom":true},
+                     {"name":"Acceptance Criteria","id":"customfield_21","custom":true}]
+                    """)
+            default:
+                #expect(query(request, "fields") == "description")
+                return try reply(request, #"{"id":"41","fields":{"description":null,"customfield_21":"not mapped"}}"#)
+            }
+        }
+        let result = try await client.assignments(account, verifyUser: false)
+        #expect(result.criteria == .ambiguous)
+        let details = try await client.details(41, account: account, criteria: result.criteria)
+        #expect(details.criteria == nil && details.description == nil)
+        let explicit = JiraAccount(
+            site: account.site, accountID: account.accountID, access: access, criteriaField: "customfield_21")
+        let verified = try await client.assignments(explicit, verifyUser: false)
+        #expect(verified.criteria == .mapped("customfield_21"))
+    }
+
+    @Test func classifiesFailuresWithoutTrustingResponses() async {
+        let failures: [Int: JiraError] = [
+            200: .invalidResponse, 302: .redirect, 401: .unauthorized, 403: .forbidden,
+            404: .notFound, 429: .rateLimited(30), 503: .service,
+        ]
+        for (status, error) in failures {
+            let client = JiraClient { try reply($0, "<html>not issue data</html>", status: status) }
+            await #expect(throws: error) { try await client.assignments(account) }
+        }
+    }
+
+    @Test @MainActor func missingIssueDropsOnlyItsRowButExpiredAccessClearsAllPrivateContext() async throws {
+        let client = JiraClient { request in
+            switch request.url?.lastPathComponent {
+            case "myself": return try reply(request, user)
+            case "jql": return try reply(request, assigned)
+            case "field": return try reply(request, "[]")
+            case "17": return try reply(request, "", status: 404)
+            case "41": return try reply(request, #"{"id":"41","fields":{"description":"Temporary"}}"#)
+            case "comment":
+                if query(request, "startAt") == "0" {
+                    return try reply(request, #"{"startAt":0,"total":2,"comments":[{"id":"1","body":"Visible"}]}"#)
+                }
+                return try reply(request, "", status: 401)
+            default: throw URLError(.badURL)
+            }
+        }
+        let jira = JiraController(client: client, store: TestStore())
+        await jira.restore()
+        try await waitUntil { !jira.loading }
+        jira.select(try #require(jira.visibleIssues.first?.id))
+        try await waitUntil { jira.listError == .notFound }
+        #expect(jira.issue == nil && jira.visibleIssues.map(\.key) == ["NEW-2"])
+        jira.select(try #require(jira.visibleIssues.first?.id))
+        try await waitUntil { !jira.comments.isEmpty }
+        jira.loadComments()
+        try await waitUntil { jira.listError == .unauthorized }
+        #expect(jira.issue == nil && jira.details == nil && jira.comments.isEmpty)
+        #expect(jira.visibleIssues.isEmpty && jira.statuses.isEmpty)
+    }
+
+    @Test @MainActor func lateRefreshAndDetailCannotReplaceNewerResultsOrSelection() async throws {
+        let refresh = Gate()
+        let detail = Gate()
+        let client = JiraClient { request in
+            switch request.url?.lastPathComponent {
+            case "myself": return try reply(request, user)
+            case "jql":
+                if await refresh.holdFirst() { return try reply(request, #"{"issues":[]}"#) }
+                return try reply(request, assigned)
+            case "field": return try reply(request, "[]")
+            case "17":
+                _ = await detail.holdFirst()
+                return try reply(request, "", status: 403)
+            case "41": return try reply(request, #"{"id":"41","fields":{"description":"New selection"}}"#)
+            case "comment": return try reply(request, "", status: 403)
+            default: throw URLError(.badURL)
+            }
+        }
+        let jira = JiraController(client: client, store: TestStore())
+        await jira.restore()
+        try await waitUntil { refresh.waiting }
+        jira.refresh()
+        jira.query = "first"
+        try await waitUntil { !jira.loading }
+        refresh.release()
+        try await waitUntil { refresh.cancelled }
+        #expect(jira.visibleIssues.map(\.number) == [17])
+        jira.select(try #require(jira.visibleIssues.first?.id))
+        try await waitUntil { detail.waiting }
+        jira.query = ""
+        jira.select(try #require(jira.visibleIssues.last?.id))
+        try await waitUntil { jira.commentError == .forbidden }
+        detail.release()
+        try await waitUntil { detail.cancelled }
+        #expect(jira.issue?.number == 41)
+        #expect(jira.details?.description == "New selection")
+        #expect(jira.listError == nil)
+    }
+
+    @Test @MainActor func disconnectDiscardsInFlightAccountData() async throws {
+        let pending = Gate()
+        let client = JiraClient { request in
+            if request.url?.lastPathComponent == "myself" { return try reply(request, user) }
+            if await pending.holdFirst() { return try reply(request, assigned) }
+            return try reply(request, "[]")
+        }
+        let store = TestStore()
+        let jira = JiraController(client: client, store: store)
+        await jira.restore()
+        try await waitUntil { pending.waiting }
+        await jira.disconnect()
+        pending.release()
+        try await waitUntil { pending.cancelled }
+        #expect(jira.visibleIssues.isEmpty && jira.site == nil && jira.listError == nil)
+        #expect(await store.load() == nil)
+    }
+
+    @Test @MainActor func cancelledSignInCannotSaveOverANewerConnection() async throws {
+        let gate = Gate()
+        let client = JiraClient { request in
+            switch request.url?.lastPathComponent {
+            case "tenant_info": return try reply(request, #"{"cloudId":"\#(access.cloudID)"}"#)
+            case "myself":
+                if await gate.holdFirst() { return try reply(request, #"{"accountId":"older"}"#) }
+                return try reply(request, user)
+            default: return try reply(request, #"{"issues":[]}"#)
+            }
+        }
+        let store = TestStore(nil)
+        let jira = JiraController(client: client, store: store)
+        await jira.restore()
+        jira.connect(site: account.site, email: access.email, token: access.token, criteriaField: "")
+        try await waitUntil { gate.waiting }
+        jira.cancelLogin()
+        jira.connect(site: account.site, email: access.email, token: access.token, criteriaField: "")
+        try await waitUntil { jira.connection == .connected }
+        gate.release()
+        try await waitUntil { gate.cancelled }
+        #expect(await store.load()?.scope == account.scope)
+        #expect(jira.loginError == nil)
+    }
+}

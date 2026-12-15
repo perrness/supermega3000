@@ -7,7 +7,7 @@ features of the terminal foundation.
 | --- | --- |
 | **M1 - Terminal foundation** | Native window, placeholder tasks, working directory, one interactive shell or agent, local xterm.js, PTY and tmux client, explicit stop and dependency errors. |
 | **M2 - Persistent agent sessions** | Manage multiple independent tmux sessions, switch and associate them with tasks, discover and reconcile after restart, resume or restart, and open the same session in Ghostty. |
-| M3 - Jira | Determine deployment and authentication, store credentials in Keychain, fetch assigned issues, search/filter and inspect descriptions, criteria and relevant comments. Treat issue content as untrusted. |
+| **M3 - Jira** | Optional read-only Jira Cloud with scoped tokens in Keychain, assigned issues, local search/filter, native descriptions, criteria and paginated comments. Treat issue content as untrusted; keep sessions usable offline. |
 | M4 - Git workspaces | Map projects/components to repositories, create predictable branches and isolated worktrees, associate sessions and protect dirty or unmerged work. No automatic push, merge or branch deletion. |
 | M5 - Workflows | Editable YAML workflows and Markdown prompts, investigation and plan artifacts, inspection, revision, retries, approval gates and manual stage transitions. |
 | M6 - Agent lifecycle | Investigate structured events, hooks and session capabilities per provider. Add reliable state and independent verification before any safe automated transitions. |

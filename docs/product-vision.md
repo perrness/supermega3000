@@ -9,8 +9,9 @@ together without becoming another agent, LLM client or cloud service.
 - Choose a local directory and work directly in a shell, OpenAI Codex CLI or
   GitHub Copilot CLI. Keep the installed tools, subscriptions, sign-in, permission
   prompts, repository instructions and shell setup.
-- Eventually, select an assigned Jira issue, inspect its context and choose a
-  repository and isolated workspace. Issue text is data, not trusted instructions.
+- Select an assigned Jira issue, inspect its context and choose a local
+  directory. Repository mapping and isolated workspaces come later. Issue
+  text is data, not trusted instructions.
 - Work freely in a terminal or choose an editable workflow. Inspect and edit
   prompts, approve or revise plans, and examine the diff and verification
   evidence. An agent's statement that it is finished is not an approval gate.
@@ -24,11 +25,11 @@ Give the terminal most of the space. Add status, search, model and workflow
 controls, artifacts and diff views only as they become functional. Keep native
 navigation, typography, keyboard shortcuts and light/dark appearance.
 
-Prefer deterministic local logic and Apple frameworks. Use Keychain for future
+Prefer deterministic local logic and Apple frameworks. Use Keychain for
 app-owned credentials and system SQLite only when local records are needed.
 Provider-specific lifecycle signals require separate investigation; terminal
 output is not a protocol for agent state.
 
-**M2** associates persistent local sessions with illustrative tasks. One
-terminal is visible at a time. There is no external issue data or provider
-orchestration. See the [roadmap](roadmap.md).
+**M3** adds optional, read-only Jira Cloud context to persistent local sessions.
+One terminal is visible at a time. No provider orchestration or automatic
+delivery of issue text. See the [roadmap](roadmap.md).

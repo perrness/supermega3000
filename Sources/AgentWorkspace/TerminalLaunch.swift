@@ -57,7 +57,7 @@ struct TerminalLaunch: Sendable {
     let paneArguments: [String]
 
     init(
-        task: LocalTask, program: Program, directory: URL,
+        task: WorkspaceTask, program: Program, directory: URL,
         environment inherited: [String: String] = ProcessInfo.processInfo.environment,
         loginPath: (String) throws -> String = TerminalLaunch.loginPath
     ) throws {

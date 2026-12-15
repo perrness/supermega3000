@@ -4,6 +4,25 @@ import Testing
 
 @testable import AgentWorkspace
 
+@Test func acceptsOriginalTaskMetadataAndOnlyCanonicalJiraReferences() throws {
+    let socket = "aw-" + UUID().uuidString.lowercased()
+    func parse(_ value: String) -> WorkspaceTask? {
+        let output = "workspace\t0\t0\t\(socket)\t\(value)\tShell\tL3RtcA==\n"
+        return WorkspaceSession.parse(socket: socket, output: output)?.task
+    }
+    #expect(parse("LOCAL-01") == .explore)
+    #expect(parse("LOCAL-02") == .investigate)
+    #expect(parse("LOCAL-03") == .change)
+    let cloud = UUID()
+    let issue = WorkspaceTask(cloudID: cloud, issueID: 87)
+    #expect(parse(issue.id) == WorkspaceTask(cloudID: cloud, issueID: 87))
+    #expect(issue != WorkspaceTask(cloudID: UUID(), issueID: 87))
+    #expect(issue != WorkspaceTask(cloudID: cloud, issueID: 88))
+    for value in ["LOCAL-04", "DEV-17", "jira-v1-", issue.id.uppercased(), issue.id + ";", issue.id + "\t"] {
+        #expect(parse(value) == nil)
+    }
+}
+
 struct PrivateTmux: Sendable {
     private static let path = ProcessInfo.processInfo.environment["PATH"] ?? ""
     static let available = TerminalLaunch.find("tmux", in: path) != nil
@@ -33,7 +52,7 @@ struct PrivateTmux: Sendable {
         try? FileManager.default.removeItem(at: folder)
     }
 
-    func start(_ task: LocalTask, in directory: URL? = nil) async throws -> WorkspaceSession {
+    func start(_ task: WorkspaceTask, in directory: URL? = nil) async throws -> WorkspaceSession {
         try await manager.start(task: task, program: .shell, directory: directory ?? folder, size: size)
     }
 
@@ -61,6 +80,32 @@ struct PrivateTmux: Sendable {
 
 @Suite(.enabled(if: PrivateTmux.available, "Requires tmux on PATH"))
 struct SessionTests {
+    @Test @MainActor func resumesJiraAndLocalShellsWithoutJiraAndStopsOnlyOne() async throws {
+        let tmux = try PrivateTmux()
+        defer { tmux.cleanup() }
+        let task = WorkspaceTask(cloudID: UUID(), issueID: 12345)
+        let issue = try await tmux.start(task)
+        let local = try await tmux.start(.change)
+        let issuePID = try tmux.pid(issue)
+        let localPID = try tmux.pid(local)
+        let metadata = try tmux.command(issue.socket, ["show-options", "-v", "-t", "=workspace:", "@aw-task"])
+        #expect(metadata == task.id)
+        #expect(!issue.attachCommand.contains(metadata))
+
+        let terminal = TerminalController(manager: SessionManager(environment: tmux.environment))
+        defer { terminal.detach() }
+        await terminal.refresh()
+        let restored = try #require(terminal.sessions.first { $0.task == task })
+        terminal.resume(restored)
+        var output = Data()
+        await terminal.connect(terminal.connectionID, size: tmux.size) { output.append($0) }
+        terminal.send(Data("echo resumed:$$\r".utf8), for: terminal.connectionID)
+        try await waitUntil { String(decoding: output, as: UTF8.self).contains("resumed:\(issuePID)") }
+        await terminal.stop(restored)
+        #expect(try await tmux.manager.discover().map(\.id) == [local.id])
+        #expect(try tmux.pid(local) == localPID)
+    }
+
     @Test func reconcilesOnlyOwnedLiveSessionsAndRechecksBeforeActing() async throws {
         let tmux = try PrivateTmux()
         defer { tmux.cleanup() }

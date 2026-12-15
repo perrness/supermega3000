@@ -1,23 +1,44 @@
+import CryptoKit
 import Foundation
 
-enum LocalTask: String, CaseIterable, Identifiable, Sendable {
-    case explore = "LOCAL-01"
-    case investigate = "LOCAL-02"
-    case change = "LOCAL-03"
+struct WorkspaceTask: Hashable, Identifiable, Sendable {
+    let id: String
 
-    var id: String { rawValue }
+    static let explore = WorkspaceTask(id: "LOCAL-01")
+    static let investigate = WorkspaceTask(id: "LOCAL-02")
+    static let change = WorkspaceTask(id: "LOCAL-03")
+    static let local = [explore, investigate, change]
+
+    private init(id: String) { self.id = id }
+
+    init(cloudID: UUID, issueID: UInt64) {
+        let identity = "\(cloudID.uuidString.lowercased()):\(issueID)"
+        let digest = SHA256.hash(data: Data(identity.utf8))
+        id = "jira-v1-" + digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    init?(metadata: String) {
+        guard
+            Self.local.contains(where: { $0.id == metadata }) || metadata.wholeMatch(of: /jira-v1-[0-9a-f]{64}/) != nil
+        else { return nil }
+        id = metadata
+    }
+
+    var isJira: Bool { !Self.local.contains(self) }
+
     var title: String {
         switch self {
         case .explore: "Explore the codebase"
         case .investigate: "Investigate a bug"
         case .change: "Try a change"
+        default: "Jira issue"
         }
     }
 }
 
 struct WorkspaceSession: Identifiable, Sendable {
     let id: UUID
-    let task: LocalTask
+    let task: WorkspaceTask
     let program: Program
     let directory: URL
     var clients = 0
@@ -50,7 +71,7 @@ struct WorkspaceSession: Identifiable, Sendable {
         guard let id = socketID(socket), output.last == "\n" else { return nil }
         let fields = output.dropLast().split(separator: "\t", omittingEmptySubsequences: false)
         guard fields.count == 7, fields[0] == "workspace", let clients = Int(fields[1]), clients >= 0,
-            fields[2] == "0", fields[3] == socket, let task = LocalTask(rawValue: String(fields[4])),
+            fields[2] == "0", fields[3] == socket, let task = WorkspaceTask(metadata: String(fields[4])),
             let program = Program(rawValue: String(fields[5])),
             let bytes = Data(base64Encoded: String(fields[6])), let path = String(data: bytes, encoding: .utf8),
             path.hasPrefix("/"), !path.contains("\0")

@@ -1,8 +1,9 @@
 # Agent Workspace
 
 A native macOS workspace for an interactive shell, OpenAI Codex CLI or GitHub
-Copilot CLI. **M2** keeps multiple independent sessions running in tmux with
-one terminal visible in the app. The tasks are local examples, not issue data.
+Copilot CLI. **M3** adds optional, read-only Jira Cloud issues alongside the
+three local tasks. Multiple independent sessions run in tmux, with one
+terminal visible at a time. Shells and agents work without Jira.
 
 ## Build and run
 
@@ -32,9 +33,51 @@ in your normal shell. Neither CLI is required for **Shell**. If a tool is
 missing, put its executable on the login shell's PATH, not just behind an
 alias. Finder's PATH can differ from your terminal's.
 
+## Connect Jira Cloud (optional)
+
+This private, local build supports one standard `*.atlassian.net` Jira Cloud
+site and account. It doesn't use a CLI's MCP sign-in, a backend, or Jira Data
+Center. Only use your own token if your organization allows it. This is
+not an authentication scheme for distribution to customers.
+
+1. Use an expiring [Jira API token with scopes](https://support.atlassian.com/atlassian-account/docs/manage-api-tokens-for-your-atlassian-account/):
+   `read:jira-user` and `read:jira-work`. No write or admin scopes are
+   needed. You need Jira access and **Browse Projects**; issue security,
+   field visibility and comment restrictions still apply.
+2. Click **Connect Jira Cloud...**. Enter the site (e.g. `team.atlassian.net`),
+   Atlassian email and scoped API token in the native form. Don't use a
+   password, chat, terminal, environment variable or configuration file.
+   The app verifies your account and saves the connection in macOS Keychain.
+   If you copied the token, clear it from your clipboard before working in a terminal.
+3. Leave **Criteria field** blank for a unique custom field named
+   **Acceptance Criteria**, or supply your site's exact name or field ID.
+   The app checks visible field metadata and shows the mapped ID. It never
+   guesses between duplicates. If the field is missing, empty or unsupported,
+   check the full description for inline criteria.
+4. **Assigned to me** includes all visible assignments, including done issues.
+   Search by key or summary and filter by status locally. Use **Refresh Issues**
+   beside the site to reload from Jira. This is separate from **Refresh Sessions**.
+   Select an issue to read the description, criteria and newest visible
+   comments; **Load Older Comments** pages back. Use **Issue Details** while
+   working in a session. Issue text is never sent to a shell or agent.
+
+From **Jira Account**, choose **Disconnect and Forget** to clear the local
+connection and issue data without stopping sessions. This does not revoke the token at
+Atlassian. Disconnect and reconnect to change the account, token or mapping.
+On expiry, use a new approved token. For access errors, check scopes and site
+permissions; for rate limits, wait the indicated interval before refreshing.
+If Keychain access fails, unlock the login keychain and retry. If needed,
+quit and remove only `local.agentworkspace.app.jira-cloud.v1` for this
+connection in Keychain Access. A failed disconnect isn't a confirmed deletion.
+
+There is no offline issue cache. **Other Jira sessions** lists live sessions
+by program and short ID when issues are filtered out, reassigned, inaccessible
+or offline, including after relaunch or disconnect. Select the session, not
+**Start**, to return to the existing process. Refresh issues when access returns.
+
 ## Start, switch and return
 
-1. Select a task such as **LOCAL-01**. Click the folder path (Command-O),
+1. Select a task such as **LOCAL-01** or an assigned issue. Click the folder path (Command-O),
    choose a trusted folder and select **Shell**, **Codex** or **GitHub
    Copilot**. Click **Start** or press Command-Return. The CLI controls its
    own prompts and permissions.
@@ -85,14 +128,19 @@ tmux -N -L aw-UUID attach-session -t '=workspace'
 
 ## Verification
 
-`make test` runs Swift Testing, including real PTY I/O. With tmux on PATH
-it also runs isolated session, reconciliation, switching, exit and restart
-tests on private sockets. No provider account or UI automation permissions
-are required. See the [M2 design and verification](.agent/m2-design.md)
-and [M1 investigation](.agent/investigation.md) for live checks and versions.
+`make test` runs Swift Testing with synthetic Jira responses, an isolated
+credential store and real PTY I/O. With tmux on PATH it also runs session,
+reconciliation, switching, exit and restart tests on private sockets. No
+account, network access to Jira or UI automation permissions are required.
+See [M3 design and verification](.agent/m3-design.md), [M2 verification](.agent/m2-design.md)
+and [M1 investigation](.agent/investigation.md) for the checks performed.
 
 Remaining manual checks on your Mac:
 
+- With authorization, connect in the app and compare assignments, a known
+  issue's field ID, inline criteria and multiple comment pages with Jira.
+  Quit, reopen, refresh and verify that **Disconnect and Forget** leaves no
+  connection after relaunch. Never paste credentials into diagnostic output.
 - Pick a protected folder using the native panel, check macOS permission
   handling and try your own login shell setup.
 - Try your keyboard layout, dead keys/IME, trackpad, Option-drag and real

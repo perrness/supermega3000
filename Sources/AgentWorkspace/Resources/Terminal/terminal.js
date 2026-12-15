@@ -56,10 +56,10 @@ function setTerminalTheme(dark) {
     term.options.theme = theme();
 }
 
-function startTerminal(isAgent) {
+function startTerminal(isAgent, focus) {
     agentInput = isAgent;
     fitTerminal();
-    term.focus();
+    if (focus) term.focus();
     return [term.cols, term.rows];
 }
 

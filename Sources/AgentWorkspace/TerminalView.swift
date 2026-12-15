@@ -27,9 +27,12 @@ final class TerminalDisplay: WKWebView {
     }
 
     func prepare(for program: Program) async throws -> TerminalSize {
-        window?.makeFirstResponder(self)
+        // WebKit can finish loading after the user has begun editing a native field.
+        let focus = window?.attachedSheet == nil && !(window?.firstResponder is NSText)
+        if focus { window?.makeFirstResponder(self) }
         let result = try await callAsyncJavaScript(
-            "return startTerminal(isAgent)", arguments: ["isAgent": program != .shell], contentWorld: .page)
+            "return startTerminal(isAgent, focus)", arguments: ["isAgent": program != .shell, "focus": focus],
+            contentWorld: .page)
         guard let grid = result as? [Int], grid.count == 2,
             let size = TerminalSize(columns: grid[0], rows: grid[1])
         else { throw LaunchError.resources }

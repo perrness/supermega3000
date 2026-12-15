@@ -1,11 +1,11 @@
 import SwiftUI
 
 // Select the property wrapper on SDKs whose Command Line Tools omit the @State macro plugin.
-private typealias ViewState<Value> = SwiftUI.State<Value>
+typealias ViewState<Value> = SwiftUI.State<Value>
 
 struct WorkspaceView: View {
     private enum Selection: Hashable {
-        case task(LocalTask)
+        case task(WorkspaceTask)
         case session(UUID)
     }
     private struct Confirmation {
@@ -15,8 +15,14 @@ struct WorkspaceView: View {
     }
 
     @Bindable var terminal: TerminalController
+    let jira: JiraController
     @Environment(\.scenePhase) private var scenePhase
     @ViewState private var confirmation: Confirmation?
+    @ViewState private var showIssue = false
+
+    private var issue: JiraIssue? {
+        jira.issue?.id == terminal.task ? jira.issue : nil
+    }
 
     private var selection: Binding<Selection?> {
         Binding {
@@ -35,25 +41,13 @@ struct WorkspaceView: View {
 
     var body: some View {
         NavigationSplitView {
-            List(selection: selection) {
-                Section("Local tasks") {
-                    ForEach(LocalTask.allCases) { task in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(task.id).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                            Text(task.title).lineLimit(2)
-                        }
-                        .padding(.vertical, 5)
-                        .tag(Selection.task(task))
-                        .help("Select this task to start a new session")
-                        ForEach(terminal.sessions.filter { $0.task == task }) { session in
-                            sessionRow(session).tag(Selection.session(session.id))
-                        }
-                    }
-                }
+            VStack(spacing: 0) {
+                JiraSidebar(jira: jira)
+                Divider()
+                tasks.disabled(terminal.operation != nil)
             }
-            .disabled(terminal.operation != nil)
             .navigationTitle("Agent Workspace")
-            .navigationSplitViewColumnWidth(min: 205, ideal: 245, max: 340)
+            .navigationSplitViewColumnWidth(min: 220, ideal: 280, max: 380)
             .toolbar {
                 Button("Refresh Sessions", systemImage: "arrow.clockwise") { Task { await terminal.refresh() } }
                     .keyboardShortcut("r")
@@ -68,13 +62,33 @@ struct WorkspaceView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
                 Divider()
+                if let issue, terminal.selected != nil {
+                    HStack {
+                        Text(verbatim: issue.key).bold().lineLimit(1)
+                        Text(verbatim: issue.summary).lineLimit(1)
+                        Spacer()
+                        Button("Issue Details") { showIssue.toggle() }
+                            .popover(isPresented: $showIssue) {
+                                JiraIssueView(jira: jira).frame(width: 480, height: 420)
+                            }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 6)
+                    Divider()
+                }
                 if let error = terminal.errorMessage { errorBar(error) }
                 if terminal.needsReload {
                     emptyTerminal
                 } else {
                     TerminalView(terminal: terminal, connectionID: terminal.connectionID)
                         .id(terminal.connectionID)
-                        .overlay { if terminal.phase != .attached { emptyTerminal } }
+                        .overlay {
+                            if issue != nil, terminal.selected == nil, terminal.operation == nil {
+                                JiraIssueView(jira: jira)
+                            } else if terminal.phase != .attached {
+                                emptyTerminal
+                            }
+                        }
                 }
                 Divider()
                 statusBar
@@ -83,6 +97,11 @@ struct WorkspaceView: View {
             .frame(minWidth: 630, minHeight: 420)
         }
         .task { await terminal.refresh() }
+        .task { await jira.restore() }
+        .onChange(of: terminal.task, initial: true) { _, task in
+            showIssue = false
+            jira.select(task)
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active && !terminal.refreshing { Task { await terminal.refresh() } }
         }
@@ -102,12 +121,64 @@ struct WorkspaceView: View {
             }
         } message: { action in
             let session = action.session
-            let target = "\(session.program.rawValue) \(session.id.uuidString.prefix(6)) on \(session.task.id)"
+            let label = session.task.isJira ? "Jira session" : session.task.id
+            let target = "\(session.program.rawValue) \(session.id.uuidString.prefix(6)) (\(label))"
             let impact = "This ends \(target) for every client, including Ghostty."
             Text(
                 action.restart
                     ? "\(impact) A fresh process starts in the original folder. This does not resume a conversation."
                     : "\(impact) Detach instead to leave it running.")
+        }
+    }
+
+    private var tasks: some View {
+        let grouped = Dictionary(grouping: terminal.sessions, by: \.task)
+        let visible = Set(jira.visibleIssues.map(\.id))
+        let other = terminal.sessions.filter { $0.task.isJira && !visible.contains($0.task) }
+        return List(selection: selection) {
+            if !other.isEmpty {
+                Section("Other Jira sessions") {
+                    ForEach(other) { session in
+                        sessionRow(session).tag(Selection.session(session.id))
+                    }
+                }
+            }
+            Section("Local tasks") {
+                ForEach(WorkspaceTask.local) { task in
+                    taskRow(task, key: task.id, title: task.title, sessions: grouped[task] ?? [])
+                }
+            }
+            if !jira.visibleIssues.isEmpty {
+                Section("Assigned to me") {
+                    ForEach(jira.visibleIssues) { issue in
+                        taskRow(
+                            issue.id, key: issue.key, title: issue.summary, status: issue.status,
+                            sessions: grouped[issue.id] ?? [])
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func taskRow(
+        _ task: WorkspaceTask, key: String, title: String, status: String? = nil, sessions: [WorkspaceSession]
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(verbatim: key).monospacedDigit()
+                if let status {
+                    Spacer()
+                    Text(verbatim: status)
+                }
+            }
+            .lineLimit(1).font(.caption).foregroundStyle(.secondary)
+            Text(verbatim: title).lineLimit(2)
+        }
+        .padding(.vertical, 5)
+        .tag(Selection.task(task))
+        .help("Select this task to start a new session")
+        ForEach(sessions) { session in
+            sessionRow(session).tag(Selection.session(session.id))
         }
     }
 
@@ -157,7 +228,7 @@ struct WorkspaceView: View {
         Button("Start", systemImage: "play.fill") { Task { await terminal.start() } }
             .buttonStyle(.borderedProminent)
             .keyboardShortcut(.return, modifiers: .command)
-            .disabled(!terminal.canLaunch)
+            .disabled(!terminal.canLaunch || (terminal.task.isJira && issue == nil))
     }
 
     @ViewBuilder private func sessionControls(_ session: WorkspaceSession) -> some View {
@@ -193,6 +264,9 @@ struct WorkspaceView: View {
             } else if let selected = terminal.selected {
                 Text("\(selected.program.rawValue) - \(connectionStatus(selected))").font(.headline)
                 Text("Resume to reconnect to this session.").foregroundStyle(.secondary)
+            } else if terminal.task.isJira {
+                Text("This issue is outside the current list.").font(.headline)
+                Text("Select a visible task or resume a session in the sidebar.").foregroundStyle(.secondary)
             } else {
                 Image(systemName: "terminal").font(.system(size: 32, weight: .light))
                 Text("New \(terminal.program.rawValue) session for \(terminal.task.id)").font(.headline)

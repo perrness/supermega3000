@@ -13,7 +13,7 @@ final class TerminalController {
 
     var program: Program = .shell
     var directory = FileManager.default.homeDirectoryForCurrentUser
-    private(set) var task: LocalTask = .explore
+    private(set) var task: WorkspaceTask = .explore
     private(set) var sessions: [WorkspaceSession] = []
     private(set) var selectedID: UUID?
     private(set) var phase = Phase.idle
@@ -59,7 +59,7 @@ final class TerminalController {
         }
     }
 
-    func select(_ task: LocalTask) {
+    func select(_ task: WorkspaceTask) {
         guard operation == nil else { return }
         if selectedID != nil { detach() }
         self.task = task

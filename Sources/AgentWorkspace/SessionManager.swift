@@ -35,7 +35,7 @@ actor SessionManager {
     }
 
     func start(
-        task: LocalTask, program: Program, directory: URL, size: TerminalSize,
+        task: WorkspaceTask, program: Program, directory: URL, size: TerminalSize,
         replacing previous: WorkspaceSession? = nil
     ) throws -> WorkspaceSession {
         guard let config = Assets.tmux, FileManager.default.isReadableFile(atPath: config.path)

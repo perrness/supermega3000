@@ -1,4 +1,4 @@
-# Architecture: terminal and persistent local sessions
+# Architecture: local sessions and read-only Jira context
 
 ## Decision
 
@@ -22,6 +22,76 @@ SwiftUI window -> one terminal controller
     xterm.js  <->  Swift  <->  tmux client  <->  pane PTY  <->  shell or CLI
 ```
 
+## Jira Cloud boundary
+
+M3 is optional. `WorkspaceDelegate` owns independent terminal and Jira
+controllers. The terminal knows only `WorkspaceTask` identity. Selecting a
+task changes launch context; resolving its text is separate from starting,
+attaching or stopping a process. The native sidebar groups visible issues and
+their sessions. **Other Jira sessions** is the difference between discovered
+live Jira sessions and the visible task IDs, not a cache of denied or stale
+issues. A missing task can still be resumed, stopped or restarted. New work
+requires selecting a visible task, choosing a directory and explicitly starting.
+
+### Connection and privacy
+
+This private single-account build uses Jira Cloud with email and a scoped
+API token. See [setup and recovery](../README.md#connect-jira-cloud-optional)
+and [the decision record and official sources](../.agent/m3-design.md).
+The user needs Jira access, `read:jira-user`, `read:jira-work`, Browse
+Projects and visibility of the requested issues, fields and comments.
+No Data Center, custom domains, customer token collection, shared client
+secret, MCP connection or provider sign-in.
+
+`JiraClient` is an actor. It accepts a single ASCII tenant label under
+`atlassian.net`, looks up `/_edge/tenant_info` over HTTPS **without** auth,
+then pins the returned UUID. Only the fixed HTTPS gateway
+`api.atlassian.com/ex/jira/{cloudId}/rest/api/3/` receives the Basic header.
+Use an ephemeral `URLSession` without cookies, URL cache, shared credentials
+or redirects. Never follow response URLs or render server errors. Distinguish
+rejected credentials, permission and visibility failures, `429` with
+`Retry-After`, connectivity and invalid responses. Retry is user-initiated.
+
+Verify `GET myself` before saving. `JiraKeychain` performs blocking Security
+calls off the main actor. The site, pinned UUID, account, field choice and
+credential are together in one local generic-password item under service
+`local.agentworkspace.app.jira-cloud.v1`, scoped by Cloud ID and Jira account
+ID. Use the default macOS login keychain for this SwiftPM build; rebuilding
+can cause macOS to ask for access again. No defaults, token files, command
+arguments, environment, WebKit storage or issue database. Restore independently
+of tmux and check the account ID before loading assignments again. Disconnect
+cancels outstanding reads and discards the snapshot and filters before deleting
+that item. A deletion failure retains the scope for retry, not an active account.
+Remote token revocation remains the user's responsibility.
+
+### Reading issues
+
+- `GET search/jql` uses the bounded `assignee = currentUser()` query across
+  projects, ordered by update time and key. Follow opaque `nextPageToken`s,
+  reject cycles or incomplete pagination and deduplicate by numeric ID.
+  Fetch only row data; search and status filtering are local. Large assignment
+  sets cost more reads up front. There is no polling or offline issue cache.
+- On a nonempty refresh, check `GET field` for one visible custom field
+  matching the configured name (case-insensitive) or exact ID. Only validated
+  `customfield_` IDs with decimal digits enter the request. Read
+  `GET issue/{id}` with `updateHistory=false` and just the description and
+  verified field. Inline criteria remain in the description, not inferred.
+  `GET issue/{id}/comment` requests visible comments newest first, 20 at
+  a time, advancing by actual count against `total`. Offset pages can shift
+  as others comment; deduplicate IDs and refresh to reconcile.
+- `JiraController` cancels superseded account, list and context work and
+  checks cancellation after suspensions before publishing data. A hidden
+  selection loses its context. Loss of issue access removes the affected row;
+  expired access clears the snapshot. A comment-only failure can be retried
+  without losing the description. Failed Jira reads never gate tmux discovery.
+- All issue content is untrusted. Flatten ADF blocks, lists, breaks and inline
+  text to plain strings; ignore marks, link targets and media. Show verbatim
+  native text in the idle workspace or a popover. No HTML, remote assets,
+  executable markup, JQL from search input, terminal input or agent prompts.
+  Route editing through the key window's native responder unless the attached
+  terminal itself has focus. A late terminal load must not steal a field editor
+  or sheet's keyboard input.
+
 ## Session boundary
 
 M2 keeps M1's independent servers. Each launch gets a random `aw-<UUID>`
@@ -34,11 +104,16 @@ control. Neither the renderer nor the app's tmux client owns its lifetime.
 `TerminalLaunch` is only for **new processes**. It runs `new-session -d`
 at the fitted grid and sets session-local user options in the same command
 sequence. `@agent-workspace-v1` must match the canonical socket label.
-`@aw-task`, `@aw-program` and `@aw-directory` record the local task ID,
-program and original absolute directory. The path is base64-encoded to keep
-tabs, newlines and tmux syntax out of the metadata framing, not for secrecy.
-There is no second index, serialized launch environment, credential store
-or terminal transcript. The ID lasts until that session ends, not across
+`@aw-task`, `@aw-program` and `@aw-directory` record the task ID, program
+and original absolute directory. M2's `LOCAL-01` through `LOCAL-03` remain
+valid. Jira tasks use `jira-v1-` and exactly 64 lowercase hex digits: SHA-256
+of UTF-8 `lowercase-cloud-uuid:decimal-issue-id`. The same issue survives a
+key or summary change; another site cannot collide just by reusing the number.
+The hash is an opaque join key, not encryption or proof of ownership. No
+remote text, issue key or account information is placed in the options.
+The path is base64-encoded to keep tabs, newlines and tmux syntax out of
+the metadata framing, not for secrecy. No second session index, serialized
+launch environment or terminal transcript. The session ID lasts until exit, not across
 reboot. The options are an ownership convention, not protection against
 other programs running as the same user.
 
