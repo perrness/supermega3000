@@ -26,6 +26,7 @@ struct GitWorkspaceBar: View {
     @Bindable var terminal: TerminalController
     let project: JiraProject?
     let suggestedName: String
+    let narrow: Bool
     @ViewState private var showing = false
     @ViewState private var inspection = WorktreeInspection()
     @Environment(\.scenePhase) private var scenePhase
@@ -52,32 +53,40 @@ struct GitWorkspaceBar: View {
             set: { terminal.launchMode = $0 ? mode : .current })
     }
 
+    private var row: AnyLayout {
+        narrow ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 12))
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
+            row {
                 if configuring {
-                    Toggle("Use worktree", isOn: toggle(.worktree)).fixedSize()
-                        .help("Open the saved checkout or create one beside this repository when you start")
-                    Toggle("New branch", isOn: toggle(.branch)).fixedSize()
-                        .help("Create and switch to a new branch in the main checkout when you start")
-                }
-                Label {
-                    Text(verbatim: summary).lineLimit(1).truncationMode(.middle)
-                } icon: {
-                    Image(systemName: "arrow.triangle.branch")
-                }
-                .foregroundStyle(.secondary).help(summary)
-                Spacer(minLength: 0)
-                if terminal.workspace != nil || project != nil || !terminal.catalog.mappings.isEmpty {
-                    Button("Manage...") { showing = true }.help("Manage this worktree and Jira mappings")
-                }
-                Button("Refresh Workspace", systemImage: "arrow.clockwise") {
-                    Task {
-                        await terminal.reloadWorkspaces()
-                        await inspection.refresh(terminal.workspace, using: terminal.manager)
+                    HStack(spacing: 12) {
+                        Toggle("Use worktree", isOn: toggle(.worktree)).fixedSize()
+                            .help("Open the saved checkout or create one beside this repository when you start")
+                        Toggle("New branch", isOn: toggle(.branch)).fixedSize()
+                            .help("Create and switch to a new branch in the main checkout when you start")
                     }
                 }
-                .labelStyle(.iconOnly).buttonStyle(.borderless).help("Refresh branches and worktree status")
+                HStack(spacing: 12) {
+                    Label {
+                        Text(verbatim: summary).lineLimit(1).truncationMode(.middle)
+                    } icon: {
+                        Image(systemName: "arrow.triangle.branch")
+                    }
+                    .foregroundStyle(.secondary).help(summary)
+                    Spacer(minLength: 0)
+                    if terminal.workspace != nil || project != nil || !terminal.catalog.mappings.isEmpty {
+                        Button("Manage...") { showing = true }.help("Manage this worktree and Jira mappings")
+                    }
+                    Button("Refresh Workspace", systemImage: "arrow.clockwise") {
+                        Task {
+                            await terminal.reloadWorkspaces()
+                            await inspection.refresh(terminal.workspace, using: terminal.manager)
+                        }
+                    }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless).help("Refresh branches and worktree status")
+                }
             }
             .toggleStyle(.checkbox)
             if configuring, terminal.launchMode != .current, terminal.launchWorkspace == nil {
@@ -100,17 +109,19 @@ struct GitWorkspaceBar: View {
     }
 
     @ViewBuilder private var creation: some View {
-        HStack {
-            Text("Name")
-            TextField(
-                "Task name",
-                text: Binding(
-                    get: { terminal.launchName ?? suggestedName }, set: { terminal.launchName = $0 })
-            )
-            .textFieldStyle(.roundedBorder).disableAutocorrection(true)
-            if terminal.launchName != nil {
-                Button("Reset Name", systemImage: "arrow.uturn.backward") { terminal.launchName = nil }
-                    .labelStyle(.iconOnly).buttonStyle(.borderless).help("Use suggested name")
+        row {
+            HStack {
+                Text("Name")
+                TextField(
+                    "Task name",
+                    text: Binding(
+                        get: { terminal.launchName ?? suggestedName }, set: { terminal.launchName = $0 })
+                )
+                .textFieldStyle(.roundedBorder).disableAutocorrection(true)
+                if terminal.launchName != nil {
+                    Button("Reset Name", systemImage: "arrow.uturn.backward") { terminal.launchName = nil }
+                        .labelStyle(.iconOnly).buttonStyle(.borderless).help("Use suggested name")
+                }
             }
             if terminal.launchMode == .worktree, let checkout = terminal.checkout {
                 Picker(
@@ -132,12 +143,12 @@ struct GitWorkspaceBar: View {
                 Text(verbatim: "Create \(tree.branch) in \(tree.path)")
                     .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 Text("Uses committed files only. The main checkout stays on its current branch.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             case .success(.branch(_, let base, _, let branch)):
                 Text(verbatim: "Switch from \(base.name) to \(branch) at \(base.tip.prefix(8))")
                     .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 Text("This switches the main checkout for all sessions and keeps local edits.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             case .failure(let error):
                 Label(error.localizedDescription, systemImage: "exclamationmark.triangle")
             default: EmptyView()

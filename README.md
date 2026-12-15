@@ -252,9 +252,12 @@ configuration, grant trust, inspect the terminal or send workflow prompts.
 
 ## Use a workflow (optional)
 
-Freeform is the default. **Workflow** opens an inspector beside the terminal.
-Hide it at any time. **Start Run** creates a workflow for the selected task;
-**Start** launches a program. Neither does the other's job.
+Freeform is the default. **Workflow** and **Review** share a panel beside the
+terminal. Drag the divider to adjust its width, or click the active toolbar
+button again to hide it. The window stays the same size.
+
+**Start Run** creates a workflow for the selected task. **Start** launches
+a program.
 
 1. Select a task, open **Workflow** and expand a filename to inspect its
    stages. Choose **Start Run** for investigation only, implement/verify,
@@ -414,6 +417,9 @@ a workflow, Jira or a remote. Review never changes Git or publishes anything.
   the JSON in place.
 
 ## Use the same pane in another terminal
+
+When the terminal is narrow, open the **…** menu in its status bar to find
+both actions.
 
 **Open in Ghostty** opens a new instance of the optional macOS app. Or use
 **Copy Attach Command** and paste it in a shell with tmux on PATH. Both
