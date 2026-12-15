@@ -101,13 +101,17 @@ final class WorkflowDirectory {
         else {
             throw WorkflowError("Choose a local Markdown (.md) file.")
         }
-        let fd = open(url.path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW_ANY | O_CLOEXEC)
         let limit = WorkflowText.resultLimit
-        let data = try read(fd, name: "Markdown file", limit: limit)
+        let data = try readFile(url.path, name: "Markdown file", limit: limit)
         return try decode(data, name: "Markdown file", limit: limit)
     }
 
-    private static func read(_ fd: Int32, name: String, limit: Int) throws -> Data {
+    static func readFile(_ path: String, name: String, limit: Int) throws -> Data {
+        guard !path.utf8.contains(0) else { throw WorkflowError("Invalid file path.") }
+        return try read(open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW_ANY | O_CLOEXEC), name: name, limit: limit)
+    }
+
+    static func read(_ fd: Int32, name: String, limit: Int) throws -> Data {
         let failure = WorkflowError("Cannot read \(name). Check that it is a regular, owned file without links.")
         guard fd >= 0 else { throw failure }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)

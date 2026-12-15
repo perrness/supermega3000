@@ -1,4 +1,4 @@
-# Architecture: local sessions, agent activity, workflows, Git workspaces and read-only Jira
+# Architecture: local sessions, agent activity, workflows, review, Git workspaces and read-only Jira
 
 ## Decision
 
@@ -127,6 +127,121 @@ still recheck at use, with or without a report. A matching hash says nothing
 about the author, tests, implementation or satisfaction of criteria. There
 is **no edge** from an agent event or terminal exit to a check or decision.
 
+## Review and local handoff
+
+`WorkspaceView` presents Workflow **or** Review in the optional inspector.
+It doesn't replace the terminal or change its connection ID. `ReviewController`
+is owned by the delegate, not a pane. It has no terminal client, provider
+connection or workflow mutation path. It uses the selected `WorkspaceTask`
+and, only if chosen, a managed association, saved run or report. See
+[usage](../README.md#review-changes-and-prepare-a-pr-optional) and
+[M7 research, safety analysis and verification](../.agent/m7-design.md).
+
+### Read-only comparison
+
+- `ReviewGit` checks directory identities, repository and admin paths,
+  registration and actual branch or detached HEAD. For managed work, also
+  check the saved task association and worktree pointers. Manual selection
+  requires a direct, trusted main checkout, not an arbitrary `.git` file.
+  Never infer a target from a pane, launch folder, mapping or draft. Resolve
+  the chosen local branch and HEAD to full commit IDs; recheck them and
+  the index across the read. Require exactly one `merge-base --all` result.
+  The creation tip is historical. No fetch or claim about a hosting site.
+- Reuse the [Git process boundary](#execution-and-removal). Before discovery,
+  check storage and list config keys without following includes. Refuse
+  includes, redirected storage, alternates, external filters and configured
+  command hooks. Disable text conversion, external diff, index refresh,
+  lazy fetch and global attributes/excludes. Use literal arguments and
+  bounded output, never shell interpolation or a patch header as a path.
+  Git itself and the local object database must be trusted; this isn't
+  isolation from a malicious local writer.
+- `diff-tree` compares merge base to HEAD. `diff-index --cached` compares
+  HEAD to index. Parse raw NUL records including old and new rename names.
+  `ls-files --stage -v` identifies blobs, modes, stages and hidden entries.
+  Use `diff-files` with `--ita-invisible-in-index` for intent-to-add and
+  `ls-files --others --exclude-standard` for other non-ignored entries.
+  No path is collapsed across groups. Git warnings, incomplete framing and
+  unsupported encodings fail the read. Bound each pipe at 16 MiB and raw
+  change, index and path listings at 16,384 NUL fields each.
+- `ReviewDisk` compares actual owned regular-file bytes and owner-executable
+  bits with the index, not stat-cache guesses. Open directories without
+  following links, read leaves relative to them, and hash link text without
+  opening targets. Match Git's blob framing and object format for index
+  comparison. Raw bytes may differ from Git's normalized view. Bound disk
+  reads at 16 MiB per entry and 128 MiB total. Conflicts, hidden flags,
+  submodule interiors, collapsed directories and unreadable entries make
+  the snapshot incomplete. This does **not** replace the stricter M4
+  removal check, which also protects ignored work.
+- For a selected file, `ReviewPatch` compares byte lines of bounded UTF-8
+  source with three lines of context. Read Git blobs by full ID, not by
+  path; verify on-disk versions against the observation. Text previews
+  are limited to 256 KiB per side and 2,400 lines combined. Binary, unsafe
+  text, links, gitlinks and limits have explicit omissions. A display hunk
+  is not an applicable patch. No raw change cache or active Markdown.
+
+### Evidence and decisions
+
+`ReviewReport` imports **one** explicitly selected, owned, non-linked UTF-8
+XML file up to 1 MiB. `XMLParser` never resolves external entities; reject
+DTDs, entity declarations, processing instructions, unsupported outcomes
+and malformed suffixes. Accept a `testsuite` or flat `testsuites` with named
+`testcase` elements. Count observed cases with at most one failure, error
+or skip each and compare available aggregate counters. Missing suite test
+counts, conflicting totals or unfamiliar suite fields give partial evidence.
+Logs, traces and properties are not results. Bound parsing to 20,000
+elements, 32 attributes per element, depth five, 128 suite/report labels
+and 5,000 cases. Display at most 100 exception and 100 other case labels,
+truncating individual values after 320 Unicode scalars. The source digest,
+import time, reported times and Git observation are distinct; none
+authenticates the test environment, coverage or tested checkout.
+
+`ReviewIssue` uses the current in-memory Jira details, never a cached issue.
+Keep inline description and mapped field independent (32 KiB each, at most
+64 mapped lines). Each retrieval has a new identity. `WorkflowStore`
+can list saved versions without hydrating artifacts. Reading a selected run
+checks its saved revision, accepted prefix, current attempt, producer IDs,
+approval fingerprints and files **on a copy**. Selection in M5 doesn't
+change. Drafts and submitted results are labelled separately; a retry or
+reopen makes a new attempt. Old attempts remain in Workflow History.
+
+`ReviewScope` binds an explicit decision to a visit/evidence generation,
+Git snapshot, visible Jira version, selected run/attempt and task record
+revision, plus the optional XML digest and import ID. The snapshot hashes
+the task and physical identities, branch, named base and tip, HEAD, merge
+base, framed comparison and index data, paths, modes and SHA-256 disk
+content. Evidence reads run off the main actor. Ignore superseded requests
+and stale callbacks. Recheck about five seconds after the previous check
+while active, on activation and before assessment, preview and copy. This
+is an observation, not a transaction across independent writers.
+
+Only an explicit **Assess** with a note can record a non-default decision.
+Changing that criterion or note resets it. Changing manual verification
+notes, evidence selections, observed sources or visits retires prior
+decisions. Retain notes but count unmatched decisions as **Unverified**.
+An incomplete Git scan, failed import or stale selected source blocks new
+decisions and copy until resolved or, for optional sources, deselected.
+A successfully parsed report can still be partial or show failures. These
+are visible gaps, not automatic acceptance or rejection.
+
+### Local edits and copy
+
+Store deliberate edits, comparison metadata and assessment references in
+`Reviews-v1/<task-id>.json` under private app support, never in a checkout.
+Match drafts by physical checkout identity, branch/detached state and base
+name, not a mutable tip. No automatic issue text, XML path, logs, artifacts
+or diffs in a draft. Limit each task to 4 MiB and 64 comparisons, each
+comparison to 256 assessments, titles to one line/512 UTF-8 bytes, bodies
+to 64 KiB and manual notes to 32 KiB. Reuse owned directories, locking,
+checksums and atomic replacement with a saved-revision check. Debounce
+writes, flush on departure and defer quit for both stores. Preserve
+unsaved edits on conflict. Recovery reads text without opening a repository.
+
+The Markdown template makes no passing claim. Preview is a frozen copy of
+the editor strings, not rendered output. A change invalidates it. Before
+writing one string to the pasteboard, verify the preview ID, current scope,
+visit and on-disk draft revision again. No publication, PR API, Git write
+or terminal input is involved.
+
 ## Jira Cloud boundary
 
 M3 is optional. The terminal knows only `WorkspaceTask` identity. Selecting a
@@ -137,9 +252,11 @@ live Jira sessions and the visible task IDs, not a cache of denied or stale
 issues. A missing task's sessions can still be resumed, stopped or restarted.
 **Other Jira workspaces** independently lists saved checkouts for issues
 outside the visible set. **Other Jira workflows** lists saved runs by task
-when there's no visible issue or saved worktree. None of these fallbacks
-needs issue text. For an offline task without a worktree, Start requires an
-explicit folder. Resume does not.
+when there's no visible issue or saved worktree. **Other Jira reviews**
+keeps tasks reachable from draft filenames when neither a workspace nor a
+run supplies a task row. None of these fallbacks needs issue text. For an
+offline task without a worktree, Start requires an explicit folder. Resume
+does not.
 
 ### Connection and privacy
 

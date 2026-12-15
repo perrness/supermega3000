@@ -47,6 +47,20 @@ struct GitClient: Sendable {
         return value
     }
 
+    func reviewData(_ arguments: [String], in path: String, allowingOne: Bool = false) throws -> Data {
+        let options = [
+            "--no-lazy-fetch", "--literal-pathspecs", "-c", "diff.autoRefreshIndex=false",
+            "-c", "core.attributesFile=/dev/null", "-c", "core.excludesFile=/dev/null",
+        ]
+        do {
+            return try run(options + arguments, in: path, allowingOne: allowingOne).stdout
+        } catch let error as WorkspaceError where error == .uncertain {
+            throw WorkspaceError(
+                "Incomplete Git read. Check local objects, permissions, Git support for --no-lazy-fetch and the 16 MiB output limit."
+            )
+        }
+    }
+
     func repository(at url: URL, expecting saved: LocalRepository? = nil) throws -> LocalRepository {
         guard url.isFileURL else { throw WorkspaceError.stale }
         let path = try physicalPath(url.path)

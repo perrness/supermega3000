@@ -17,7 +17,9 @@ struct AgentWorkspaceApp: App {
 
     var body: some Scene {
         Window("Agent Workspace", id: "workspace") {
-            WorkspaceView(terminal: delegate.terminal, jira: delegate.jira, workflows: delegate.workflows)
+            WorkspaceView(
+                terminal: delegate.terminal, jira: delegate.jira, workflows: delegate.workflows,
+                reviews: delegate.reviews)
         }
         .defaultSize(width: 1120, height: 720)
         .windowResizability(.contentMinSize)
@@ -42,6 +44,7 @@ final class WorkspaceDelegate: NSObject, NSApplicationDelegate {
     let terminal = TerminalController()
     let jira = JiraController()
     let workflows = WorkflowController()
+    lazy var reviews = ReviewController(jira: jira)
 
     func edit(_ action: Selector, in window: NSWindow?) {
         guard let window, window.attachedSheet == nil, let responder = window.firstResponder else { return }
@@ -68,14 +71,19 @@ final class WorkspaceDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard workflows.pending else { return .terminateNow }
+        guard workflows.pending || reviews.pending else { return .terminateNow }
         Task {
-            if await workflows.flush() {
+            let savedWorkflow = await workflows.flush()
+            let savedReview = await reviews.flush()
+            if savedWorkflow && savedReview && !workflows.pending && !reviews.pending {
                 sender.reply(toApplicationShouldTerminate: true)
             } else {
                 let alert = NSAlert()
-                alert.messageText = "Workflow edits haven't been saved."
-                alert.informativeText = workflows.saveProblem ?? "Return to the workflow to preserve your changes."
+                alert.messageText = "Some local edits haven't been saved."
+                let problems = [workflows.saveProblem, reviews.saveProblem].compactMap { $0 }
+                alert.informativeText =
+                    problems.isEmpty
+                    ? "Return to Workflow or Review to preserve your changes." : problems.joined(separator: "\n")
                 alert.addButton(withTitle: "Keep Editing")
                 alert.addButton(withTitle: "Quit Without Saving")
                 sender.reply(toApplicationShouldTerminate: alert.runModal() == .alertSecondButtonReturn)

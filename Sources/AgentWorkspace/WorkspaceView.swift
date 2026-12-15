@@ -4,6 +4,7 @@ import SwiftUI
 typealias ViewState<Value> = SwiftUI.State<Value>
 
 struct WorkspaceView: View {
+    private enum Inspector { case workflow, review }
     private enum Selection: Hashable {
         case task(WorkspaceTask)
         case session(UUID)
@@ -17,10 +18,11 @@ struct WorkspaceView: View {
     @Bindable var terminal: TerminalController
     let jira: JiraController
     let workflows: WorkflowController
+    let reviews: ReviewController
     @Environment(\.scenePhase) private var scenePhase
     @ViewState private var confirmation: Confirmation?
     @ViewState private var showIssue = false
-    @ViewState private var showWorkflow = false
+    @ViewState private var inspector: Inspector?
     @ViewState private var observe = false
 
     private var issue: JiraIssue? {
@@ -127,20 +129,30 @@ struct WorkspaceView: View {
             .frame(minWidth: 630, minHeight: 420)
             .toolbar {
                 Button {
-                    showWorkflow.toggle()
+                    inspector = inspector == .workflow ? nil : .workflow
                 } label: {
                     Label("Workflow", systemImage: "sidebar.right").labelStyle(.titleAndIcon)
                 }
                 .help("Show or hide workflows for this task")
+                Button {
+                    inspector = inspector == .review ? nil : .review
+                } label: {
+                    Label("Review", systemImage: "doc.text.magnifyingglass").labelStyle(.titleAndIcon)
+                }
+                .help("Review local changes and evidence, and prepare pull request text")
             }
         }
-        .inspector(isPresented: $showWorkflow) {
-            if showWorkflow {
+        .inspector(isPresented: Binding(get: { inspector != nil }, set: { if !$0 { inspector = nil } })) {
+            if inspector == .workflow {
                 // Also constrain the content so AppKit doesn't measure wrapped warnings at zero width.
                 let minimum: CGFloat = 330
                 WorkflowInspector(controller: workflows, terminal: terminal, jira: jira, task: terminal.task)
                     .frame(minWidth: minimum)
                     .inspectorColumnWidth(min: minimum, ideal: 370, max: 490)
+            } else if inspector == .review {
+                ReviewInspector(controller: reviews, task: terminal.task, managed: terminal.workspace)
+                    .frame(minWidth: 360)
+                    .inspectorColumnWidth(min: 360, ideal: 400, max: 520)
             }
         }
         .task { await terminal.refresh() }
@@ -154,6 +166,7 @@ struct WorkspaceView: View {
         .task { await terminal.reloadWorkspaces() }
         .task { await jira.restore() }
         .task { await workflows.refreshTasks() }
+        .task { await reviews.refreshTasks() }
         .onChange(of: terminal.program) { observe = false }
         .onChange(of: terminal.selectedID) { observe = false }
         .onChange(of: terminal.task, initial: true) { _, task in
@@ -161,12 +174,14 @@ struct WorkspaceView: View {
             showIssue = false
             jira.select(task)
             workflows.select(task)
+            if let current = reviews.task, current != task { reviews.leave() }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 if !terminal.refreshing { Task { await terminal.refresh() } }
                 Task { await terminal.reloadWorkspaces() }
                 Task { await workflows.refreshTasks() }
+                Task { await reviews.refreshTasks() }
             }
         }
         .confirmationDialog(
@@ -213,6 +228,9 @@ struct WorkspaceView: View {
         let runs = workflows.savedTasks.filter {
             $0.isJira && !visible.contains($0) && terminal.catalog.workspace(for: $0) == nil
         }
+        let drafts = reviews.savedTasks.filter {
+            $0.isJira && !visible.contains($0) && terminal.catalog.workspace(for: $0) == nil && !runs.contains($0)
+        }
         return List(selection: selection) {
             if !other.isEmpty {
                 Section("Other Jira sessions") {
@@ -240,6 +258,13 @@ struct WorkspaceView: View {
                 Section("Other Jira workflows") {
                     ForEach(runs) { task in
                         taskRow(task, key: "Jira task \(task.id.suffix(8))", title: "Saved workflow", sessions: [])
+                    }
+                }
+            }
+            if !drafts.isEmpty {
+                Section("Other Jira reviews") {
+                    ForEach(drafts) { task in
+                        taskRow(task, key: "Jira task \(task.id.suffix(8))", title: "Saved review", sessions: [])
                     }
                 }
             }

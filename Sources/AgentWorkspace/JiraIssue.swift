@@ -58,6 +58,7 @@ enum CriteriaField: Equatable, Sendable {
 }
 
 struct JiraDetails: Sendable {
+    let version = UUID()
     let description: String?
     let criteria: String?
 }

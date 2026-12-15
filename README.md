@@ -2,9 +2,10 @@
 
 A native macOS workspace for an interactive shell, OpenAI Codex CLI or GitHub
 Copilot CLI. Multiple independent sessions run in tmux, with one terminal
-visible at a time. **M6** adds [optional activity reports](#observe-an-agent-optional)
-and [independent file checks](#check-workflow-results). You can still use
-any folder without observation, a workflow, Git or Jira.
+visible at a time. **M7** adds [local review and PR preparation](#review-changes-and-prepare-a-pr-optional)
+beside that terminal. [Agent activity](#observe-an-agent-optional),
+[workflow file checks](#check-workflow-results), test reports and your
+decisions are separate. Freeform sessions still work without Git or Jira.
 
 ## Build and run
 
@@ -68,7 +69,7 @@ not an authentication scheme for distribution to customers.
 From **Jira Account**, choose **Disconnect and Forget** to clear the local
 connection and issue data without stopping sessions. This does not revoke the token at
 Atlassian. Disconnect and reconnect to change the account, token or criteria
-field. Local repository mappings, worktrees and workflow runs are managed separately.
+field. Local mappings, worktrees, workflow runs and review drafts are managed separately.
 On expiry, use a new approved token. For access errors, check scopes and site
 permissions; for rate limits, wait the indicated interval before refreshing.
 If Keychain access fails, unlock the login keychain and retry. If needed,
@@ -284,6 +285,87 @@ changed result, restore its exact bytes and **Reload**, or explicitly retry
 or reopen that stage. For a save conflict, copy your unsaved work somewhere
 safe before discarding or reloading. Preserve a damaged folder for recovery.
 
+## Review changes and prepare a PR (optional)
+
+Select a task or its existing session and open **Review** in the toolbar.
+It shares the inspector with **Workflow**. You don't need a running agent,
+a workflow, Jira or a remote. Review never changes Git or publishes anything.
+
+1. **Inspect Worktree** checks this task's saved worktree. Or use **Choose
+   Checkout...** for a trusted main checkout with its own `.git` directory.
+   Neither the terminal folder nor a repository suggestion selects it for
+   you. Check the path, actual branch or detached HEAD and commit. Choose a
+   **Local base** and click **Compare**. Only the saved worktree's starting
+   branch is suggested; its tip may have moved. Use **Change...** to choose
+   again.
+2. **Changes → Comparison Details** shows the paths, starting commit if
+   managed, current base tip, HEAD, merge base and snapshot fingerprint.
+   Open a file for a selectable text diff with `+`, `-` and context.
+   **Branch** compares the merge base to HEAD. Only this group describes
+   committed work proposed for the PR. **Staged** compares HEAD to the
+   index, **Unstaged** the index to disk, and **Untracked** lists other
+   non-ignored files. One path can appear several times. No fetch occurs;
+   a hosted PR can differ.
+3. **Tests → Import XML...** reads one local, owned, non-linked JUnit XML
+   file. For example, in a trusted Swift Testing package where `swift test
+   --help` lists `--xunit-output`, add `--xunit-output` and a fresh `.xml`
+   path outside the checkout to your usual test command. Run it yourself.
+   Inspect the suites, reported timings, case names, counts, failures,
+   errors and skips. Import time isn't run time. Even a file with **no
+   failures reported** may be filtered, forged or from a different tree.
+   Record commands, tested revisions, local edits and manual checks in
+   **Manual verification notes**, not as parsed results.
+4. **Criteria** shows mapped Jira lines separately from the description.
+   **Add Local Criterion** works offline. Use **Choose Saved Version** to
+   inspect a run's active attempts, approval, inputs, plan, verification
+   and stage criteria. Retired attempts remain in **Workflow → History**.
+   Each criterion starts **Unverified**. Enter evidence or a remaining
+   check, then use **Assess**. Only you decide. This never approves or
+   advances a workflow.
+5. **PR Draft** starts with a blank title and a neutral Markdown outline.
+   Check the local-only work and evidence gaps beside it. Edit the text,
+   choose **Preview PR Text**, then explicitly **Copy Title** or **Copy
+   Description**. Only the chosen text is copied, not the warnings, issue
+   details, notes or diff. Check for secrets and paste it yourself in the
+   intended PR form, **not a shell**. This is not a draft PR on a host.
+
+### Freshness, limits and recovery
+
+- Review checks the comparison and selected sources periodically while
+  active, and again before assessment, preview and copy. A change can happen
+  between reads. **Refresh** rereads the named comparison; it doesn't run
+  tests. If the checkout or branch changed, inspect it again. For a stale
+  report, reimport or **Clear Report**. For a changed saved run, refresh
+  and reselect it or choose **Continue Without Workflow**. These actions
+  don't delete source files. Incomplete reads or stale selected evidence
+  block assessment and copy, not editing.
+- Returning to Review restores your text after you confirm the same
+  comparison. It does **not** restore an active decision, report, workflow
+  selection or preview. Earlier notes remain visible. Changing a criterion
+  or its note resets that assessment; changing manual verification notes
+  retires current assessments.
+- Use a recent `/usr/bin/git` supporting `--no-lazy-fetch`. Review needs a
+  committed HEAD and a unique best common ancestor with the local base.
+  It refuses redirected storage, config includes and external filters.
+  Disk comparisons use raw bytes and executable bits, not clean filters.
+  Repository ignores apply, not global excludes. Conflicts, hidden index
+  entries, submodule contents and unsafe or oversized reads are called out.
+  Symlinks aren't followed. Binary and oversized text previews are omitted.
+- XML support is a **subset**: plain UTF-8, up to 1 MiB, a `testsuite`
+  or flat `testsuites`, named `testcase` entries and at most one `failure`,
+  `error` or `skipped` per case. No DTDs, external entities or retry
+  extensions. Counts come from observed cases, not log text. Missing suite
+  test counts or inconsistent totals are partial evidence. See
+  [technical limits](docs/architecture.md#review-and-local-handoff).
+- Edits, comparison details and assessment fingerprints are saved in
+  plaintext under `~/Library/Application Support/Agent Workspace/Reviews-v1/`.
+  Don't enter secrets. **Recover Saved Text** works without reading a
+  missing checkout. **Other Jira reviews** keeps review-only tasks reachable
+  offline. **Reset Draft...** clears the title and restores the outline,
+  keeping criteria and notes. If a save fails, preserve unsaved text before
+  retrying, discarding unsaved edits or quitting without saving. Don't edit
+  the JSON in place.
+
 ## Use the same pane in another terminal
 
 **Open in Ghostty** opens a new instance of the optional macOS app. Or use
@@ -313,8 +395,11 @@ Jira responses, an isolated credential store and real PTY I/O. With tmux on
 PATH it also runs removal, session, switching, exit and restart tests on
 private sockets. Workflow tests use temporary libraries, Markdown files,
 run records and a private pasteboard. Activity tests use synthetic hook
-inputs, not authenticated conversations. No account, network access to Jira or
-UI automation permissions are required. See [M6 provider research, visible app checks and limits](.agent/m6-design.md),
+inputs, not authenticated conversations. Review tests use real local Git
+comparisons, Swift Testing XML samples, malformed reports and competing saves.
+No account, network access to Jira or UI automation permissions are required.
+See [M7 research and isolated app verification](.agent/m7-design.md),
+[M6 provider research, visible app checks and limits](.agent/m6-design.md),
 [M5 design and verification](.agent/m5-design.md),
 [M4 design and verification](.agent/m4-design.md),
 [M3 verification](.agent/m3-design.md), [M2 verification](.agent/m2-design.md)
@@ -329,6 +414,9 @@ Remaining manual checks on your Mac:
 - Pick a disposable checkout with the native panel, check macOS permission
   handling and try your own login shell setup. With authorization, compare
   the project and component choices against a known issue.
+- Try the Review checkout and XML panels, keyboard navigation and VoiceOver
+  on your display. Compare a report with the actual command and its filters.
+  Use harmless draft text to check a cross-app clipboard handoff.
 - Try **Show Files**, your preferred editor, the Markdown file picker and
   macOS privacy prompts. Check your keyboard layout, dead keys/IME, trackpad,
   Option-drag and real Command-C/V between native fields and apps, including

@@ -11,7 +11,7 @@ features of the terminal foundation.
 | **M4 - Git workspaces** | Optional site-scoped project/component mappings, preview and create local worktrees, restore saved associations independently of sessions, and guard explicit removal of clean, integrated trees. Keep branches. No fetch, push or merge. |
 | **M5 - Workflows** | Optional task-scoped runs with editable YAML and Markdown, manual prompt handoff, versioned results, comparison, feedback, retries, approval gates and explicit advancement. Restore independently of Jira, Git and tmux. |
 | **M6 - Agent lifecycle** | Opt-in, partial Codex and Copilot hook reports per live session. Show attention, source, age and unknowns independently of attachment. Check the exact workflow attempt's files, inputs and approvals without automating decisions. |
-| M7 - Review and delivery | Review changes, tests and acceptance criteria together and prepare pull requests under developer control. |
+| **M7 - Review and delivery** | Explicit local Git comparisons and hunks, temporary JUnit XML imports, selected workflow evidence, source-labelled criteria and developer assessments. Save local PR text; preview and copy only. No Git changes or publication from Review. |
 
 [M5 examples](../README.md#use-a-workflow-optional) cover implement/verify,
 investigation through approved implementation and verification, architecture
@@ -19,4 +19,8 @@ and design review, and investigation only. Freeform sessions remain the default.
 Session reuse, model and effort are recommendations for manual handoff.
 The developer decides whether results meet the criteria. Neither a turn
 stop, model text, terminal exit nor a matching file hash proves acceptance.
-See [M6 evidence and remaining manual checks](../.agent/m6-design.md).
+Review retires decisions when their evidence changes. A report doesn't
+establish which revision, working edits or subset of tests ran. See
+[Review usage](../README.md#review-changes-and-prepare-a-pr-optional),
+[M7 evidence and remaining manual checks](../.agent/m7-design.md) and
+[M6 verification](../.agent/m6-design.md).

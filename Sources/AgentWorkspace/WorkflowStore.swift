@@ -46,7 +46,7 @@ extension WorkflowStore {
         return try directory("Workflow Runs", create: create)?.child(task.id, create: create)
     }
 
-    func open(_ task: WorkspaceTask) throws -> WorkflowDocument {
+    func open(_ task: WorkspaceTask, readArtifacts: Bool = true) throws -> WorkflowDocument {
         guard let folder = try runs(for: task, create: false) else { return WorkflowDocument(task: task) }
         guard let data = try folder.read(Self.record, limit: Self.recordLimit),
             let record = try? JSONDecoder().decode(Record.self, from: data),
@@ -55,7 +55,7 @@ extension WorkflowStore {
         var document = record.document
         try document.validate(for: task)
         document.revision = WorkflowText.hash(data)
-        document.run?.readArtifacts(in: folder, includingHistory: true)
+        if readArtifacts { document.run?.readArtifacts(in: folder, includingHistory: true) }
         return document
     }
 
