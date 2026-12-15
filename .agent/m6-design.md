@@ -5,7 +5,8 @@
 Clean `main` at `2c9bea1`, including M5 `c99e05c`. No additional tracked
 repository instruction file. macOS 26.7.3 arm64, Swift 6.4 (Command Line
 Tools), tmux 3.8a, Apple Git 2.54.0. `make test`: **47 tests in nine
-suites** passed before changes. Scope: [brief](m6-handover.md),
+suites** passed before changes. Scope: the M6 brief at `2c9bea1`
+(`git show 2c9bea1:.agent/m6-handover.md`),
 [vision](../docs/product-vision.md), [roadmap](../docs/roadmap.md),
 [architecture](../docs/architecture.md). No delivery/review tooling.
 
