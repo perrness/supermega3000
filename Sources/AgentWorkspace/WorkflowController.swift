@@ -1,6 +1,17 @@
 import AppKit
 import Observation
 
+struct WorkflowCheck: Identifiable, Sendable {
+    let id = UUID()
+    let date = Date()
+    let task: WorkspaceTask
+    let revision: String
+    let run: UUID
+    let stage: String
+    let attempt: UUID
+    let files: [String: WorkflowFileStatus]
+}
+
 @MainActor
 @Observable
 final class WorkflowController {
@@ -15,6 +26,7 @@ final class WorkflowController {
     private(set) var dirty = false
     private(set) var loading = false
     private(set) var deciding = false
+    private(set) var resultCheck: WorkflowCheck?
     private(set) var saveProblem: String?
     var error: String?
     var notice: String?
@@ -64,6 +76,7 @@ final class WorkflowController {
     }
 
     func leave() {
+        resultCheck = nil
         visit = UUID()
         loading = false
         notice = nil
@@ -79,6 +92,7 @@ final class WorkflowController {
     func load(_ task: WorkspaceTask, installMissing: Bool = false, discard: Bool = false) async {
         guard !Task.isCancelled else { return }
         select(task)
+        resultCheck = nil
         let request = UUID()
         visit = request
         loading = true
@@ -122,6 +136,7 @@ final class WorkflowController {
         guard self.visit == visit, !busy, run != nil else { return false }
         do {
             try document?.run?.edit(field, text: text)
+            resultCheck = nil
             editID = UUID()
             dirty = true
             error = nil
@@ -166,6 +181,7 @@ final class WorkflowController {
 
     func perform(_ change: WorkflowDocument.Change, visit: UUID) async {
         guard self.visit == visit, !busy, document?.task == task else { return }
+        resultCheck = nil
         deciding = true
         defer { deciding = false }
         notice = nil
@@ -216,8 +232,44 @@ final class WorkflowController {
         return checked
     }
 
+    func checkResults(visit: UUID) async {
+        guard self.visit == visit, !busy, run != nil else { return }
+        resultCheck = nil
+        deciding = true
+        defer { deciding = false }
+        error = nil
+        guard await flush(), self.visit == visit, let snapshot = document, let revision = snapshot.revision else {
+            return
+        }
+        do {
+            let checked = try await refreshResults(snapshot, visit: visit)
+            guard self.visit == visit else { return }
+            resultCheck = WorkflowCheck(
+                task: snapshot.task, revision: revision, run: checked.id, stage: checked.stage.id,
+                attempt: checked.current.id, files: checked.fileStatuses)
+        } catch {
+            if self.visit == visit { self.error = error.localizedDescription }
+        }
+    }
+
+    // A visible report can expire, but only the developer can request a new one.
+    func invalidateChangedResults() async {
+        guard let check = resultCheck, let snapshot = document else { return }
+        do {
+            let checked = try await Task.detached { [store] in try store.check(snapshot) }.value
+            guard resultCheck?.id == check.id, checked.fileStatuses != check.files else { return }
+            document?.run = checked
+            throw WorkflowError("Saved files changed since the last check. Check Results again.")
+        } catch {
+            guard resultCheck?.id == check.id else { return }
+            resultCheck = nil
+            self.error = error.localizedDescription
+        }
+    }
+
     func copyPrompt(visit: UUID, excerpt: () -> String? = { nil }) async {
         guard self.visit == visit, !busy, run != nil else { return }
+        resultCheck = nil
         deciding = true
         defer { deciding = false }
         let selected = excerpt()

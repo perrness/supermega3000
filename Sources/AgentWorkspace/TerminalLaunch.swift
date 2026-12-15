@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-enum Program: String, CaseIterable, Sendable {
+enum Program: String, CaseIterable, Codable, Sendable {
     case shell = "Shell"
     case codex = "Codex"
     case copilot = "GitHub Copilot"
@@ -25,6 +25,7 @@ enum LaunchError: LocalizedError, Equatable {
     case unavailable
     case timeout
     case stop
+    case observation
 
     var errorDescription: String? {
         switch self {
@@ -46,6 +47,8 @@ enum LaunchError: LocalizedError, Equatable {
             "tmux did not respond. Refresh the session list to check the connection."
         case .stop:
             "tmux could not stop this session. Check the session in an external terminal."
+        case .observation:
+            "Cannot prepare activity hooks. Check the CLI version and app location, or restart without hooks."
         }
     }
 }
@@ -58,6 +61,7 @@ struct TerminalLaunch: Sendable {
 
     init(
         task: WorkspaceTask, program: Program, directory: URL, worktreeID: UUID? = nil,
+        observer: AgentActivityStore? = nil,
         environment inherited: [String: String] = ProcessInfo.processInfo.environment,
         loginPath: (String) throws -> String = TerminalLaunch.loginPath
     ) throws {
@@ -66,8 +70,8 @@ struct TerminalLaunch: Sendable {
         guard directory.isFileURL, files.fileExists(atPath: directory.path, isDirectory: &isDirectory),
             isDirectory.boolValue, files.isExecutableFile(atPath: directory.path)
         else { throw LaunchError.directory(directory.path) }
-        session = WorkspaceSession(
-            id: UUID(), task: task, program: program, directory: directory, worktreeID: worktreeID)
+        let id = UUID()
+        var observation = ObservationMode.off
         let (shell, path, executable) = try Self.tools(inherited, program: program, loginPath: loginPath)
         tmux = executable
 
@@ -85,11 +89,29 @@ struct TerminalLaunch: Sendable {
         }
         if let name = program.executable {
             guard let executable = Self.find(name, in: path) else { throw LaunchError.missing(name) }
+            var command = #"exec "$AGENT_WORKSPACE_CLI""#
+            if let observer {
+                if !AgentActivityStore.supports(program, executable: executable, environment: env) {
+                    observation = .unsupported
+                } else if let config = try? observer.prepare(id: id, program: program) {
+                    if program == .codex { env[AgentActivityStore.route] = id.uuidString }
+                    env[AgentActivityStore.configuration] = config
+                    command +=
+                        program == .codex
+                        ? #" --no-daemon -c "$AGENT_WORKSPACE_HOOKS""# : #" --plugin-dir "$AGENT_WORKSPACE_HOOKS""#
+                    observation = .hooks
+                } else {
+                    observation = .unavailable
+                }
+            }
             env["AGENT_WORKSPACE_CLI"] = executable
-            paneArguments = [shell, "-ilc", #"exec "$AGENT_WORKSPACE_CLI""#]
+            paneArguments = [shell, "-ilc", command]
         } else {
             paneArguments = [shell, "-il"]
         }
+        session = WorkspaceSession(
+            id: id, task: task, program: program, directory: directory, worktreeID: worktreeID,
+            observation: observation)
         environment = env
     }
 
@@ -116,6 +138,8 @@ struct TerminalLaunch: Sendable {
         env["TERM_PROGRAM"] = nil
         env["TERM_PROGRAM_VERSION"] = nil
         env["AGENT_WORKSPACE_CLI"] = nil
+        env[AgentActivityStore.route] = nil
+        env[AgentActivityStore.configuration] = nil
         return env
     }
 

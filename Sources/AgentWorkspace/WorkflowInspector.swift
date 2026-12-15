@@ -71,6 +71,12 @@ struct WorkflowInspector: View {
             choosing = false
             await controller.load(task)
         }
+        .task(id: controller.resultCheck?.id) {
+            while !Task.isCancelled, controller.resultCheck != nil {
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                await controller.invalidateChangedResults()
+            }
+        }
         .onDisappear { controller.leave() }
         .confirmationDialog("Discard unsaved edits?", isPresented: $confirmDiscard, titleVisibility: .visible) {
             Button("Discard and Reload", role: .destructive) {

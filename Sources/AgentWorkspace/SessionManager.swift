@@ -34,8 +34,8 @@ actor SessionManager {
             .sorted()
     }
 
-    func discover() throws -> [WorkspaceSession] {
-        try candidates().compactMap { socket in
+    func discover(previous: [WorkspaceSession] = []) throws -> [WorkspaceSession] {
+        let live = try candidates().compactMap { socket -> WorkspaceSession? in
             do {
                 return try lookup(socket)
             } catch LaunchError.timeout {
@@ -43,11 +43,15 @@ actor SessionManager {
                 return nil
             }
         }
+        for old in previous where old.observation == .hooks && !live.contains(where: old.matches) {
+            retireIfExited(old)
+        }
+        return live
     }
 
     func start(
         task: WorkspaceTask, program: Program, directory: URL, size: TerminalSize,
-        worktreeID: UUID? = nil, replacing previous: WorkspaceSession? = nil
+        worktreeID: UUID? = nil, replacing previous: WorkspaceSession? = nil, observe: Bool = false
     ) throws -> WorkspaceSession {
         guard let config = Assets.tmux, FileManager.default.isReadableFile(atPath: config.path)
         else { throw LaunchError.resources }
@@ -58,22 +62,32 @@ actor SessionManager {
         }
         let association = previous?.worktreeID ?? worktreeID
         let launch = try TerminalLaunch(
-            task: task, program: program, directory: directory, worktreeID: association, environment: environment)
+            task: task, program: program, directory: directory, worktreeID: association,
+            observer: observe ? activityStore : nil, environment: environment)
+        if previous != nil && observe && program != .shell && launch.session.observation != .hooks {
+            throw LaunchError.observation
+        }
+        var attempted = false
+        defer { if !attempted { activityStore.retire(launch.session) } }
         tmux = launch.tmux
-        func create() throws -> WorkspaceSession {
+        func create(_ attempted: inout Bool) throws -> WorkspaceSession {
             if let previous { try stop(previous) }
+            attempted = true
             guard try output(launch.create(config: config, size: size)) != nil,
                 let live = try lookup(launch.session.socket), live.matches(launch.session)
-            else { throw LaunchError.start }
+            else {
+                retireIfExited(launch.session)
+                throw LaunchError.start
+            }
             return live
         }
-        guard association != nil || store.containsWorktreePath(directory) else { return try create() }
+        guard association != nil || store.containsWorktreePath(directory) else { return try create(&attempted) }
         return try store.locked { catalog in
-            guard let association else { return try create() }
+            guard let association else { return try create(&attempted) }
             guard let tree = catalog.workspace(for: task), tree.id == association, tree.path == directory.path
             else { throw WorkspaceError.stale }
             if let problem = try status(of: tree).problem { throw WorkspaceError(problem) }
-            return try create()
+            return try create(&attempted)
         }
     }
 
@@ -123,6 +137,27 @@ actor SessionManager {
         try requireLive(session)
         guard try output(command(session.socket, session.stopArguments)) == "stopped\n"
         else { throw LaunchError.stop }
+        activityStore.retire(session)
+    }
+
+    private var activityStore: AgentActivityStore { AgentActivityStore(support: store) }
+
+    // A failed read isn't an exit. Only a confirmed absent server may retire a detached session's files.
+    private func retireIfExited(_ session: WorkspaceSession) {
+        guard session.observation == .hooks,
+            let info = try? fileInfo(sockets.appendingPathComponent(session.socket).path),
+            info.st_mode & S_IFMT == S_IFSOCK, info.st_uid == getuid(),
+            let result = try? CommandOutput(command(session.socket, ["list-sessions"]), timeout: 2, limit: 64 * 1024),
+            result.status == 1, result.stdout.isEmpty, result.stderr.starts(with: "no server running on ".utf8)
+        else { return }
+        activityStore.retire(session)
+    }
+
+    func activity(_ session: WorkspaceSession) throws -> AgentActivity? {
+        guard session.observation == .hooks, let live = try lookup(session.socket), live.matches(session),
+            live.observation == .hooks
+        else { return nil }
+        return try activityStore.read(live)
     }
 
     private func requireLive(_ session: WorkspaceSession) throws {

@@ -70,9 +70,13 @@ final class WorkflowDirectory {
         }
     }
 
-    func locked<T>(_ action: () throws -> T) throws -> T {
+    func locked<T>(until deadline: DispatchTime? = nil, _ action: () throws -> T) throws -> T {
         while flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
             if errno == EINTR { continue }
+            if errno == EWOULDBLOCK, let deadline, DispatchTime.now() < deadline {
+                usleep(2_000)
+                continue
+            }
             throw WorkflowError("Workflow storage is busy. Retry the save.")
         }
         defer { flock(descriptor, LOCK_UN) }
@@ -117,7 +121,7 @@ final class WorkflowDirectory {
         return bytes
     }
 
-    private static func decode(_ data: Data, name: String, limit: Int) throws -> String {
+    static func decode(_ data: Data, name: String, limit: Int) throws -> String {
         guard let text = String(data: data, encoding: .utf8) else { throw WorkflowError("Save \(name) as UTF-8.") }
         try WorkflowText.check(text, limit: limit, field: name)
         return text
@@ -140,6 +144,21 @@ final class WorkflowDirectory {
         }
         return true
     }
+
+    func remove(_ name: String, matching expected: Data) throws {
+        guard try read(name, limit: expected.count) == expected, unlinkat(descriptor, name, 0) == 0 else {
+            throw WorkflowError.changed
+        }
+    }
+}
+
+extension WorkspaceStore {
+    func directory(_ name: String, create: Bool) throws -> WorkflowDirectory? {
+        let root = try root as NSString
+        let parent = try WorkflowDirectory(
+            name: root.lastPathComponent, under: root.deletingLastPathComponent, create: create)
+        return try parent?.child(name, create: create)
+    }
 }
 
 struct WorkflowLibrary: Sendable {
@@ -156,10 +175,7 @@ struct WorkflowStore: Sendable {
     }
 
     func directory(_ name: String, create: Bool) throws -> WorkflowDirectory? {
-        let root = try support.root as NSString
-        let parent = try WorkflowDirectory(
-            name: root.lastPathComponent, under: root.deletingLastPathComponent, create: create)
-        return try parent?.child(name, create: create)
+        try support.directory(name, create: create)
     }
 
     func library(installMissing: Bool = false) throws -> WorkflowLibrary {

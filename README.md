@@ -1,10 +1,10 @@
 # Agent Workspace
 
 A native macOS workspace for an interactive shell, OpenAI Codex CLI or GitHub
-Copilot CLI. **M5** adds [optional workflows](#use-a-workflow-optional) with
-editable prompts, versioned Markdown results and manual approval gates.
-Multiple independent sessions run in tmux, with one terminal visible at a
-time. You can still use any folder without a workflow, Git or Jira.
+Copilot CLI. Multiple independent sessions run in tmux, with one terminal
+visible at a time. **M6** adds [optional activity reports](#observe-an-agent-optional)
+and [independent file checks](#check-workflow-results). You can still use
+any folder without observation, a workflow, Git or Jira.
 
 ## Build and run
 
@@ -164,6 +164,45 @@ Option-drag selects text for Command-C. Command-V uses xterm's paste handling.
 Control-C goes to the process. Shift-Return sends Control-J in agent launch
 modes. Control-B is the tmux prefix; press it twice to send it through.
 
+## Observe an agent (optional)
+
+Choose **Codex** or **GitHub Copilot**, check **Observe activity**, then
+**Start**. This applies to one launch. Shell and earlier sessions are
+unchanged. The sidebar shows connection and activity separately. A detached
+agent can still be working. Hover over a report or open **Activity Details**
+in the selected workspace for the source, time and limitations.
+
+| CLI | What to expect |
+| --- | --- |
+| Codex | Adds background command hooks for this invocation and runs without the shared daemon. Review the commands in `/hooks` under your normal trust policy. If the initial session start was skipped, a new observed launch may be necessary. **Working** means a main-turn model request started. A request ending, failing or being cancelled isn't a turn result. **Permission check** may not require an answer. |
+| GitHub Copilot | Loads a local hook plugin for this invocation only. **Prompt submitted** can mean queued. **Permission requested** and **Input requested** are notifications, not proof a prompt is still open. Reports are session-wide; these hooks don't identify a turn. |
+
+**Turn stop reported** means inspect the CLI and the work. Other hooks can
+continue a turn. No report proves success. The app never answers a prompt.
+Reports expire to **Unknown** after 90 seconds. After reopening the app or
+losing observation, wait for fresh evidence. Resume only reconnects tmux;
+it doesn't replay events or resume a provider conversation.
+
+The app checks version and help for Codex 0.177.4 or later in 0.x and
+Copilot 1.0.126 or later in 1.x. These are candidate versions, not a
+guarantee of delivery. If setup fails, Start runs the CLI without app hooks.
+If reports are missing, check **Refresh Sessions**, the CLI's hook settings,
+trust and policy, and whether the app moved or storage is unavailable.
+Don't relax permissions to make observation work. If sessions conflict or
+tracking stops, use the CLI directly or start a new observed session.
+
+Leave the box unchecked to opt out. **Restart Without Hooks** also opts out
+but ends the existing process. **Restart with Activity Hooks** won't stop
+the original if hook setup fails its preflight. Detaching or quitting
+doesn't change an already running CLI's setup.
+
+Hooks can receive sensitive prompts, tool inputs and replies. The local
+helper discards the content; it keeps only status, times, app identity and
+hashed provider identifiers with limited ordering data under
+`~/Library/Application Support/Agent Workspace/Activity-v1/`. Copilot's
+generated plugin also lives there. The app doesn't edit your CLI or project
+configuration, grant trust, inspect the terminal or send workflow prompts.
+
 ## Use a workflow (optional)
 
 Freeform is the default. **Workflow** opens an inspector beside the terminal.
@@ -185,7 +224,7 @@ Hide it at any time. **Start Run** creates a workflow for the selected task;
 4. In **Results**, paste each actual Markdown result or use **Import .md...**.
    Import reads a copy; it appends if you already wrote something. Edit the
    drafts, then **Submit for Review** to preserve that version. The app
-   doesn't extract results from terminal output or watch for files.
+   doesn't extract results from terminal output or discover files to submit.
 5. To reject a plan, enter feedback and choose **Request Changes**. The new
    prompt includes the rejected text and feedback. Bring back the revised
    plan and use **History** to compare versions. **Approve** applies only to
@@ -195,6 +234,22 @@ Hide it at any time. **Start Run** creates a workflow for the selected task;
    results. **History → Reopen...** returns to an earlier stage and retires
    all later decisions. Previous attempts remain readable. No copy, file,
    CLI response or process exit advances a run.
+
+### Check workflow results
+
+In **Workflow → Results**, choose **Check Results**, with or without an
+agent. Confirm the task, run and stage attempt in the report. It saves any
+pending drafts, rechecks the saved revision, accepted inputs and approval
+fingerprints, and compares each submitted file with its saved SHA-256.
+You'll see missing, changed and unreadable files separately from drafts
+and matching files. A draft isn't a submission.
+
+The report is temporary. Edits, decisions, revisits and detected file
+changes invalidate it. Restore exact bytes and check again, or explicitly
+retry or reopen the affected stage. **Check Results** never links a turn to
+a run, runs tests, evaluates criteria, approves or advances. Even matching
+bytes don't prove correctness. You still review the work, **Approve** when
+required and separately **Advance** or **Finish**.
 
 ### Customize and recover
 
@@ -257,8 +312,10 @@ tmux -N -L aw-UUID attach-session -t '=workspace'
 Jira responses, an isolated credential store and real PTY I/O. With tmux on
 PATH it also runs removal, session, switching, exit and restart tests on
 private sockets. Workflow tests use temporary libraries, Markdown files,
-run records and a private pasteboard. No account, network access to Jira or
-UI automation permissions are required. See [M5 design and verification](.agent/m5-design.md),
+run records and a private pasteboard. Activity tests use synthetic hook
+inputs, not authenticated conversations. No account, network access to Jira or
+UI automation permissions are required. See [M6 provider research, visible app checks and limits](.agent/m6-design.md),
+[M5 design and verification](.agent/m5-design.md),
 [M4 design and verification](.agent/m4-design.md),
 [M3 verification](.agent/m3-design.md), [M2 verification](.agent/m2-design.md)
 and [M1 investigation](.agent/investigation.md) for the checks performed.
@@ -276,9 +333,10 @@ Remaining manual checks on your Mac:
   macOS privacy prompts. Check your keyboard layout, dead keys/IME, trackpad,
   Option-drag and real Command-C/V between native fields and apps, including
   a harmless multiline paste.
-- In each signed-in CLI, check editing, Shift-Return, a harmless request,
-  cancellation and an approval **decline** in a disposable directory. Test
-  any provider-specific shortcuts you rely on. Account-backed turns and tool
-  approvals were not exercised during verification.
+- With authorization, compare plain and observed launches in each signed-in
+  CLI in a disposable directory. Check existing hooks, editing, Shift-Return,
+  a harmless request, cancellation and an approval **decline**. Compare
+  actual reports with the CLI while attached and detached. Real CLI setup
+  was probed, but signed-in hook delivery and approvals weren't exercised.
 
 [Product vision](docs/product-vision.md) · [Architecture and limitations](docs/architecture.md) · [Roadmap](docs/roadmap.md)

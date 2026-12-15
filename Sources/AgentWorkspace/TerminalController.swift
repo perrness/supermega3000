@@ -19,6 +19,7 @@ final class TerminalController {
     private var catalogRequest: UUID?
     private(set) var task: WorkspaceTask = .explore
     private(set) var sessions: [WorkspaceSession] = []
+    private var activity: [UUID: AgentReading] = [:]
     private(set) var selectedID: UUID?
     private(set) var phase = Phase.idle
     private(set) var operation: Operation?
@@ -31,6 +32,9 @@ final class TerminalController {
     @ObservationIgnored private var client: PTYClient?
     let manager: SessionManager
     private var refreshID: UUID?
+    @ObservationIgnored private let opened = Date()
+    @ObservationIgnored private var observedSince: [UUID: Date] = [:]
+    @ObservationIgnored private var activityRequest: UUID?
 
     var selected: WorkspaceSession? { sessions.first { $0.id == selectedID } }
     var workspace: ManagedWorktree? { catalog.workspace(for: task) }
@@ -84,15 +88,78 @@ final class TerminalController {
         refreshID = request
         defer { if request == refreshID { refreshID = nil } }
         do {
-            let live = try await manager.discover()
+            let live = try await manager.discover(previous: sessions)
             guard request == refreshID else { return }
             if let selected, !live.contains(where: selected.matches) {
                 if phase != .idle { detach() }
                 selectedID = nil
             }
+            for old in sessions
+            where old.observation == .hooks
+                && !live.contains(where: { old.matches($0) && $0.observation == .hooks })
+            {
+                activity[old.id] = nil
+                observedSince[old.id] = Date()
+            }
             sessions = live
         } catch {
-            if request == refreshID { errorMessage = error.localizedDescription }
+            if request == refreshID {
+                errorMessage = error.localizedDescription
+                for session in sessions where session.observation == .hooks {
+                    activity[session.id] = AgentReading(.unavailable)
+                    observedSince[session.id] = Date()
+                }
+            }
+        }
+    }
+
+    var observedSessions: [UUID] { sessions.filter { $0.observation == .hooks }.map(\.id) }
+
+    func reading(_ session: WorkspaceSession) -> AgentReading {
+        switch session.observation {
+        case .off: AgentReading(.off)
+        case .unsupported: AgentReading(.unsupported)
+        case .unavailable: AgentReading(.unavailable)
+        case .hooks: activity[session.id] ?? AgentReading(.listening)
+        }
+    }
+
+    func refreshActivity() async {
+        let request = UUID()
+        activityRequest = request
+        for session in sessions where session.observation == .hooks {
+            let result: Result<AgentActivity?, Error>
+            do {
+                result = .success(try await manager.activity(session))
+            } catch {
+                result = .failure(error)
+            }
+            guard !Task.isCancelled, request == activityRequest,
+                sessions.contains(where: { $0.observation == .hooks && session.matches($0) })
+            else { return }
+            let now = Date()
+            let reading: AgentReading
+            switch result {
+            case .success(let state?):
+                let since = observedSince[session.id] ?? opened
+                reading = state.reading(since: since, now: now)
+                if reading.state == .stale, let date = state.observed {
+                    // A future-dated signal must not become fresh when the clock catches up.
+                    let after = Date(timeIntervalSinceReferenceDate: date.timeIntervalSinceReferenceDate.nextUp)
+                    observedSince[session.id] = max(since, now, after)
+                } else if let date = state.observed, date > since {
+                    observedSince[session.id] = date
+                }
+            case .success(nil):
+                activity[session.id] = nil
+                observedSince[session.id] = now
+                if !refreshing { await refresh() }
+                return
+            case .failure:
+                observedSince[session.id] = now
+                reading = AgentReading(.unavailable)
+            }
+            if activity[session.id] != reading { activity[session.id] = reading }
         }
     }
 
@@ -116,17 +183,23 @@ final class TerminalController {
         phase = .connecting
     }
 
-    func start() async {
+    func start(observe: Bool = false) async {
         guard canStart else { return }
-        await launch(replacing: nil)
+        await launch(replacing: nil, observe: observe)
     }
 
-    func restart(_ session: WorkspaceSession) async {
+    func restart(_ session: WorkspaceSession, observe: Bool = false) async {
         guard selected?.matches(session) == true else { return }
-        await launch(replacing: session)
+        await launch(replacing: session, observe: observe)
     }
 
-    private func launch(replacing previous: WorkspaceSession?) async {
+    private func remove(_ session: WorkspaceSession) {
+        sessions.removeAll { $0.id == session.id }
+        activity[session.id] = nil
+        observedSince[session.id] = nil
+    }
+
+    private func launch(replacing previous: WorkspaceSession?, observe: Bool) async {
         guard canLaunch, let size else { return }
         operation = previous == nil ? .starting : .restarting
         refreshID = nil
@@ -135,8 +208,8 @@ final class TerminalController {
             let live = try await manager.start(
                 task: task, program: previous?.program ?? program, directory: previous?.directory ?? directory,
                 size: size, worktreeID: previous == nil ? launchWorkspace?.id : previous?.worktreeID,
-                replacing: previous)
-            if let previous { sessions.removeAll { $0.id == previous.id } }
+                replacing: previous, observe: observe)
+            if let previous { remove(previous) }
             sessions.append(live)
             operation = nil
             resume(live)
@@ -156,7 +229,7 @@ final class TerminalController {
             try await manager.stop(session)
             detach()
             selectedID = nil
-            sessions.removeAll { $0.id == session.id }
+            remove(session)
             operation = nil
         } catch {
             operation = nil

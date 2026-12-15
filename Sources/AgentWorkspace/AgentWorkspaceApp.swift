@@ -1,6 +1,17 @@
 import SwiftUI
 
 @main
+enum WorkspaceMain {
+    @MainActor static func main() {
+        let arguments = CommandLine.arguments
+        if arguments.dropFirst().first == "--agent-workspace-hook" {
+            if arguments.count == 3 { AgentActivityStore.runHook(arguments[2]) }
+            return
+        }
+        AgentWorkspaceApp.main()
+    }
+}
+
 struct AgentWorkspaceApp: App {
     @NSApplicationDelegateAdaptor(WorkspaceDelegate.self) private var delegate
 

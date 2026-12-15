@@ -1,14 +1,25 @@
 import Foundation
 
+enum WorkflowFileStatus: String, Sendable {
+    case empty = "No result"
+    case draft = "Draft only"
+    case matches = "SHA-256 matches"
+    case missing = "Missing file"
+    case changed = "SHA-256 differs"
+    case unreadable = "Unsafe or unreadable"
+}
+
 struct WorkflowArtifact: Codable, Sendable {
     let digest: String
     // The Markdown file, not a second copy in the record, is authoritative.
     var text: String?
+    var status = WorkflowFileStatus.unreadable
     enum CodingKeys: CodingKey { case digest }
 
     init(_ text: String) {
         digest = WorkflowText.hash(Data(text.utf8))
         self.text = text
+        status = .matches
     }
 
     func filename(attempt: UUID, name: String) -> String {
@@ -154,6 +165,17 @@ struct WorkflowRun: Identifiable, Codable, Sendable {
     var unavailable: WorkflowAttempt? { (accepted + [current]).first { $0.unavailable != nil } }
     var missingOutputs: [String] {
         stage.outputs.filter { current.result($0)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false }
+    }
+
+    var fileStatuses: [String: WorkflowFileStatus] {
+        var statuses: [String: WorkflowFileStatus] = [:]
+        for attempt in accepted + [current] {
+            for (name, artifact) in attempt.artifacts { statuses[name] = artifact.status }
+        }
+        if current.state == .editing {
+            for name in stage.outputs { statuses[name] = missingOutputs.contains(name) ? .empty : .draft }
+        }
+        return statuses
     }
 
     var outstanding: String? {

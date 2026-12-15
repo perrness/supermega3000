@@ -21,6 +21,7 @@ struct WorkspaceView: View {
     @ViewState private var confirmation: Confirmation?
     @ViewState private var showIssue = false
     @ViewState private var showWorkflow = false
+    @ViewState private var observe = false
 
     private var issue: JiraIssue? {
         jira.issue?.id == terminal.task ? jira.issue : nil
@@ -64,6 +65,25 @@ struct WorkspaceView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
                 Divider()
+                if let session = terminal.selected, session.program != .shell {
+                    AgentActivityView(session: session, reading: terminal.reading(session))
+                        .id(session.id)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 6)
+                    Divider()
+                } else if terminal.selected == nil && terminal.program != .shell {
+                    HStack {
+                        Toggle("Observe activity", isOn: $observe).toggleStyle(.checkbox).fixedSize()
+                            .help(AgentActivityView.privacy)
+                            .accessibilityHint(AgentActivityView.privacy)
+                        Text(terminal.program.hookSetup).foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                    }
+                    .font(.callout).disabled(terminal.operation != nil)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 6)
+                    Divider()
+                }
                 if terminal.selected == nil
                     || (terminal.workspace != nil && terminal.selected?.worktreeID == terminal.workspace?.id)
                 {
@@ -124,10 +144,20 @@ struct WorkspaceView: View {
             }
         }
         .task { await terminal.refresh() }
+        .task(id: terminal.observedSessions) {
+            guard !terminal.observedSessions.isEmpty else { return }
+            while !Task.isCancelled {
+                await terminal.refreshActivity()
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            }
+        }
         .task { await terminal.reloadWorkspaces() }
         .task { await jira.restore() }
         .task { await workflows.refreshTasks() }
+        .onChange(of: terminal.program) { observe = false }
+        .onChange(of: terminal.selectedID) { observe = false }
         .onChange(of: terminal.task, initial: true) { _, task in
+            observe = false
             showIssue = false
             jira.select(task)
             workflows.select(task)
@@ -144,7 +174,8 @@ struct WorkspaceView: View {
             isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
             titleVisibility: .visible, presenting: confirmation
         ) { action in
-            Button("\(action.verb) Session", role: .destructive) {
+            let agentRestart = action.restart && action.session.program != .shell
+            Button(agentRestart ? "Restart Without Hooks" : "\(action.verb) Session", role: .destructive) {
                 Task {
                     if action.restart {
                         await terminal.restart(action.session)
@@ -153,15 +184,24 @@ struct WorkspaceView: View {
                     }
                 }
             }
+            if agentRestart {
+                Button("Restart with Activity Hooks", role: .destructive) {
+                    Task { await terminal.restart(action.session, observe: true) }
+                }
+            }
         } message: { action in
             let session = action.session
             let label = session.task.isJira ? "Jira session" : session.task.id
             let target = "\(session.program.rawValue) \(session.id.uuidString.prefix(6)) (\(label))"
             let impact = "This ends \(target) for every client, including Ghostty."
-            Text(
-                action.restart
-                    ? "\(impact) A fresh process starts in the original folder. This does not resume a conversation."
-                    : "\(impact) Detach instead to leave it running.")
+            if action.restart {
+                let setup =
+                    session.program == .shell
+                    ? "" : "\n\nWith hooks: \(session.program.hookSetup) \(AgentActivityView.privacy)"
+                Text("\(impact) A fresh process starts in the original folder, not a resumed conversation.\(setup)")
+            } else {
+                Text("\(impact) Detach instead to leave it running.")
+            }
         }
     }
 
@@ -248,6 +288,9 @@ struct WorkspaceView: View {
                 Text(session.program.rawValue)
                 Text("\(session.id.uuidString.prefix(6)) - \(connectionStatus(session))")
                     .font(.caption).foregroundStyle(.secondary)
+                if session.program != .shell {
+                    AgentActivityView(session: session, reading: terminal.reading(session), compact: true)
+                }
             }
         }
         .padding(.leading, 12)
@@ -287,10 +330,14 @@ struct WorkspaceView: View {
         .labelsHidden()
         .pickerStyle(.segmented)
         .fixedSize()
-        Button("Start", systemImage: "play.fill") { Task { await terminal.start() } }
-            .buttonStyle(.borderedProminent)
-            .keyboardShortcut(.return, modifiers: .command)
-            .disabled(!terminal.canStart || needsFolder)
+        Button("Start", systemImage: "play.fill") {
+            let requested = observe
+            observe = false
+            Task { await terminal.start(observe: requested) }
+        }
+        .buttonStyle(.borderedProminent)
+        .keyboardShortcut(.return, modifiers: .command)
+        .disabled(!terminal.canStart || needsFolder)
     }
 
     @ViewBuilder private func sessionControls(_ session: WorkspaceSession) -> some View {

@@ -159,6 +159,16 @@ struct WorkflowStageView: View {
     }
 
     @ViewBuilder private var results: some View {
+        Button("Check Results", systemImage: "doc.text.magnifyingglass") {
+            Task { await controller.checkResults(visit: visit) }
+        }
+        .help("Re-read saved results, accepted inputs and approvals for this attempt. No decision is made.")
+        if let check = controller.resultCheck, check.task == terminal.task,
+            check.revision == controller.document?.revision,
+            check.run == run.id, check.stage == stage.id, check.attempt == attempt.id
+        {
+            report(check)
+        }
         if editing {
             Text("Paste each CLI result below or import a UTF-8 Markdown file. Drafts are saved on this Mac.")
                 .font(.callout)
@@ -187,6 +197,44 @@ struct WorkflowStageView: View {
             Button("Request Changes") { act(.requestChanges) }.disabled(!attempt.hasFeedback)
             Text("Keeps this version and drafts a new prompt with the rejected results and feedback.")
                 .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func report(_ check: WorkflowCheck) -> some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 6) {
+                let task = check.task.isJira ? "Jira \(check.task.id.suffix(8))" : check.task.id
+                Text("File check at \(check.date.formatted(date: .omitted, time: .standard))").bold()
+                Text("\(task) · Run \(check.run.uuidString.prefix(8)) · \(attempt.label)")
+                    .help("\(check.task.id)\n\(check.run)\n\(check.attempt)\nRevision: \(check.revision)")
+                ForEach(Array((run.accepted + [attempt]).enumerated()), id: \.element.id) { index, producer in
+                    let step = run.definition.stages[index]
+                    Divider()
+                    Text(verbatim: producer.id == attempt.id ? "Required results" : "Accepted: \(producer.label)")
+                        .fontWeight(.medium)
+                    ForEach(step.outputs, id: \.self) { name in
+                        if let status = check.files[name] {
+                            let digest = producer.artifacts[name]?.digest
+                            let suffix = digest.map { " (\($0.prefix(8)))" } ?? ""
+                            let input = stage.inputs.contains(name) ? "Input: " : ""
+                            Text(verbatim: "\(input)\(name).md: \(status.rawValue)\(suffix)")
+                                .help(digest.map { "Expected SHA-256: \($0)" } ?? "Not submitted")
+                        }
+                    }
+                    if step.approval {
+                        if let approval = producer.approval {
+                            Text("Approval fingerprint matches the record (\(approval.prefix(8))).").help(approval)
+                        } else {
+                            Text("Explicit approval required.")
+                        }
+                    }
+                }
+                if run.unavailable != nil { Text("Decisions blocked until files are restored or retried.").bold() }
+                Text("No agent turn linked. Criteria, code correctness and tests remain unverified.")
+                    .foregroundStyle(.secondary)
+            }
+            .font(.callout).frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 

@@ -27,10 +27,11 @@ navigation, typography, keyboard shortcuts and light/dark appearance.
 
 Prefer deterministic local logic and Apple frameworks. Use Keychain for
 app-owned credentials and system SQLite only when local records are needed.
-Provider-specific lifecycle signals require separate investigation; terminal
-output is not a protocol for agent state.
+Use provider-specific signals only where supported; terminal output is
+not a protocol for agent state.
 
-**M5** adds optional, developer-controlled workflows to persistent sessions,
-local Git workspaces and read-only Jira Cloud context. One terminal is visible
-at a time. No provider orchestration or automatic delivery of issue text.
+**M6** adds optional activity reports beside persistent sessions and independent
+checks of saved workflow results. One terminal is visible at a time. Connection,
+agent activity and workflow progress are separate. No provider orchestration,
+automatic workflow decisions or automatic delivery of issue text.
 See the [roadmap](roadmap.md).

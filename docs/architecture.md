@@ -1,4 +1,4 @@
-# Architecture: local sessions, workflows, Git workspaces and read-only Jira
+# Architecture: local sessions, agent activity, workflows, Git workspaces and read-only Jira
 
 ## Decision
 
@@ -59,9 +59,9 @@ See [usage](../README.md#use-a-workflow-optional) and the
   Jira field is a separate untrusted suffix, rechecked against current
   visible context before copying. Its selection is temporary, outside the
   stored prompt. Quoting isn't protection against a model following bad
-  instructions. Review before manual paste and submission. No generated
-  flags, repository instruction overrides, transcript parsing or provider
-  state. Model, effort and session policies are advice.
+  instructions. Review before manual paste and submission. Workflows don't
+  generate CLI flags, override repository instructions, parse transcripts
+  or consume provider state. Model, effort and session policies are advice.
 
 ### Decisions and recovery
 
@@ -107,6 +107,25 @@ credentials, session target, terminal transcript or live import path.
   Debounce draft saves, flush before loading another task or changing state,
   and defer quit for pending writes. Keep failed edits in memory; discarding
   them or quitting without saving requires an explicit decision.
+
+### Independent result checks
+
+**Check Results** flushes pending edits, compares the exact saved task
+revision, validates the run's producer references and approval fingerprints
+and re-reads the accepted prefix and current attempt. Hash the bytes before
+decoding Markdown. Distinguish missing, differing and unsafe/unreadable files
+from matching files, empty outputs and unsubmitted drafts. Output names are
+unique across a definition. No new fields go into the M5 record or approval
+fingerprint.
+
+`WorkflowCheck` is a time-stamped, in-memory report for one task, revision,
+run, stage and attempt. An edit, decision, reload or departure clears it.
+While the inspector holds a report, recheck about every two seconds. Discard
+late reads by report ID and invalidate on a revision, availability or digest
+status change. This is not a filesystem transaction. Copy and decisions
+still recheck at use, with or without a report. A matching hash says nothing
+about the author, tests, implementation or satisfaction of criteria. There
+is **no edge** from an agent event or terminal exit to a check or decision.
 
 ## Jira Cloud boundary
 
@@ -328,6 +347,83 @@ dead interactive shell attached indefinitely. When the client exits, tmux may
 clear its alternate screen and leave a socket file. To diagnose a CLI that
 exits immediately, run it from Shell so the parent shell stays open.
 
+## Optional agent activity
+
+`WorkspaceSession.id` identifies one launch, **not** a conversation,
+attachment, task or workflow attempt. A session-local `@aw-activity-v1`
+option records only the observation mode. Missing means off; an unknown
+mode does not prevent attach. Shell has no provider status. See the
+[evidence, alternatives and probes](../.agent/m6-design.md).
+
+```
+opted-in interactive CLI -> command hook stdin -> short-lived native helper
+                                                  |
+                                       private reduced signal per UUID
+                                                  |
+        live tmux identity + fresh signal -> native labels, even detached
+```
+
+### Launch and trust
+
+- At explicit opt-in `TerminalLaunch` probes the resolved tool's version
+  and help off the main actor with null input, bounded output and timeouts.
+  Require the investigated version family and advertised options. This
+  cannot confirm policy, trust or delivery. Failed preflight falls back to
+  plain Start with an explanation. An observed Restart fails **before**
+  stopping the old pane if setup is unavailable.
+- Codex uses `--no-daemon` and one invocation-scoped `-c` TOML value.
+  Background commands use a restricted, quoted app path. The command stays
+  stable across launches; a separate environment value supplies the app
+  UUID. Codex controls hook review. The legacy `-c` option is deprecated.
+- Copilot uses `--plugin-dir` pointing to a newly reserved private directory
+  with a minimal manifest and direct `exec` hooks. The configured arguments
+  identify the event; each hook's environment supplies its UUID. Some
+  commands run synchronously with a one-second provider timeout. No
+  `preToolUse`, permission decision, extra context or continuation output.
+- Launch data is passed via quoted variables in fixed commands. Remove
+  inherited app routing variables before a new launch. Never install a
+  plugin globally, edit provider settings, bypass trust, broaden sandbox
+  access or instrument an existing process. A moved executable, unusual
+  login environment or disabled hooks can leave observation unavailable.
+
+### Evidence and recovery
+
+`WorkspaceMain` handles `--agent-workspace-hook` before constructing the
+SwiftUI app or restoring Jira. The helper rejects TTY input and invalid
+routes, bounds stdin to 64 KiB and 250 ms, and returns silently without
+waiting for a GUI. `AgentEvent` validates discriminators and identities,
+excludes subagents and compaction, hashes provider IDs and discards raw
+content. Hook payloads can include sensitive conversation fragments; process
+them only in memory. Never open a supplied path or read provider logs,
+terminal bytes or credentials to determine activity.
+
+`AgentActivity` pins a provider session on a supported start. Codex tracks
+root turn, request and attempt, rejecting retired turns and stale retries.
+A completed model request ends the working indication, not the turn.
+Permission checks precede decisions. Copilot has no hook turn ID: use source
+milliseconds only within the pinned session, never for joining identities.
+Submission may be queued. Notifications report a request, not whether it's
+still pending. Conflicting or overlapping evidence is unknown. A stop
+reports a boundary, not quiescence. Neither provider proves success.
+
+`AgentActivityStore` keeps one bounded snapshot in
+`Activity-v1/<session-uuid>/` in app support, not an event log. Reuse the
+owned, no-link file primitives, verify identity and canonical encoding,
+serialize updates with a short bounded lock and atomically replace the
+record. A detectable write gap disables readings. A hook can't create a
+route. Stop, Restart and confirmed external exits retire matching files
+only; uncertain ownership, interrupted writes or exits while the app is
+away can leave unused directories. Discovery never adopts them. These
+signals are advisory, not authenticated against other same-user processes.
+
+While observed sessions exist, `TerminalController` polls about every two
+seconds. `SessionManager` revalidates each live tmux identity before reading
+its snapshot. Check request and session identity again when returning to
+the UI. Require fresh evidence after an interruption or relaunch. A report
+older than 90 seconds or implausibly dated is unknown, not idle. Use local
+receipt time for Codex; delayed or lost hooks cannot be reconstructed.
+No change of selection, focus, terminal input or clipboard follows a report.
+
 ## External terminals
 
 Copy Attach Command uses only a generated label and fixed, quoted tmux
@@ -410,8 +506,9 @@ network, runtime, account and permissions.
 tmux mediates escape sequences, alternate buffers, prefix keys and mouse
 selection. Terminal features, IME/dead keys, font widths and modified Return
 depend on WebKit, tmux and the CLI versions; test the actual combination.
-Renderer failure is separate from session exit. A future lifecycle integration
-must evaluate provider hooks and structured events rather than scrape the TUI.
+Renderer failure is separate from session exit. Neither provides a provider
+turn outcome. Hook delivery in signed-in interactive sessions remains a
+[manual check](../README.md#verification).
 
 - Apple: [openpty](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/openpty.3.html), [NSViewRepresentable](https://developer.apple.com/documentation/swiftui/nsviewrepresentable), [WKWebView](https://developer.apple.com/documentation/webkit/wkwebview), [message handlers](https://developer.apple.com/documentation/webkit/wkscriptmessagehandler)
 - External launch: [NSWorkspace.OpenConfiguration](https://developer.apple.com/documentation/appkit/nsworkspace/openconfiguration), [Ghostty initial command](https://ghostty.org/docs/config/reference#initial-command)

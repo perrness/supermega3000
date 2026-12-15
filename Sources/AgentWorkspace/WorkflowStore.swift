@@ -60,10 +60,11 @@ extension WorkflowStore {
     }
 
     func check(_ document: WorkflowDocument) throws -> WorkflowRun {
-        guard var run = document.run, let folder = try runs(for: document.task, create: false) else {
-            throw WorkflowError.changed
-        }
-        try compare(document.revision, in: folder)
+        guard var run = document.run, let revision = document.revision,
+            let folder = try runs(for: document.task, create: false)
+        else { throw WorkflowError.changed }
+        try compare(revision, in: folder)
+        try run.validate()
         run.readArtifacts(in: folder, includingHistory: false)
         return run
     }
@@ -138,8 +139,21 @@ extension WorkflowAttempt {
     fileprivate mutating func readArtifacts(in folder: WorkflowDirectory) {
         for (name, artifact) in artifacts {
             let file = artifact.filename(attempt: id, name: name)
-            let text = try? folder.text(file, limit: WorkflowText.resultLimit)
-            artifacts[name]?.text = text.flatMap { WorkflowText.hash(Data($0.utf8)) == artifact.digest ? $0 : nil }
+            artifacts[name]?.text = nil
+            do {
+                guard let data = try folder.read(file, limit: WorkflowText.resultLimit) else {
+                    artifacts[name]?.status = .missing
+                    continue
+                }
+                guard WorkflowText.hash(data) == artifact.digest else {
+                    artifacts[name]?.status = .changed
+                    continue
+                }
+                artifacts[name]?.text = try WorkflowDirectory.decode(data, name: file, limit: WorkflowText.resultLimit)
+                artifacts[name]?.status = .matches
+            } catch {
+                artifacts[name]?.status = .unreadable
+            }
         }
     }
 

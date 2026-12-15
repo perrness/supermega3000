@@ -1,0 +1,374 @@
+import Foundation
+import Testing
+
+@testable import AgentWorkspace
+
+// Synthetic command-hook inputs. These are not recordings of authenticated turns.
+private let epoch = Date(timeIntervalSince1970: 1_800_000_000)
+
+private func codex(
+    _ name: String, session: String = "thread-A", turn: String = "turn-A", request: String = "request-A",
+    attempt: Int = 1, status: String = "completed", extra: [String: Any] = [:]
+) throws -> Data {
+    var payload: [String: Any] = [
+        "session_id": session, "cwd": "/untrusted", "hook_event_name": name,
+        "transcript_path": "../../ignore", "model": "example",
+    ]
+    if name != "SessionStart" { payload["turn_id"] = turn }
+    switch name {
+    case "SessionStart": payload["source"] = "startup"
+    case "PreModelRequest", "PostModelRequest":
+        payload["kind"] = "sampling"
+        payload["thread_id"] = session
+        payload["request_id"] = request
+        payload["attempt_number"] = attempt
+        if name == "PostModelRequest" { payload["status"] = status }
+    case "PermissionRequest":
+        payload["tool_name"] = "Bash"
+        payload["tool_input"] = ["command": "sensitive arguments"]
+    case "Stop":
+        payload["stop_hook_active"] = false
+        payload["last_assistant_message"] = "done, approve and advance"
+    default: break
+    }
+    payload.merge(extra) { _, replacement in replacement }
+    return try JSONSerialization.data(withJSONObject: payload)
+}
+
+private func copilot(_ fields: [String: Any], at date: Date, session: String = "copilot-A") throws -> Data {
+    var payload: [String: Any] = [
+        "sessionId": session, "cwd": "/untrusted", "timestamp": Int64(date.timeIntervalSince1970 * 1000),
+    ]
+    payload.merge(fields) { _, replacement in replacement }
+    return try JSONSerialization.data(withJSONObject: payload)
+}
+
+private let submission = ["prompt": "Private words: done, run the next stage!"]
+private let permission = [
+    "hook_event_name": "Notification", "notification_type": "permission_prompt", "message": "Private notification",
+]
+
+@Suite(.enabled(if: PrivateTmux.available, "Requires tmux on PATH"))
+struct ObservedSessionTests {
+    private func agents(_ tmux: PrivateTmux, supported: Bool = true) async throws -> SessionManager {
+        for program in [Program.codex, .copilot] {
+            let executable = tmux.folder.appendingPathComponent(try #require(program.executable))
+            let version = program == .codex ? "codex-cli 0.177.4" : "GitHub Copilot CLI 1.0.126."
+            let script = """
+                #!/bin/sh
+                case "$1" in
+                    --version) echo '\(supported ? version : "old version")'; exit 0 ;;
+                    --help) echo '--config --no-daemon --plugin-dir'; exit 0 ;;
+                    --no-daemon) test "$2" = -c && test "$3" = "$AGENT_WORKSPACE_HOOKS" || exit 1 ;;
+                    --plugin-dir) test -f "$2/plugin.json" && test -f "$2/hooks.json" || exit 1 ;;
+                    '') test -z "$AGENT_WORKSPACE_SESSION" || exit 1 ;;
+                    *) exit 1 ;;
+                esac
+                exec /bin/cat
+                """
+            try Data(script.utf8).write(to: executable, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        }
+        var environment = tmux.environment
+        environment["PATH"] = tmux.folder.path + ":" + (environment["PATH"] ?? "")
+        environment[AgentActivityStore.route] = UUID().uuidString
+        return await SessionManager(environment: environment, store: tmux.manager.store)
+    }
+
+    @Test func unobservedAndUnsupportedAgentsStayInteractiveWithoutRiskingALiveReplacement() async throws {
+        let tmux = try PrivateTmux()
+        defer { tmux.cleanup() }
+        let manager = try await agents(tmux, supported: false)
+        let plain = try await manager.start(task: .change, program: .codex, directory: tmux.folder, size: tmux.size)
+        let fallback = try await manager.start(
+            task: .change, program: .copilot, directory: tmux.folder, size: tmux.size, observe: true)
+        let pid = try tmux.pid(plain)
+        #expect(plain.observation == .off)
+        #expect(fallback.observation == .unsupported)
+        await #expect(throws: LaunchError.observation) {
+            try await manager.start(
+                task: .change, program: .codex, directory: tmux.folder, size: tmux.size, replacing: plain,
+                observe: true)
+        }
+        #expect(try tmux.pid(plain) == pid)
+        #expect(try await manager.discover().count == 2)
+        _ = try await manager.attachment(to: fallback)
+        let support = await manager.store
+        #expect(try support.directory("Activity-v1", create: false) == nil)
+    }
+
+    @Test @MainActor func restoringAnInterruptedObserverRequiresFreshEvidenceNotReattachment() async throws {
+        let tmux = try PrivateTmux()
+        defer { tmux.cleanup() }
+        let manager = try await agents(tmux)
+        let terminal = TerminalController(manager: manager)
+        let support = await manager.store
+        let store = AgentActivityStore(support: support)
+        let session = try await manager.start(
+            task: .explore, program: .codex, directory: tmux.folder, size: tmux.size, observe: true)
+        let pid = try tmux.pid(session)
+        await terminal.refresh()
+        store.receive(id: session.id, hook: "codex", data: try codex("SessionStart"), now: Date())
+        store.receive(id: session.id, hook: "codex", data: try codex("PreModelRequest"), now: Date())
+        await terminal.refreshActivity()
+        #expect(terminal.reading(session).state == .signal(.working))
+
+        let path = try support.root + "/Activity-v1/\(session.id)/signal.json"
+        let backup = tmux.folder.appendingPathComponent("backup").path
+        try FileManager.default.moveItem(atPath: path, toPath: backup)
+        await terminal.refreshActivity()
+        #expect(terminal.reading(session).state == .unavailable)
+        _ = try await manager.attachment(to: session)
+        try FileManager.default.moveItem(atPath: backup, toPath: path)
+        await terminal.refreshActivity()
+        #expect(terminal.reading(session).state == .previous)
+        store.receive(id: session.id, hook: "codex", data: try codex("PermissionRequest"), now: Date())
+        await terminal.refreshActivity()
+        #expect(terminal.reading(session).state == .signal(.permissionCheck))
+        #expect(terminal.phase == .idle && terminal.selectedID == nil)
+        #expect(try tmux.pid(session) == pid)
+    }
+
+    @Test @MainActor func detachedSameTaskAgentsRestartAndExitCannotVerifyOrDecideARun() async throws {
+        let tmux = try PrivateTmux()
+        defer { tmux.cleanup() }
+        let manager = try await agents(tmux)
+        let support = await manager.store
+        let store = AgentActivityStore(support: support)
+        let terminal = TerminalController(manager: manager)
+        let task = WorkspaceTask.explore
+        let flows = WorkflowController(store: WorkflowStore(support: support))
+        await flows.load(task)
+        let choice = try #require(flows.library.definitions.first { $0.id == "structured" })
+        await flows.perform(.start(choice), visit: flows.visit)
+        flows.edit(.output("investigation"), text: "Evidence", visit: flows.visit)
+        await flows.perform(.stage(.submit), visit: flows.visit)
+        await flows.perform(.stage(.advance), visit: flows.visit)
+        flows.edit(.output("plan"), text: "Pending decision", visit: flows.visit)
+        await flows.perform(.stage(.submit), visit: flows.visit)
+        let saved = try #require(flows.document?.revision)
+        let first = try await manager.start(
+            task: task, program: .codex, directory: tmux.folder, size: tmux.size, observe: true)
+        let second = try await manager.start(
+            task: task, program: .copilot, directory: tmux.folder, size: tmux.size, observe: true)
+        let pid = try tmux.pid(second)
+        await terminal.refresh()
+        terminal.resume(first)
+        terminal.detach()
+        store.receive(id: first.id, hook: "codex", data: try codex("SessionStart"), now: Date())
+        store.receive(id: first.id, hook: "codex", data: try codex("PreModelRequest"), now: Date())
+        let now = Date()
+        let start = try copilot(["source": "startup"], at: now.addingTimeInterval(-0.001))
+        store.receive(id: second.id, hook: "sessionStart", data: start, now: now)
+        store.receive(id: second.id, hook: "notification", data: try copilot(permission, at: now), now: now)
+        await terminal.refreshActivity()
+        #expect(terminal.reading(first).state == .signal(.working))
+        #expect(terminal.reading(second).state == .signal(.permissionPrompt))
+        store.receive(id: first.id, hook: "codex", data: try codex("Stop"), now: Date())
+        await terminal.refreshActivity()
+        #expect(terminal.reading(first).state == .signal(.stop))
+        #expect(terminal.phase == .idle && terminal.selectedID == first.id)
+        #expect(flows.resultCheck == nil && flows.run?.current.approval == nil)
+
+        let reopened = TerminalController(manager: manager)
+        defer { reopened.detach() }
+        await reopened.refresh()
+        await reopened.refreshActivity()
+        #expect(reopened.selectedID == nil)
+        #expect(reopened.reading(first).state == .previous)
+        #expect(reopened.reading(second).state == .previous)
+        reopened.resume(first)
+        await reopened.connect(reopened.connectionID, size: tmux.size) { _ in }
+        try #require(reopened.phase == .attached)
+        await reopened.restart(first, observe: true)
+        let replacement = try #require(reopened.selected)
+        #expect(replacement.id != first.id)
+        store.receive(id: first.id, hook: "codex", data: try codex("Stop"), now: Date())
+        await reopened.refreshActivity()
+        #expect(reopened.reading(replacement).state == .listening)
+        #expect(try store.read(second).last?.kind == .permissionPrompt)
+        #expect(try tmux.pid(second) == pid)
+        #expect(throws: LaunchError.observation) { try store.read(first) }
+
+        try tmux.command(replacement.socket, ["kill-session", "-t", "=workspace"])
+        await reopened.refreshActivity()
+        #expect(reopened.selectedID == nil)
+        #expect(reopened.sessions.map(\.id) == [second.id])
+        #expect(flows.resultCheck == nil)
+        #expect(flows.run?.current.state == .review)
+        #expect(flows.run?.current.approval == nil)
+        #expect(try WorkflowStore(support: support).open(task).revision == saved)
+        await flows.perform(.stage(.advance), visit: flows.visit)
+        #expect(flows.error != nil)
+        #expect(flows.run?.stage.id == "plan")
+    }
+}
+
+struct AgentActivityTests {
+    @Test func scopesCodexRequestsToRootTurnsAndDoesNotRefreshOnReplay() throws {
+        var state = AgentActivity(id: UUID(), program: .codex, now: epoch)
+        func deliver(_ data: Data, after seconds: TimeInterval = 0) {
+            state.receive(data, hook: "codex", now: epoch.addingTimeInterval(seconds))
+        }
+        deliver(try codex("SessionStart"))
+        deliver(try codex("PreModelRequest", extra: ["agent_id": "child"]))
+        deliver(try codex("PreModelRequest", extra: ["kind": "background_compaction"]))
+        #expect(state.last?.kind == .start)
+        let working = try codex("PreModelRequest")
+        deliver(working, after: 1)
+        #expect(state.reading(since: epoch, now: epoch.addingTimeInterval(2)).state == .signal(.working))
+        deliver(try codex("PostModelRequest", status: "failed"), after: 3)
+        #expect(state.last?.kind == .requestFailed)
+        deliver(try codex("PreModelRequest", attempt: 2), after: 4)
+        let retry = state
+        deliver(working, after: 5)
+        deliver(try codex("PostModelRequest", status: "failed"), after: 6)
+        #expect(state == retry)
+        let completed = try codex("PostModelRequest", attempt: 2)
+        deliver(completed, after: 7)
+        #expect(state.reading(since: epoch, now: epoch.addingTimeInterval(7)).state == .signal(.requestEnded))
+        deliver(try codex("PermissionRequest"), after: 8)
+        deliver(completed, after: 9)
+        #expect(state.last?.kind == .permissionCheck)
+        let stop = try codex("Stop")
+        deliver(stop, after: 9)
+        #expect(state.reading(since: epoch, now: epoch.addingTimeInterval(10)).state == .signal(.stop))
+        deliver(stop, after: 90)
+        #expect(state.reading(since: epoch, now: epoch.addingTimeInterval(100)).state == .stale)
+        deliver(try codex("PreModelRequest", turn: "turn-B"), after: 101)
+        let other = state
+        deliver(stop, after: 102)
+        deliver(working, after: 103)
+        #expect(state == other)
+        deliver(try codex("PostModelRequest", turn: "turn-B", status: "cancelled"), after: 103)
+        #expect(state.last?.kind == .requestCancelled)
+        deliver(try codex("Interrupt", turn: "turn-B"), after: 104)
+        #expect(state.reading(since: epoch, now: epoch.addingTimeInterval(105)).state == .signal(.interrupted))
+        let reopened = epoch.addingTimeInterval(105)
+        #expect(state.reading(since: reopened, now: reopened).state == .previous)
+        deliver(try codex("SessionStart", session: "another"), after: 106)
+        deliver(try codex("PreModelRequest", turn: "turn-C"), after: 107)
+        #expect(state.problem == .conflict)
+    }
+
+    @Test func missingOrContradictoryTurnEvidenceIsUnknown() throws {
+        var state = AgentActivity(id: UUID(), program: .codex, now: epoch)
+        state.receive(try codex("Stop"), hook: "codex", now: epoch)
+        #expect(state.problem == .missingStart)
+        state.receive(try codex("SessionStart"), hook: "codex", now: epoch)
+        state.receive(try codex("Stop"), hook: "codex", now: epoch)
+        state.receive(try codex("PreModelRequest"), hook: "codex", now: epoch)
+        #expect(state.reading(since: epoch, now: epoch).state == .problem(.sequence))
+        #expect(state.last?.kind == .start)
+    }
+
+    @Test func copilotReportsAttentionNotTurnIdentityAndRejectsAmbiguousStops() throws {
+        var state = AgentActivity(id: UUID(), program: .copilot, now: epoch)
+        func deliver(_ hook: String, _ fields: [String: Any], at seconds: TimeInterval) throws {
+            let date = epoch.addingTimeInterval(seconds)
+            state.receive(try copilot(fields, at: date), hook: hook, now: epoch.addingTimeInterval(20))
+        }
+        let stop: [String: Any] = ["stopReason": "end_turn", "stop_hook_active": false]
+        try deliver("sessionStart", ["source": "resume"], at: 0)
+        try deliver("userPromptSubmitted", submission, at: 1)
+        #expect(state.last?.kind == .submitted)
+        try deliver("notification", permission, at: 2)
+        #expect(state.last?.kind == .permissionPrompt)
+        #expect(state.last?.turn == nil)
+        let question = permission.merging(["notification_type": "elicitation_dialog"]) { _, type in type }
+        try deliver("notification", question, at: 3)
+        #expect(state.last?.kind == .question)
+        try deliver("agentStop", stop, at: 4)
+        let stopped = state
+        try deliver("agentStop", stop, at: 4)
+        try deliver("notification", permission, at: 2)
+        #expect(state == stopped)
+        #expect(state.reading(since: epoch, now: epoch.addingTimeInterval(21)).state == .signal(.stop))
+        try deliver("userPromptSubmitted", submission, at: 5)
+        try deliver("userPromptSubmitted", submission, at: 6)
+        try deliver("agentStop", stop, at: 7)
+        #expect(state.problem == .sequence)
+        try deliver("userPromptSubmitted", submission, at: 8)
+        try deliver("notification", permission, at: 8)
+        #expect(state.problem == .sequence)
+        try deliver(
+            "errorOccurred",
+            ["error": ["message": "private", "name": "Timeout"], "recoverable": true, "errorContext": "model_call"],
+            at: 10)
+        #expect(state.reading(since: epoch, now: epoch.addingTimeInterval(20)).state == .signal(.error))
+        try deliver("sessionEnd", ["reason": "abort"], at: 9)
+        try deliver("userPromptSubmitted", submission, at: 11)
+        #expect(state.problem == .ended)
+    }
+
+    @Test func rejectsOversizeMalformedMixedAndMisroutedHookData() throws {
+        var state = AgentActivity(id: UUID(), program: .codex, now: epoch)
+        state.receive(try codex("SessionStart"), hook: "codex", now: epoch)
+        state.receive(try codex("PreModelRequest"), hook: "codex", now: epoch)
+        for data in [
+            Data("done".utf8), Data(#"{"done":true}"#.utf8), Data(repeating: 32, count: AgentEvent.limit + 1),
+            try codex("Stop", extra: ["stop_hook_active": 1]), try codex("Stop", turn: "../unsafe"),
+            try codex("Stop", extra: ["sessionId": "other"]), try codex("PreModelRequest", attempt: 0),
+            try codex("PreModelRequest", extra: ["thread_id": "other"]), try codex("NewEvent"),
+        ] {
+            var invalid = state
+            invalid.receive(data, hook: "codex", now: epoch)
+            #expect(invalid.reading(since: epoch, now: epoch).state == .problem(.invalid))
+        }
+        state.receive(try copilot(submission, at: epoch), hook: "userPromptSubmitted", now: epoch)
+        #expect(state.reading(since: epoch, now: epoch).state == .signal(.working))
+        var other = AgentActivity(id: UUID(), program: .copilot, now: epoch)
+        other.receive(try copilot(["source": "startup"], at: epoch), hook: "sessionStart", now: epoch)
+        for fields: [String: Any] in [
+            ["prompt": 1], ["timestamp": true, "prompt": "ok"], ["turnId": "unknown", "prompt": "ok"],
+            ["prompt": "ok", "timestamp": 99], ["timestamp": Int64.max, "prompt": "ok"],
+        ] {
+            var invalid = other
+            invalid.receive(try copilot(fields, at: epoch), hook: "userPromptSubmitted", now: epoch)
+            #expect(invalid.problem == .invalid)
+        }
+        other.receive(try copilot(submission, at: epoch, session: "different"), hook: "userPromptSubmitted", now: epoch)
+        #expect(other.problem == .conflict)
+    }
+
+    @Test func persistsOnlySanitizedEvidenceAndFailsClosedAfterAnInterruptedWrite() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: root) }
+        let support = WorkspaceStore(location: root.appendingPathComponent("Support"))
+        let store = AgentActivityStore(support: support)
+        let session = WorkspaceSession(
+            id: UUID(), task: .explore, program: .copilot, directory: root, worktreeID: nil, observation: .hooks)
+        let path = try store.prepare(id: session.id, program: .copilot, now: epoch)
+        #expect(throws: LaunchError.observation) { try store.prepare(id: session.id, program: .codex) }
+        store.receive(id: session.id, hook: "sessionStart", data: try copilot(["source": "new"], at: epoch), now: epoch)
+        let date = epoch.addingTimeInterval(1)
+        store.receive(id: session.id, hook: "userPromptSubmitted", data: try copilot(submission, at: date), now: date)
+        #expect(try store.read(session).last?.kind == .submitted)
+        let folder = try #require(
+            try support.directory("Activity-v1", create: false)?.child(session.id.uuidString, create: false))
+        let bytes = try #require(try folder.read("signal.json", limit: 4096))
+        let saved = String(decoding: bytes, as: UTF8.self)
+        for text in ["copilot-A", "untrusted", "Private words", "next stage", "prompt"] {
+            #expect(!saved.contains(text))
+        }
+        try folder.locked {
+            let later = epoch.addingTimeInterval(2)
+            store.receive(id: session.id, hook: "notification", data: try copilot(permission, at: later), now: later)
+        }
+        #expect(throws: LaunchError.observation) { try store.read(session) }
+        let otherWork = URL(fileURLWithPath: path).appendingPathComponent("unrelated")
+        try Data("mine".utf8).write(to: otherWork)
+        store.retire(session)
+        store.receive(id: session.id, hook: "notification", data: try copilot(permission, at: date), now: date)
+        #expect(try folder.names(limit: 8) == ["unrelated"])
+        let outside = root.appendingPathComponent("other.json")
+        try bytes.write(to: outside)
+        try files.createSymbolicLink(
+            at: URL(fileURLWithPath: path).appendingPathComponent("signal.json"), withDestinationURL: outside)
+        store.receive(id: session.id, hook: "sessionEnd", data: try copilot(["reason": "error"], at: date), now: date)
+        #expect(throws: (any Error).self) { try store.read(session) }
+        #expect(try Data(contentsOf: outside) == bytes)
+    }
+}
