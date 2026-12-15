@@ -1,0 +1,160 @@
+import Foundation
+
+struct WorkflowDocument: Codable, Sendable {
+    let task: WorkspaceTask
+    var run: WorkflowRun?
+    var otherRuns: [WorkflowRun] = []
+    var revision: String?
+    enum CodingKeys: CodingKey { case task, run, otherRuns }
+
+    enum Change: Sendable {
+        case start(WorkflowDefinition)
+        case select(UUID)
+        case stage(WorkflowRun.Action)
+    }
+
+    func validate(for expected: WorkspaceTask) throws {
+        guard task == expected, WorkspaceTask(metadata: task.id) == task, let run else { throw WorkflowError.damaged }
+        var ids = Set<UUID>()
+        for saved in otherRuns + [run] {
+            guard ids.insert(saved.id).inserted else { throw WorkflowError.damaged }
+            try saved.validate()
+            let versions = saved.history + saved.accepted + [saved.current]
+            guard versions.count <= 256, versions.reduce(0, { $0 + $1.artifacts.count }) <= 256 else {
+                throw WorkflowError("This run has reached the history limit. Keep it and start another run.")
+            }
+        }
+    }
+}
+
+extension WorkflowStore {
+    private static let record = "runs-v1.json"
+    private static let recordLimit = 16 * 1024 * 1024
+
+    private struct Record: Codable {
+        let document: WorkflowDocument
+        let checksum: String
+    }
+
+    func savedTasks() throws -> [WorkspaceTask] {
+        let root = try directory("Workflow Runs", create: false)
+        return try root?.names(limit: 4096).compactMap(WorkspaceTask.init(metadata:)) ?? []
+    }
+
+    private func runs(for task: WorkspaceTask, create: Bool) throws -> WorkflowDirectory? {
+        guard WorkspaceTask(metadata: task.id) == task else { throw WorkflowError.damaged }
+        return try directory("Workflow Runs", create: create)?.child(task.id, create: create)
+    }
+
+    func open(_ task: WorkspaceTask) throws -> WorkflowDocument {
+        guard let folder = try runs(for: task, create: false) else { return WorkflowDocument(task: task) }
+        guard let data = try folder.read(Self.record, limit: Self.recordLimit),
+            let record = try? JSONDecoder().decode(Record.self, from: data),
+            record.checksum == (try WorkflowText.hash(WorkflowText.encode(record.document)))
+        else { throw WorkflowError.damaged }
+        var document = record.document
+        try document.validate(for: task)
+        document.revision = WorkflowText.hash(data)
+        document.run?.readArtifacts(in: folder, includingHistory: true)
+        return document
+    }
+
+    func check(_ document: WorkflowDocument) throws -> WorkflowRun {
+        guard var run = document.run, let folder = try runs(for: document.task, create: false) else {
+            throw WorkflowError.changed
+        }
+        try compare(document.revision, in: folder)
+        run.readArtifacts(in: folder, includingHistory: false)
+        return run
+    }
+
+    private func compare(_ revision: String?, in folder: WorkflowDirectory) throws {
+        let data = try folder.read(Self.record, limit: Self.recordLimit)
+        guard data.map(WorkflowText.hash) == revision else { throw WorkflowError.changed }
+    }
+
+    // Only the caller's returned copy reflects a committed decision. Unreferenced files are never adopted.
+    func save(_ original: WorkflowDocument, change: WorkflowDocument.Change? = nil) throws -> WorkflowDocument {
+        var document = original
+        if case .start(let definition) = change {
+            guard let fresh = try library().definitions.first(where: { $0.id == definition.id }),
+                try WorkflowText.encode(fresh) == WorkflowText.encode(definition)
+            else { throw WorkflowError("The workflow files changed. Reload and choose a workflow again.") }
+            if let run = document.run { document.otherRuns.append(run) }
+            document.run = try WorkflowRun(definition)
+        }
+        guard document.run != nil, let folder = try runs(for: document.task, create: document.revision == nil)
+        else { throw WorkflowError.changed }
+        return try folder.locked {
+            try compare(document.revision, in: folder)
+            switch change {
+            case .select(let id):
+                guard let index = document.otherRuns.firstIndex(where: { $0.id == id }), let current = document.run
+                else { throw WorkflowError.changed }
+                document.run = document.otherRuns.remove(at: index)
+                document.otherRuns.append(current)
+                document.run?.readArtifacts(in: folder, includingHistory: true)
+            case .stage(let action):
+                document.run?.readArtifacts(in: folder, includingHistory: false)
+                // Reopening an intact result and starting over with a missing one are different decisions.
+                guard original.run?.unavailable?.id == document.run?.unavailable?.id else {
+                    throw WorkflowError("Saved results changed. Check the affected stage before trying again.")
+                }
+                try document.run?.apply(action)
+            case .start, nil: break
+            }
+
+            try document.validate(for: original.task)
+            let checksum = try WorkflowText.hash(WorkflowText.encode(document))
+            let data = try WorkflowText.encode(Record(document: document, checksum: checksum))
+            guard data.count <= Self.recordLimit else {
+                throw WorkflowError(
+                    "Workflow records exceed 16 MiB for this task. Preserve your drafts before reloading.")
+            }
+            if case .stage(.submit) = change, let submitted = document.run?.current {
+                try submitted.publish(in: folder)
+            }
+            try compare(document.revision, in: folder)
+            guard try folder.publish(data, as: Self.record, replace: document.revision != nil) else {
+                throw WorkflowError.changed
+            }
+            document.revision = WorkflowText.hash(data)
+            return document
+        }
+    }
+}
+
+extension WorkflowRun {
+    fileprivate mutating func readArtifacts(in folder: WorkflowDirectory, includingHistory: Bool) {
+        for index in accepted.indices { accepted[index].readArtifacts(in: folder) }
+        current.readArtifacts(in: folder)
+        if includingHistory {
+            for index in history.indices { history[index].readArtifacts(in: folder) }
+        }
+    }
+}
+
+extension WorkflowAttempt {
+    fileprivate mutating func readArtifacts(in folder: WorkflowDirectory) {
+        for (name, artifact) in artifacts {
+            let file = artifact.filename(attempt: id, name: name)
+            let text = try? folder.text(file, limit: WorkflowText.resultLimit)
+            artifacts[name]?.text = text.flatMap { WorkflowText.hash(Data($0.utf8)) == artifact.digest ? $0 : nil }
+        }
+    }
+
+    fileprivate func publish(in folder: WorkflowDirectory) throws {
+        for (name, artifact) in artifacts {
+            guard let text = artifact.text else { throw WorkflowError.damaged }
+            let data = Data(text.utf8)
+            let file = artifact.filename(attempt: id, name: name)
+            if try !folder.publish(data, as: file) {
+                // Retrying after an interrupted publication is safe only for byte-identical content.
+                guard try folder.read(file, limit: WorkflowText.resultLimit) == data else {
+                    throw WorkflowError(
+                        "A different \(name).md exists for this attempt. Inspect it or retry the stage.")
+                }
+            }
+        }
+    }
+}

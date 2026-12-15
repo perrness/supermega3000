@@ -1,0 +1,326 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct WorkflowStageView: View {
+    private enum Section: String, CaseIterable {
+        case prompt = "Prompt"
+        case results = "Results"
+        case history = "History"
+    }
+
+    let controller: WorkflowController
+    let run: WorkflowRun
+    let visit: UUID
+    let terminal: TerminalController
+    let jira: JiraController
+    @ViewState private var section = Section.prompt
+    @ViewState private var selectedExcerpt: String?
+    @ViewState private var comparison: WorkflowAttempt?
+    @ViewState private var reopening: WorkflowAttempt?
+
+    private var stage: WorkflowStage { run.stage }
+    private var attempt: WorkflowAttempt { run.current }
+    private var editing: Bool { attempt.state == .editing }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("Stage \(run.accepted.count + 1) of \(run.definition.stages.count)")
+                        Spacer()
+                        Text(run.unavailable == nil ? (run.finished ? "Complete" : attempt.decision) : "Check files")
+                            .fontWeight(.medium)
+                    }
+                    .font(.caption)
+                    Text(verbatim: attempt.label).font(.headline)
+                    Text(verbatim: stage.goal).fixedSize(horizontal: false, vertical: true)
+                    StageRequirements(stage: stage)
+                    Picker("Stage", selection: $section) {
+                        ForEach(Section.allCases, id: \.self) { item in Text(item.rawValue).tag(item) }
+                    }
+                    .labelsHidden().pickerStyle(.segmented)
+                    switch section {
+                    case .prompt: prompt
+                    case .results: results
+                    case .history: history
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+            }
+            Divider()
+            decisions
+        }
+        .onAppear { if !editing { section = .results } }
+        .onChange(of: jira.issue?.id) { _, _ in selectedExcerpt = nil }
+        .sheet(item: $comparison) { earlier in
+            WorkflowComparison(
+                earlier: earlier, current: (run.accepted + [attempt]).first { $0.stageID == earlier.stageID })
+        }
+        .confirmationDialog(
+            "Reopen this stage?", isPresented: Binding(get: { reopening != nil }, set: { if !$0 { reopening = nil } }),
+            titleVisibility: .visible, presenting: reopening
+        ) { earlier in
+            Button("Reopen \(earlier.stageID)") { act(.reopen(earlier.id)) }
+        } message: { earlier in
+            let effect = earlier.unavailable == nil ? "Start from the saved results." : "Start with empty results."
+            Text("\(effect) This and all later attempts move to History. Their approvals won't count.")
+        }
+    }
+
+    @ViewBuilder private var prompt: some View {
+        HStack {
+            Text(verbatim: stage.prompt).font(.callout)
+            Spacer()
+            if editing {
+                if terminal.task.isJira {
+                    jiraContext
+                } else {
+                    Button("Add Task Title") {
+                        let task = terminal.task
+                        controller.edit(.prompt, text: attempt.prompt + "\n\nTask: \(task.title)", visit: visit)
+                    }
+                }
+            }
+        }
+        .controlSize(.small)
+        Text("Template, goal, criteria and accepted inputs form the initial draft. Edits are saved locally.")
+            .font(.caption).foregroundStyle(.secondary)
+        WorkflowTextView(label: "Stage prompt", text: attempt.prompt, edit: editing ? edit(.prompt) : nil)
+            .frame(height: 210)
+        if editing {
+            if let excerpt {
+                Text("Temporary Jira text appended below. Not saved.").font(.caption.bold())
+                WorkflowTextView(label: "Untrusted Jira excerpt", text: WorkflowPrompt.context("Jira excerpt", excerpt))
+                    .frame(height: 115)
+                Button("Remove Jira Excerpt") { selectedExcerpt = nil }
+            }
+            if let notice = controller.notice { Text(verbatim: notice).font(.callout) }
+            Button("Copy Prompt", systemImage: "doc.on.doc") {
+                Task { await controller.copyPrompt(visit: visit) { excerpt } }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(run.unavailable != nil || attempt.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Text(verbatim: target).font(.callout)
+            Text("Paste and submit manually in your CLI, not at a shell prompt. Nothing is sent automatically.")
+                .font(.caption).foregroundStyle(.secondary)
+        } else {
+            Text("Saved draft only. Temporary Jira excerpts are never retained. Revise or retry to edit.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var target: String {
+        guard let selected = terminal.selected else {
+            return "No session selected. Select a session in the sidebar or choose a folder and Start."
+        }
+        let name = "\(selected.program.rawValue) \(selected.id.uuidString.prefix(6))"
+        if let tree = selected.worktreeID, terminal.workspace?.id != tree {
+            return "\(name): original workspace unavailable. Check the folder before using this session."
+        }
+        return terminal.phase == .attached ? "Attached: \(name)" : "\(name) is not attached. Resume explicitly."
+    }
+
+    private var excerpts: [(String, String)] {
+        guard let issue = jira.issue, issue.id == terminal.task, controller.task == issue.id else { return [] }
+        var choices = [("Summary", issue.summary)]
+        if let text = jira.details?.description { choices.append(("Description", text)) }
+        if let text = jira.details?.criteria { choices.append(("Acceptance criteria", text)) }
+        return choices
+    }
+
+    private var excerpt: String? {
+        guard let selectedExcerpt, excerpts.contains(where: { $0.1.utf8.elementsEqual(selectedExcerpt.utf8) }) else {
+            return nil
+        }
+        return selectedExcerpt
+    }
+
+    private var jiraContext: some View {
+        Menu("Add Jira Excerpt") {
+            ForEach(excerpts, id: \.0) { label, value in
+                Button(label) {
+                    do {
+                        try WorkflowText.check(value, limit: WorkflowText.sourceLimit, field: "Jira excerpt")
+                        selectedExcerpt = value
+                        controller.notice = nil
+                    } catch {
+                        controller.error = error.localizedDescription
+                    }
+                }
+            }
+        }
+        .fixedSize().disabled(excerpts.isEmpty)
+    }
+
+    private func edit(_ field: WorkflowRun.Edit) -> (String) -> Bool {
+        { controller.edit(field, text: $0, visit: visit) }
+    }
+
+    @ViewBuilder private var results: some View {
+        if editing {
+            Text("Paste each CLI result below or import a UTF-8 Markdown file. Drafts are saved on this Mac.")
+                .font(.callout)
+        }
+        ForEach(stage.outputs, id: \.self) { name in
+            let value = attempt.result(name)
+            HStack {
+                Text(verbatim: "\(name).md").bold()
+                Spacer()
+                if editing {
+                    Button(value?.isEmpty == false ? "Append .md..." : "Import .md...") { chooseFile(name) }
+                        .controlSize(.small)
+                }
+            }
+            if editing || value != nil {
+                WorkflowTextView(label: "\(name).md", text: value ?? "", edit: editing ? edit(.output(name)) : nil)
+                    .frame(height: 190)
+            } else {
+                Text("Missing or changed version. Check Show Saved Runs.").foregroundStyle(.secondary)
+            }
+        }
+        if attempt.state == .review, attempt.approval == nil, run.unavailable == nil {
+            Text("Revision feedback").font(.headline)
+            WorkflowTextView(label: "Revision feedback", text: attempt.feedback, edit: edit(.feedback)).frame(
+                height: 76)
+            Button("Request Changes") { act(.requestChanges) }.disabled(!attempt.hasFeedback)
+            Text("Keeps this version and drafts a new prompt with the rejected results and feedback.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func chooseFile(_ name: String) {
+        guard let window = NSApp.keyWindow else { return }
+        let panel = NSOpenPanel()
+        panel.resolvesAliases = false
+        panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
+        panel.prompt = "Import Markdown"
+        panel.beginSheetModal(for: window) { response in
+            guard response == .OK, let url = panel.url else { return }
+            Task { await controller.importOutput(name, url: url, visit: visit) }
+        }
+    }
+
+    @ViewBuilder private var history: some View {
+        if run.accepted.isEmpty && run.history.isEmpty {
+            Text("Earlier versions appear here after advancing, requesting changes, revising or retrying.")
+                .foregroundStyle(.secondary)
+        }
+        if !run.accepted.isEmpty {
+            Text("Earlier stages").font(.headline)
+            ForEach(run.accepted) { earlier in
+                historyRow(earlier, active: true)
+            }
+        }
+        if !run.history.isEmpty {
+            Text("Previous attempts").font(.headline)
+            Text("Retained for comparison. These decisions are not active.").font(.caption).foregroundStyle(.secondary)
+            ForEach(run.history.reversed()) { prior in
+                historyRow(prior, active: false)
+            }
+        }
+    }
+
+    private func historyRow(_ prior: WorkflowAttempt, active: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(verbatim: prior.label).bold()
+            Text(prior.unavailable == nil ? prior.decision : "Missing or changed result")
+            HStack {
+                Button(active ? "Read" : "Compare") { comparison = prior }
+                if active { Button("Reopen...") { reopening = prior } }
+            }
+            .controlSize(.small)
+            Divider()
+        }
+    }
+
+    private var decisions: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let needed = run.outstanding {
+                Text(verbatim: needed).font(.callout).fixedSize(horizontal: false, vertical: true)
+            } else if run.finished {
+                Label("Workflow complete", systemImage: "checkmark.circle")
+            }
+            HStack {
+                if let unavailable = run.unavailable, unavailable.id != attempt.id {
+                    Button("Reopen \(unavailable.stageID)...") { reopening = unavailable }
+                } else {
+                    Button("Retry Stage") { act(.retry) }
+                        .help("Keep this attempt in History and start with empty results")
+                    if !editing && run.unavailable == nil {
+                        Button("Revise") { act(.revise) }
+                            .help("Keep this version in History and edit a new, unapproved copy")
+                    }
+                    Spacer()
+                    if editing {
+                        Button("Submit for Review") { act(.submit) }
+                            .disabled(
+                                !run.missingOutputs.isEmpty || run.unavailable != nil
+                                    || attempt.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    } else if !run.finished {
+                        if stage.approval && attempt.approval == nil {
+                            Button("Approve") { act(.approve) }
+                                .disabled(attempt.hasFeedback || run.unavailable != nil || section != .results)
+                        }
+                        Button(run.lastStage ? "Finish" : "Advance") { act(.advance) }
+                            .buttonStyle(.borderedProminent).disabled(run.outstanding != nil)
+                    }
+                }
+            }
+        }
+        .controlSize(.small).padding(12).frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func act(_ action: WorkflowRun.Action) {
+        Task { await controller.perform(.stage(action), visit: visit) }
+    }
+}
+
+private struct WorkflowComparison: View {
+    let earlier: WorkflowAttempt
+    let current: WorkflowAttempt?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack {
+            HStack {
+                Text("Attempt history").font(.title2.bold())
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            HStack(alignment: .top, spacing: 16) {
+                version(earlier)
+                if let current, current.id != earlier.id {
+                    Divider()
+                    version(current)
+                }
+            }
+        }
+        .padding(20).frame(width: current != nil && current?.id != earlier.id ? 800 : 560, height: 530)
+    }
+
+    private func version(_ attempt: WorkflowAttempt) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(verbatim: attempt.label).font(.headline)
+                Text(attempt.decision)
+                ForEach((Array(attempt.artifacts.keys) + attempt.drafts.keys).sorted(), id: \.self) { name in
+                    Text(verbatim: "\(name).md").bold()
+                    if let value = attempt.result(name) {
+                        WorkflowTextView(label: "\(name).md", text: value).frame(height: 210)
+                    } else {
+                        Text("Missing or changed file.").foregroundStyle(.secondary)
+                    }
+                }
+                if attempt.hasFeedback {
+                    Text("Feedback").bold()
+                    Text(verbatim: attempt.feedback).textSelection(.enabled)
+                }
+                Text("Saved prompt").bold()
+                WorkflowTextView(label: "Saved prompt", text: attempt.prompt).frame(height: 210)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}

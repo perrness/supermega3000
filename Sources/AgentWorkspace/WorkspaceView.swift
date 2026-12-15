@@ -16,9 +16,11 @@ struct WorkspaceView: View {
 
     @Bindable var terminal: TerminalController
     let jira: JiraController
+    let workflows: WorkflowController
     @Environment(\.scenePhase) private var scenePhase
     @ViewState private var confirmation: Confirmation?
     @ViewState private var showIssue = false
+    @ViewState private var showWorkflow = false
 
     private var issue: JiraIssue? {
         jira.issue?.id == terminal.task ? jira.issue : nil
@@ -103,18 +105,38 @@ struct WorkspaceView: View {
             }
             .navigationTitle(terminal.task.title)
             .frame(minWidth: 630, minHeight: 420)
+            .toolbar {
+                Button {
+                    showWorkflow.toggle()
+                } label: {
+                    Label("Workflow", systemImage: "sidebar.right").labelStyle(.titleAndIcon)
+                }
+                .help("Show or hide workflows for this task")
+            }
+        }
+        .inspector(isPresented: $showWorkflow) {
+            if showWorkflow {
+                // Also constrain the content so AppKit doesn't measure wrapped warnings at zero width.
+                let minimum: CGFloat = 330
+                WorkflowInspector(controller: workflows, terminal: terminal, jira: jira, task: terminal.task)
+                    .frame(minWidth: minimum)
+                    .inspectorColumnWidth(min: minimum, ideal: 370, max: 490)
+            }
         }
         .task { await terminal.refresh() }
         .task { await terminal.reloadWorkspaces() }
         .task { await jira.restore() }
+        .task { await workflows.refreshTasks() }
         .onChange(of: terminal.task, initial: true) { _, task in
             showIssue = false
             jira.select(task)
+            workflows.select(task)
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 if !terminal.refreshing { Task { await terminal.refresh() } }
                 Task { await terminal.reloadWorkspaces() }
+                Task { await workflows.refreshTasks() }
             }
         }
         .confirmationDialog(
@@ -148,6 +170,9 @@ struct WorkspaceView: View {
         let visible = Set(jira.visibleIssues.map(\.id))
         let other = terminal.sessions.filter { $0.task.isJira && !visible.contains($0.task) }
         let saved = terminal.catalog.worktrees.filter { $0.task.isJira && !visible.contains($0.task) }
+        let runs = workflows.savedTasks.filter {
+            $0.isJira && !visible.contains($0) && terminal.catalog.workspace(for: $0) == nil
+        }
         return List(selection: selection) {
             if !other.isEmpty {
                 Section("Other Jira sessions") {
@@ -168,6 +193,13 @@ struct WorkspaceView: View {
                             tree.task, key: "Jira workspace \(tree.task.id.suffix(8))",
                             title: URL(fileURLWithPath: tree.repository.path, isDirectory: true).lastPathComponent,
                             sessions: [])
+                    }
+                }
+            }
+            if !runs.isEmpty {
+                Section("Other Jira workflows") {
+                    ForEach(runs) { task in
+                        taskRow(task, key: "Jira task \(task.id.suffix(8))", title: "Saved workflow", sessions: [])
                     }
                 }
             }
@@ -235,6 +267,7 @@ struct WorkspaceView: View {
     }
 
     @ViewBuilder private var launchControls: some View {
+        let needsFolder = terminal.task.isJira && issue == nil && terminal.workspace == nil && !terminal.hasManualFolder
         Button(action: chooseFolder) {
             Label(
                 terminal.directory.path(percentEncoded: false),
@@ -257,7 +290,7 @@ struct WorkspaceView: View {
         Button("Start", systemImage: "play.fill") { Task { await terminal.start() } }
             .buttonStyle(.borderedProminent)
             .keyboardShortcut(.return, modifiers: .command)
-            .disabled(!terminal.canStart || (terminal.task.isJira && issue == nil && terminal.workspace == nil))
+            .disabled(!terminal.canStart || needsFolder)
     }
 
     @ViewBuilder private func sessionControls(_ session: WorkspaceSession) -> some View {
@@ -300,10 +333,11 @@ struct WorkspaceView: View {
                     .foregroundStyle(.secondary)
             } else if terminal.task.isJira {
                 Text("This issue is outside the current list.").font(.headline)
-                if terminal.workspace != nil {
-                    Text("Start in the selected folder or choose Use Workspace.").foregroundStyle(.secondary)
+                if terminal.hasManualFolder {
+                    Text("Start in the selected folder or resume an existing session.").foregroundStyle(.secondary)
                 } else {
-                    Text("Select a visible task or resume a session in the sidebar.").foregroundStyle(.secondary)
+                    Text("Choose a folder, open Workflow or resume a session in the sidebar.").foregroundStyle(
+                        .secondary)
                 }
             } else {
                 Image(systemName: "terminal").font(.system(size: 32, weight: .light))

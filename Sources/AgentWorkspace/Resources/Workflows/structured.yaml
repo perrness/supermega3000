@@ -1,0 +1,36 @@
+id: structured
+title: Investigate, plan, implement and verify
+stages:
+  - id: investigate
+    goal: Investigate the task without making changes.
+    prompt: investigate.md
+    inputs: []
+    outputs: [investigation]
+    criteria: Identify evidence, constraints and remaining uncertainties.
+    approval: false
+    session: choice
+  - id: plan
+    goal: Propose an implementation and stop for approval.
+    prompt: plan.md
+    inputs: [investigation]
+    outputs: [plan]
+    criteria: Include affected files, alternatives, risks and verification.
+    approval: true
+    session: reuse
+    effort: high
+  - id: implement
+    goal: Implement only the approved scope.
+    prompt: implement.md
+    inputs: [investigation, plan]
+    outputs: [implementation]
+    criteria: Account for each planned change and any deviation.
+    approval: false
+    session: reuse
+  - id: verify
+    goal: Check the implementation against the approved plan.
+    prompt: verify.md
+    inputs: [plan, implementation]
+    outputs: [verification]
+    criteria: Record the evidence, failures and remaining manual checks.
+    approval: false
+    session: new

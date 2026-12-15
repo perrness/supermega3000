@@ -1,4 +1,4 @@
-# Architecture: local sessions, Git workspaces and read-only Jira
+# Architecture: local sessions, workflows, Git workspaces and read-only Jira
 
 ## Decision
 
@@ -22,17 +22,105 @@ SwiftUI window -> one terminal controller
     xterm.js  <->  Swift  <->  tmux client  <->  pane PTY  <->  shell or CLI
 ```
 
+## Manual workflows
+
+`WorkspaceTask.id` joins a task to its runs, not to a particular process,
+directory, issue key or branch. `WorkspaceDelegate` owns a separate
+`WorkflowController`. The sidebar discovers saved task IDs without loading
+prompts. Opening the native inspector loads the local library and selected
+task. Hiding it doesn't replace the WebKit view. A run never starts, attaches
+to, writes to or stops a session. Use the existing launch and session controls.
+See [usage](../README.md#use-a-workflow-optional) and the
+[design, alternatives and verification](../.agent/m5-design.md).
+
+### Library and handoff
+
+- `Workflows/` under `~/Library/Application Support/Agent Workspace/` is the
+  only library. Seed bundled examples when creating it; explicit reinstall
+  fills gaps only. Scan at most 128 entries. Parse `.yaml`/`.yml` definitions
+  independently, report errors by file and exclude every conflicting ID.
+  Starting a run rechecks the selected definition and pins its parsed stages
+  and template text. Reload detects changes but never rewrites a run.
+- SwiftPM pins [Yams 6.3.0](https://github.com/jpsim/Yams/tree/6.3.0) (MIT).
+  Review both Swift and bundled C parser changes on upgrade. Bound input and
+  nesting and reject tag, anchor and alias syntax **before** composition.
+  Validate a single document with explicit keys, lists and approval literals.
+  Names are 1-48 lowercase ASCII letters, digits or hyphens, starting with a
+  letter. Templates are flat `.md` names. Each of 1-12 ordered stages has
+  up to four distinct inputs and one to four required outputs. A unique
+  earlier producer is required for every input.
+- `WorkflowPrompt` composes literal instructions, goal, criteria, output
+  names and declared accepted inputs. Quote external data line by line.
+  `WorkflowTextView` uses a plain AppKit text view with per-editor undo,
+  no rich paste, link detection or automatic substitutions. Markdown is
+  source, not HTML, executable templates or links to load. Import explicitly
+  copies or appends text, never adopts a file path.
+- Only **Copy Prompt** hands off the preview to the pasteboard. An optional
+  Jira field is a separate untrusted suffix, rechecked against current
+  visible context before copying. Its selection is temporary, outside the
+  stored prompt. Quoting isn't protection against a model following bad
+  instructions. Review before manual paste and submission. No generated
+  flags, repository instruction overrides, transcript parsing or provider
+  state. Model, effort and session policies are advice.
+
+### Decisions and recovery
+
+Each run has a UUID, an ordered accepted prefix, a current attempt and
+retained history. The final accepted attempt stays current on completion.
+Every attempt has its own UUID and references its inputs by producing
+attempt and SHA-256 digest. `WorkflowRun` implements these user actions:
+
+| Action | Result |
+| --- | --- |
+| Submit for Review | Require a nonblank prompt and every named result. Seal the results as immutable Markdown. |
+| Request Changes | Preserve the rejected version and feedback. Open a new attempt with that revision context. |
+| Approve | Bind the decision to a fingerprint of the reviewed attempt, including stage, prompt, input versions and output digests. Do not advance. |
+| Advance / Finish | Require intact results, no pending feedback and any required approval. Accept just that version. Prepare the next draft or complete the run. |
+| Retry / Revise / Reopen | Start unapproved with empty results or an editable copy. Reopening a prior stage moves it and everything downstream to history. No historical approval authorizes new work. |
+
+`WorkflowStore` is independent of the Git catalog. `Workflow Runs/<task-id>/`
+holds `runs-v1.json` (selected run, other runs, snapshots, prompts, drafts,
+feedback, decisions, artifact references and checksum) and
+`<attempt-uuid>-<output>-<digest>.md` files. These are local, not encrypted.
+Manually entered or imported content is persisted. No automatic issue cache,
+credentials, session target, terminal transcript or live import path.
+
+- Use owned directories and descriptor-relative file operations. Reject
+  traversal, symlinks, hard-linked or nonregular files, invalid UTF-8 and
+  unsafe controls. Limit YAML, templates and feedback to 32 KiB each, results
+  to 64 KiB each, saved prompts to 640 KiB and the task document to 16 MiB.
+  Limit each run to 256 attempts and 256 submitted results. Report limits
+  rather than evicting history.
+- Verify the record, task identity, ordered references and approvals on
+  load. Recheck active files before copying or deciding. Missing or replaced
+  bytes block use, even after approval. If availability changes during a
+  decision, refresh the affected state instead of silently changing the
+  action. Restore exact bytes or deliberately start a new attempt.
+- Under a nonblocking directory lock compare the on-disk revision with the
+  opened one. Synchronize temporary files, publish new results exclusively,
+  then atomically replace the record. An interruption can leave unreferenced
+  files; never adopt arbitrary results or overwrite a collision. A retry may
+  reuse byte-identical content. Checksums detect damage, not a malicious
+  same-user rewrite. The lock coordinates app instances, not outside editors.
+- File work runs off the main actor. Scope callbacks to a visit and edits
+  to a generation so stale reads, imports or saves can't replace newer work.
+  Debounce draft saves, flush before loading another task or changing state,
+  and defer quit for pending writes. Keep failed edits in memory; discarding
+  them or quitting without saving requires an explicit decision.
+
 ## Jira Cloud boundary
 
-M3 is optional. `WorkspaceDelegate` owns independent terminal and Jira
-controllers. The terminal knows only `WorkspaceTask` identity. Selecting a
+M3 is optional. The terminal knows only `WorkspaceTask` identity. Selecting a
 task changes launch context; resolving its text is separate from starting,
 attaching or stopping a process. The native sidebar groups visible issues and
 their sessions. **Other Jira sessions** is the difference between discovered
 live Jira sessions and the visible task IDs, not a cache of denied or stale
 issues. A missing task's sessions can still be resumed, stopped or restarted.
 **Other Jira workspaces** independently lists saved checkouts for issues
-outside the visible set. Neither fallback requires retrieving issue text.
+outside the visible set. **Other Jira workflows** lists saved runs by task
+when there's no visible issue or saved worktree. None of these fallbacks
+needs issue text. For an offline task without a worktree, Start requires an
+explicit folder. Resume does not.
 
 ### Connection and privacy
 
@@ -89,14 +177,15 @@ Remote token revocation remains the user's responsibility.
 - All issue content is untrusted. Flatten ADF blocks, lists, breaks and inline
   text to plain strings; ignore marks, link targets and media. Show verbatim
   native text in the idle workspace or a popover. No HTML, remote assets,
-  executable markup, JQL from search input, terminal input or agent prompts.
+  executable markup, JQL from search input, terminal input or automatic
+  prompt inclusion.
   Route editing through the key window's native responder unless the attached
   terminal itself has focus. A late terminal load must not steal a field editor
   or sheet's keyboard input.
 
 ## Git workspaces
 
-The task ID joins three independent resources. The catalog owns the **association**,
+For Git, the task ID joins three independent resources. The catalog owns the **association**,
 Git owns the **checkout and refs**, and tmux owns **live panes**. A task can
 have one managed checkout and many sessions, including manual ones. There is
 no Git state cache on disk. See the [M4 design and probes](../.agent/m4-design.md).

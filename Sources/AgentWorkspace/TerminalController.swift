@@ -34,6 +34,7 @@ final class TerminalController {
 
     var selected: WorkspaceSession? { sessions.first { $0.id == selectedID } }
     var workspace: ManagedWorktree? { catalog.workspace(for: task) }
+    var hasManualFolder: Bool { folders[task] != nil }
     var launchWorkspace: ManagedWorktree? { folders[task] == nil ? workspace : nil }
     var directory: URL {
         get { folders[task] ?? workspace?.url ?? FileManager.default.homeDirectoryForCurrentUser }

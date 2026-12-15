@@ -1,0 +1,19 @@
+id: architecture
+title: Architecture and design review
+stages:
+  - id: design
+    goal: Design the change before writing code.
+    prompt: architecture.md
+    inputs: []
+    outputs: [architecture]
+    criteria: Describe interfaces, failure modes and rejected alternatives.
+    approval: false
+    session: choice
+  - id: review
+    goal: Critically review the proposed architecture.
+    prompt: review.md
+    inputs: [architecture]
+    outputs: [review]
+    criteria: Identify blocking concerns and a recommendation for the developer.
+    approval: true
+    session: new

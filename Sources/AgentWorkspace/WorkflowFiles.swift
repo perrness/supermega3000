@@ -1,0 +1,219 @@
+import Darwin
+import Foundation
+
+// All managed references are single components relative to an already opened directory.
+final class WorkflowDirectory {
+    let path: String
+    let created: Bool
+    private let descriptor: Int32
+
+    private static func requireLeaf(_ name: String) throws {
+        guard !name.isEmpty, name != ".", name != "..", !name.utf8.contains(0), !name.utf8.contains(47) else {
+            throw WorkflowError("Use a single filename, not a path.")
+        }
+    }
+
+    init?(name: String, under parent: String, create: Bool) throws {
+        try Self.requireLeaf(name)
+        let fd = open(parent, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+        guard fd >= 0 else { throw WorkflowError("Cannot open the workflow storage parent.") }
+        defer { close(fd) }
+        path = parent + "/" + name
+        let failure = WorkflowError("Check the ownership, permissions and links at \(path).")
+        if create, mkdirat(fd, name, 0o700) == 0 {
+            created = true
+        } else {
+            if create && errno != EEXIST { throw failure }
+            created = false
+        }
+        let folder = openat(fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        if folder == -1, !create, errno == ENOENT { return nil }
+        guard folder >= 0 else { throw failure }
+        var info = stat()
+        guard fstat(folder, &info) == 0, info.st_uid == getuid(), info.st_mode & 0o022 == 0,
+            fstatat(folder, ".git", &info, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT
+        else {
+            close(folder)
+            throw failure
+        }
+        descriptor = folder
+    }
+
+    deinit { close(descriptor) }
+
+    func child(_ name: String, create: Bool) throws -> WorkflowDirectory? {
+        try WorkflowDirectory(name: name, under: path, create: create)
+    }
+
+    func names(limit: Int) throws -> [String] {
+        let failure = WorkflowError("Cannot list the files at \(path).")
+        let copy = openat(descriptor, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard copy >= 0 else { throw failure }
+        guard let directory = fdopendir(copy) else {
+            close(copy)
+            throw failure
+        }
+        defer { closedir(directory) }
+        var names: [String] = []
+        while true {
+            errno = 0
+            guard let entry = readdir(directory) else {
+                guard errno == 0 else { throw failure }
+                return names.sorted()
+            }
+            let length = Int(entry.pointee.d_namlen)
+            let name = withUnsafeBytes(of: entry.pointee.d_name) { String(bytes: $0.prefix(length), encoding: .utf8) }
+            guard let name else { throw failure }
+            if name == "." || name == ".." { continue }
+            guard names.count < limit else { throw WorkflowError("Keep at most \(limit) entries in \(path).") }
+            names.append(name)
+        }
+    }
+
+    func locked<T>(_ action: () throws -> T) throws -> T {
+        while flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
+            if errno == EINTR { continue }
+            throw WorkflowError("Workflow storage is busy. Retry the save.")
+        }
+        defer { flock(descriptor, LOCK_UN) }
+        return try action()
+    }
+
+    func read(_ name: String, limit: Int) throws -> Data? {
+        try Self.requireLeaf(name)
+        let fd = openat(descriptor, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        if fd == -1 && errno == ENOENT { return nil }
+        return try Self.read(fd, name: name, limit: limit)
+    }
+
+    func text(_ name: String, limit: Int) throws -> String {
+        guard let data = try read(name, limit: limit) else { throw WorkflowError("Missing \(name).") }
+        return try Self.decode(data, name: name, limit: limit)
+    }
+
+    static func importMarkdown(_ url: URL) throws -> String {
+        guard url.isFileURL, url.pathExtension.lowercased() == "md", !url.path.utf8.contains(0),
+            !url.pathComponents.contains("..")
+        else {
+            throw WorkflowError("Choose a local Markdown (.md) file.")
+        }
+        let fd = open(url.path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW_ANY | O_CLOEXEC)
+        let limit = WorkflowText.resultLimit
+        let data = try read(fd, name: "Markdown file", limit: limit)
+        return try decode(data, name: "Markdown file", limit: limit)
+    }
+
+    private static func read(_ fd: Int32, name: String, limit: Int) throws -> Data {
+        let failure = WorkflowError("Cannot read \(name). Check that it is a regular, owned file without links.")
+        guard fd >= 0 else { throw failure }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
+            info.st_uid == getuid()
+        else { throw failure }
+        guard info.st_size <= limit else { throw WorkflowError("\(name) exceeds \(limit) bytes.") }
+        let bytes = try handle.read(upToCount: limit + 1) ?? Data()
+        guard bytes.count == info.st_size else { throw failure }
+        return bytes
+    }
+
+    private static func decode(_ data: Data, name: String, limit: Int) throws -> String {
+        guard let text = String(data: data, encoding: .utf8) else { throw WorkflowError("Save \(name) as UTF-8.") }
+        try WorkflowText.check(text, limit: limit, field: name)
+        return text
+    }
+
+    func publish(_ data: Data, as name: String, replace: Bool = false) throws -> Bool {
+        try Self.requireLeaf(name)
+        let temporary = ".write-\(UUID().uuidString)"
+        let failure = WorkflowError("Could not save \(name). Check storage space and permissions.")
+        let fd = openat(descriptor, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw failure }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { unlinkat(descriptor, temporary, 0) }
+        try file.write(contentsOf: data)
+        try file.synchronize()
+        try file.close()
+        guard renameatx_np(descriptor, temporary, descriptor, name, replace ? 0 : UInt32(RENAME_EXCL)) == 0 else {
+            if !replace && errno == EEXIST { return false }
+            throw failure
+        }
+        return true
+    }
+}
+
+struct WorkflowLibrary: Sendable {
+    var folder: URL?
+    var definitions: [WorkflowDefinition] = []
+    var problems: [String] = []
+}
+
+struct WorkflowStore: Sendable {
+    let support: WorkspaceStore
+
+    init(support: WorkspaceStore = WorkspaceStore()) {
+        self.support = support
+    }
+
+    func directory(_ name: String, create: Bool) throws -> WorkflowDirectory? {
+        let root = try support.root as NSString
+        let parent = try WorkflowDirectory(
+            name: root.lastPathComponent, under: root.deletingLastPathComponent, create: create)
+        return try parent?.child(name, create: create)
+    }
+
+    func library(installMissing: Bool = false) throws -> WorkflowLibrary {
+        guard let folder = try directory("Workflows", create: true) else { throw WorkflowError.damaged }
+        var result = WorkflowLibrary(folder: URL(fileURLWithPath: folder.path, isDirectory: true))
+        if folder.created || installMissing {
+            do {
+                try installExamples(in: folder)
+            } catch {
+                result.problems.append("Examples: \(error.localizedDescription) Try Install Missing Examples.")
+            }
+        }
+        let names = try folder.names(limit: 128)
+        var found: [String: [WorkflowDefinition]] = [:]
+        for name in names where name.hasSuffix(".yaml") || name.hasSuffix(".yml") {
+            do {
+                guard name.wholeMatch(of: /[a-z][a-z0-9-]{0,47}\.ya?ml/) != nil else {
+                    throw WorkflowError("Use a lowercase filename such as my-workflow.yaml.")
+                }
+                let definition = try WorkflowDefinition(
+                    source: name, yaml: folder.text(name, limit: WorkflowText.sourceLimit)
+                ) { prompt in
+                    guard names.contains(prompt) else { throw WorkflowError("Missing \(prompt). Check letter case.") }
+                    return try folder.text(prompt, limit: WorkflowText.sourceLimit)
+                }
+                found[definition.id, default: []].append(definition)
+            } catch {
+                result.problems.append("\(name): \(error.localizedDescription)")
+            }
+        }
+        for (id, matches) in found {
+            if matches.count == 1 {
+                result.definitions.append(matches[0])
+            } else {
+                result.problems.append(
+                    "Duplicate workflow ID \(id) in \(matches.map(\.source).joined(separator: ", ")).")
+            }
+        }
+        result.definitions.sort { $0.id < $1.id }
+        return result
+    }
+
+    private func installExamples(in folder: WorkflowDirectory) throws {
+        guard let examples = Assets.bundle.url(forResource: "Workflows", withExtension: nil) else {
+            throw LaunchError.resources
+        }
+        guard
+            let bundle = try WorkflowDirectory(
+                name: examples.lastPathComponent, under: physicalPath(examples.deletingLastPathComponent().path),
+                create: false)
+        else { throw LaunchError.resources }
+        for name in try bundle.names(limit: 128) where name.hasSuffix(".yaml") || name.hasSuffix(".md") {
+            guard let data = try bundle.read(name, limit: WorkflowText.sourceLimit) else { throw LaunchError.resources }
+            _ = try folder.publish(data, as: name)
+        }
+    }
+}

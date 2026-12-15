@@ -1,9 +1,10 @@
 # Agent Workspace
 
 A native macOS workspace for an interactive shell, OpenAI Codex CLI or GitHub
-Copilot CLI. **M4** adds optional Git worktrees for local tasks and read-only
-Jira Cloud issues. Multiple independent sessions run in tmux, with one
-terminal visible at a time. You can still use any folder without Git or Jira.
+Copilot CLI. **M5** adds [optional workflows](#use-a-workflow-optional) with
+editable prompts, versioned Markdown results and manual approval gates.
+Multiple independent sessions run in tmux, with one terminal visible at a
+time. You can still use any folder without a workflow, Git or Jira.
 
 ## Build and run
 
@@ -23,8 +24,10 @@ make run
 `make run` builds and opens `.build/Agent Workspace.app`. `make app` only
 builds it. Quit the previous instance before rebuilding. `swift run AgentWorkspace`
 is also available for development without wrapping the executable in an app.
-The app includes its terminal assets; no npm setup, Node runtime, server, API
-key or full Xcode installation is needed for the app itself.
+SwiftPM fetches the pinned [Yams](https://github.com/jpsim/Yams) YAML parser
+on the first build. The app includes its terminal assets and workflow examples;
+no npm setup, Node runtime, server, API key or full Xcode installation is
+needed for the app itself.
 
 Use your existing [Codex](https://developers.openai.com/codex/cli/) and
 [Copilot](https://github.com/github/copilot-cli) installations. Each CLI has
@@ -59,12 +62,13 @@ not an authentication scheme for distribution to customers.
    beside the site to reload from Jira. This is separate from **Refresh Sessions**.
    Select an issue to read the description, criteria and newest visible
    comments; **Load Older Comments** pages back. Use **Issue Details** while
-   working in a session. Issue text is never sent to a shell or agent.
+   working in a session. The app never sends issue text to a shell or agent.
+   You can explicitly preview and copy an excerpt in a workflow.
 
 From **Jira Account**, choose **Disconnect and Forget** to clear the local
 connection and issue data without stopping sessions. This does not revoke the token at
 Atlassian. Disconnect and reconnect to change the account, token or criteria
-field. Local repository mappings and worktrees are managed separately.
+field. Local repository mappings, worktrees and workflow runs are managed separately.
 On expiry, use a new approved token. For access errors, check scopes and site
 permissions; for rate limits, wait the indicated interval before refreshing.
 If Keychain access fails, unlock the login keychain and retry. If needed,
@@ -160,6 +164,71 @@ Option-drag selects text for Command-C. Command-V uses xterm's paste handling.
 Control-C goes to the process. Shift-Return sends Control-J in agent launch
 modes. Control-B is the tmux prefix; press it twice to send it through.
 
+## Use a workflow (optional)
+
+Freeform is the default. **Workflow** opens an inspector beside the terminal.
+Hide it at any time. **Start Run** creates a workflow for the selected task;
+**Start** launches a program. Neither does the other's job.
+
+1. Select a task, open **Workflow** and expand a filename to inspect its
+   stages. Choose **Start Run** for investigation only, implement/verify,
+   architecture and design review, or **Investigate, plan, implement and verify**.
+2. In **Prompt**, review the goal, required results, criteria and exact
+   draft. Edit it or add task context. Accepted inputs are quoted as
+   untrusted data. **Add Jira Excerpt** shows a separate, temporary suffix
+   for a visible issue. Check both parts before copying.
+3. Select an existing session or explicitly start one. Session, model and
+   effort preferences are advice, not CLI settings. **Copy Prompt** copies
+   the preview only. Paste and submit it yourself **in the intended CLI**,
+   not at a shell prompt where a paste could run commands. The CLI still
+   controls its own repository instructions and permissions.
+4. In **Results**, paste each actual Markdown result or use **Import .md...**.
+   Import reads a copy; it appends if you already wrote something. Edit the
+   drafts, then **Submit for Review** to preserve that version. The app
+   doesn't extract results from terminal output or watch for files.
+5. To reject a plan, enter feedback and choose **Request Changes**. The new
+   prompt includes the rejected text and feedback. Bring back the revised
+   plan and use **History** to compare versions. **Approve** applies only to
+   this version and its inputs. Separately choose **Advance** to accept it
+   for implementation, or **Finish** on the last stage. You judge the criteria.
+6. **Revise** starts an unapproved copy; **Retry Stage** starts with empty
+   results. **History → Reopen...** returns to an earlier stage and retires
+   all later decisions. Previous attempts remain readable. No copy, file,
+   CLI response or process exit advances a run.
+
+### Customize and recover
+
+Use **Show Files** to open `~/Library/Application Support/Agent Workspace/Workflows/`.
+Edit the YAML and Markdown in your preferred editor, then **Reload**. The app
+installs examples on first use. **More → Install Missing Examples** restores
+absent files without replacing edits. It never discovers workflows in a checkout.
+Existing runs keep their original instructions. Use **New Run...** for changed
+files; **Switch Run** returns to other runs for this task.
+
+Start with [structured.yaml](Sources/AgentWorkspace/Resources/Workflows/structured.yaml)
+and the [format example](.agent/m5-design.md#proposed-experience-and-format).
+Use lowercase names such as `my-workflow.yaml` and `plan.md` in one folder.
+Inputs name unique outputs of earlier stages. Write `approval: true` or
+`false` and `session: choice`, `reuse` or `new`. Keep `!`, `&` and `*` in
+Markdown, not YAML. Use plain UTF-8 files you own, not links. Definitions
+and templates are limited to 32 KiB each; each result to 64 KiB.
+
+Return to the task and open **Workflow** to resume, even without a process
+or checkout. If Jira is unavailable, use **Other Jira sessions**, **Other
+Jira workspaces** or, for runs without a saved worktree, **Other Jira workflows**.
+Choose a folder explicitly before starting offline without a worktree.
+
+**More → Show Saved Runs** opens `Workflow Runs/<task-id>/` under the same
+app support directory. Drafts, feedback and results are saved locally in
+plain text. Don't enter secrets. The temporary Jira selection isn't saved;
+anything you type, paste or import into a saved editor **is**. A copied
+excerpt can remain on the system clipboard.
+
+Don't edit the saved JSON or reviewed Markdown in place. For a missing or
+changed result, restore its exact bytes and **Reload**, or explicitly retry
+or reopen that stage. For a save conflict, copy your unsaved work somewhere
+safe before discarding or reloading. Preserve a damaged folder for recovery.
+
 ## Use the same pane in another terminal
 
 **Open in Ghostty** opens a new instance of the optional macOS app. Or use
@@ -187,8 +256,10 @@ tmux -N -L aw-UUID attach-session -t '=workspace'
 `make test` runs Swift Testing with disposable Git repositories, synthetic
 Jira responses, an isolated credential store and real PTY I/O. With tmux on
 PATH it also runs removal, session, switching, exit and restart tests on
-private sockets. No account, network access to Jira or UI automation
-permissions are required. See [M4 design and verification](.agent/m4-design.md),
+private sockets. Workflow tests use temporary libraries, Markdown files,
+run records and a private pasteboard. No account, network access to Jira or
+UI automation permissions are required. See [M5 design and verification](.agent/m5-design.md),
+[M4 design and verification](.agent/m4-design.md),
 [M3 verification](.agent/m3-design.md), [M2 verification](.agent/m2-design.md)
 and [M1 investigation](.agent/investigation.md) for the checks performed.
 
@@ -201,8 +272,10 @@ Remaining manual checks on your Mac:
 - Pick a disposable checkout with the native panel, check macOS permission
   handling and try your own login shell setup. With authorization, compare
   the project and component choices against a known issue.
-- Try your keyboard layout, dead keys/IME, trackpad, Option-drag and real
-  Command-C/V across apps, including a harmless multiline paste.
+- Try **Show Files**, your preferred editor, the Markdown file picker and
+  macOS privacy prompts. Check your keyboard layout, dead keys/IME, trackpad,
+  Option-drag and real Command-C/V between native fields and apps, including
+  a harmless multiline paste.
 - In each signed-in CLI, check editing, Shift-Return, a harmless request,
   cancellation and an approval **decline** in a disposable directory. Test
   any provider-specific shortcuts you rely on. Account-backed turns and tool

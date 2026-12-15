@@ -1,0 +1,19 @@
+id: implement-verify
+title: Implement and verify
+stages:
+  - id: implement
+    goal: Make the requested change.
+    prompt: implement.md
+    inputs: []
+    outputs: [implementation]
+    criteria: Summarize the change and call out remaining risks.
+    approval: false
+    session: choice
+  - id: verify
+    goal: Check the implementation against the request.
+    prompt: verify.md
+    inputs: [implementation]
+    outputs: [verification]
+    criteria: Record what passed, what failed and what was not tested.
+    approval: false
+    session: reuse

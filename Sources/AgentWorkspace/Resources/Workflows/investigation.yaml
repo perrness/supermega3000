@@ -1,0 +1,11 @@
+id: investigation
+title: Investigation only
+stages:
+  - id: investigate
+    goal: Investigate the task without making changes.
+    prompt: investigate.md
+    inputs: []
+    outputs: [investigation]
+    criteria: Distinguish observed behavior from assumptions and unknowns.
+    approval: false
+    session: choice

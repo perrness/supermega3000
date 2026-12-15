@@ -30,6 +30,7 @@ app-owned credentials and system SQLite only when local records are needed.
 Provider-specific lifecycle signals require separate investigation; terminal
 output is not a protocol for agent state.
 
-**M4** adds local Git workspaces to persistent sessions and optional, read-only
-Jira Cloud context. One terminal is visible at a time. No provider orchestration
-or automatic delivery of issue text. See the [roadmap](roadmap.md).
+**M5** adds optional, developer-controlled workflows to persistent sessions,
+local Git workspaces and read-only Jira Cloud context. One terminal is visible
+at a time. No provider orchestration or automatic delivery of issue text.
+See the [roadmap](roadmap.md).
