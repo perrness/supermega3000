@@ -4,8 +4,8 @@
 
 Starting point: clean `main` at `e387dc4`, including M4 `4735fc5`. On macOS
 26.7.3 arm64, Swift 6.4 and tmux 3.8a, `make test` passed all 36 tests in
-four suites. There is no separate repository instruction file. The
-[brief](m5-handover.md), [vision](../docs/product-vision.md) and
+four suites. There is no separate repository instruction file. The M5
+brief at `e387dc4`, [vision](../docs/product-vision.md) and
 [roadmap](../docs/roadmap.md) describe a companion to existing CLIs, not
 an agent, provider protocol, permissions layer or automation engine.
 
