@@ -3,105 +3,200 @@ import SwiftUI
 // Select the property wrapper on SDKs whose Command Line Tools omit the @State macro plugin.
 private typealias ViewState<Value> = SwiftUI.State<Value>
 
-private struct LocalTask: Identifiable, Hashable {
-    let id: String
-    let title: String
-
-    static let examples = [
-        LocalTask(id: "LOCAL-01", title: "Explore the codebase"),
-        LocalTask(id: "LOCAL-02", title: "Investigate a bug"),
-        LocalTask(id: "LOCAL-03", title: "Try a change"),
-    ]
-}
-
 struct WorkspaceView: View {
+    private enum Selection: Hashable {
+        case task(LocalTask)
+        case session(UUID)
+    }
+    private struct Confirmation {
+        let session: WorkspaceSession
+        let restart: Bool
+        var verb: String { restart ? "Restart" : "Stop" }
+    }
+
     @Bindable var terminal: TerminalController
-    @ViewState private var selection = LocalTask.examples.first
-    @ViewState private var confirmStop = false
+    @Environment(\.scenePhase) private var scenePhase
+    @ViewState private var confirmation: Confirmation?
+
+    private var selection: Binding<Selection?> {
+        Binding {
+            terminal.selectedID.map(Selection.session) ?? .task(terminal.task)
+        } set: { selection in
+            switch selection {
+            case .task(let task):
+                terminal.select(task)
+            case .session(let id):
+                if let session = terminal.sessions.first(where: { $0.id == id }) { terminal.resume(session) }
+            case nil:
+                break
+            }
+        }
+    }
 
     var body: some View {
         NavigationSplitView {
-            List(selection: $selection) {
-                Section("Local placeholders") {
-                    ForEach(LocalTask.examples) { task in
+            List(selection: selection) {
+                Section("Local tasks") {
+                    ForEach(LocalTask.allCases) { task in
                         VStack(alignment: .leading, spacing: 4) {
                             Text(task.id).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                             Text(task.title).lineLimit(2)
                         }
                         .padding(.vertical, 5)
-                        .tag(task)
+                        .tag(Selection.task(task))
+                        .help("Select this task to start a new session")
+                        ForEach(terminal.sessions.filter { $0.task == task }) { session in
+                            sessionRow(session).tag(Selection.session(session.id))
+                        }
                     }
                 }
             }
+            .disabled(terminal.operation != nil)
             .navigationTitle("Agent Workspace")
-            .navigationSplitViewColumnWidth(min: 185, ideal: 230, max: 320)
+            .navigationSplitViewColumnWidth(min: 205, ideal: 245, max: 340)
+            .toolbar {
+                Button("Refresh Sessions", systemImage: "arrow.clockwise") { Task { await terminal.refresh() } }
+                    .keyboardShortcut("r")
+                    .disabled(terminal.refreshing || terminal.operation != nil)
+            }
         } detail: {
             VStack(spacing: 0) {
-                controls
+                HStack(spacing: 14) {
+                    if let selected = terminal.selected { sessionControls(selected) } else { launchControls }
+                }
+                .disabled(terminal.operation != nil)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
                 Divider()
                 if let error = terminal.errorMessage { errorBar(error) }
-                TerminalView(terminal: terminal)
-                    .overlay {
-                        if terminal.phase == .idle || terminal.phase == .starting {
-                            emptyTerminal
-                        }
-                    }
+                if terminal.needsReload {
+                    emptyTerminal
+                } else {
+                    TerminalView(terminal: terminal, connectionID: terminal.connectionID)
+                        .id(terminal.connectionID)
+                        .overlay { if terminal.phase != .attached { emptyTerminal } }
+                }
                 Divider()
                 statusBar
             }
-            .navigationTitle(selection?.title ?? "Workspace")
+            .navigationTitle(terminal.task.title)
             .frame(minWidth: 630, minHeight: 420)
         }
-        .confirmationDialog("Stop this session?", isPresented: $confirmStop) {
-            Button("Stop Session", role: .destructive) { Task { await terminal.stop() } }
-        } message: {
-            Text("This ends the tmux session for all attached terminals. Close the window instead to keep it running.")
+        .task { await terminal.refresh() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active && !terminal.refreshing { Task { await terminal.refresh() } }
+        }
+        .confirmationDialog(
+            "\(confirmation?.verb ?? "End") this session?",
+            isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
+            titleVisibility: .visible, presenting: confirmation
+        ) { action in
+            Button("\(action.verb) Session", role: .destructive) {
+                Task {
+                    if action.restart {
+                        await terminal.restart(action.session)
+                    } else {
+                        await terminal.stop(action.session)
+                    }
+                }
+            }
+        } message: { action in
+            let session = action.session
+            let target = "\(session.program.rawValue) \(session.id.uuidString.prefix(6)) on \(session.task.id)"
+            let impact = "This ends \(target) for every client, including Ghostty."
+            Text(
+                action.restart
+                    ? "\(impact) A fresh process starts in the original folder. This does not resume a conversation."
+                    : "\(impact) Detach instead to leave it running.")
         }
     }
 
-    private var controls: some View {
-        HStack(spacing: 14) {
-            Button(action: chooseFolder) {
-                Label(terminal.directory.path(percentEncoded: false), systemImage: "folder")
-                    .lineLimit(1).truncationMode(.middle)
-            }
-            .buttonStyle(.borderless)
-            .keyboardShortcut("o")
-            .help("Choose working directory")
-            .disabled(terminal.busy)
-            Spacer(minLength: 0)
-            Picker("Program", selection: $terminal.program) {
-                ForEach(Program.allCases, id: \.self) { program in
-                    Text(program.rawValue).tag(program)
-                }
-            }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-            .fixedSize()
-            .disabled(terminal.busy)
-            if terminal.phase == .attached || terminal.phase == .stopping {
-                Button("Stop", systemImage: "stop.fill", role: .destructive) { confirmStop = true }
-                    .disabled(terminal.phase == .stopping)
-            } else {
-                Button("Start", systemImage: "play.fill") { Task { await terminal.start() } }
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(!terminal.canStart)
+    private func sessionRow(_ session: WorkspaceSession) -> some View {
+        let here = session.id == terminal.selectedID && terminal.phase == .attached
+        return HStack {
+            Image(systemName: here ? "terminal.fill" : "terminal")
+            VStack(alignment: .leading, spacing: 3) {
+                Text(session.program.rawValue)
+                Text("\(session.id.uuidString.prefix(6)) - \(connectionStatus(session))")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.leading, 12)
+        .padding(.vertical, 3)
+        .help(session.directory.path)
+    }
+
+    private func connectionStatus(_ session: WorkspaceSession) -> String {
+        if terminal.selectedID == session.id {
+            if terminal.phase == .connecting { return "Connecting..." }
+            if terminal.phase == .attached {
+                return session.clients > 1 ? "Attached here + \(session.clients - 1)" : "Attached here"
+            }
+        }
+        if session.clients == 0 { return "Detached" }
+        return session.clients == 1 ? "1 other client" : "\(session.clients) other clients"
+    }
+
+    @ViewBuilder private var launchControls: some View {
+        Button(action: chooseFolder) {
+            Label(terminal.directory.path(percentEncoded: false), systemImage: "folder")
+                .lineLimit(1).truncationMode(.middle)
+        }
+        .buttonStyle(.borderless)
+        .keyboardShortcut("o")
+        .help("Choose working directory")
+        Spacer(minLength: 0)
+        Picker("Program", selection: $terminal.program) {
+            ForEach(Program.allCases, id: \.self) { program in
+                Text(program.rawValue).tag(program)
+            }
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
+        .fixedSize()
+        Button("Start", systemImage: "play.fill") { Task { await terminal.start() } }
+            .buttonStyle(.borderedProminent)
+            .keyboardShortcut(.return, modifiers: .command)
+            .disabled(!terminal.canLaunch)
+    }
+
+    @ViewBuilder private func sessionControls(_ session: WorkspaceSession) -> some View {
+        Text(session.program.rawValue).font(.headline)
+        Label(session.directory.path, systemImage: "folder")
+            .lineLimit(1).truncationMode(.middle).help(session.directory.path)
+        Spacer(minLength: 0)
+        if terminal.phase == .attached {
+            Button("Detach", systemImage: "eject") { terminal.detach() }
+        } else {
+            Button("Resume", systemImage: "play.fill") { terminal.resume(session) }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(terminal.needsReload || terminal.phase == .connecting)
+        }
+        Button("Restart", systemImage: "arrow.counterclockwise") {
+            confirmation = Confirmation(session: session, restart: true)
+        }
+        .disabled(!terminal.canLaunch)
+        Button("Stop", systemImage: "stop.fill", role: .destructive) {
+            confirmation = Confirmation(session: session, restart: false)
+        }
     }
 
     private var emptyTerminal: some View {
         VStack(spacing: 10) {
-            if terminal.phase == .starting {
+            if terminal.needsReload {
+                Text("Terminal display unavailable")
+                Button("Reload Terminal") { terminal.reload() }
+            } else if terminal.operation != nil || terminal.phase == .connecting {
                 ProgressView().controlSize(.small)
-                Text("Starting \(terminal.program.rawValue)...")
+                Text("\(terminal.operation?.rawValue ?? "Connecting")...")
+            } else if let selected = terminal.selected {
+                Text("\(selected.program.rawValue) - \(connectionStatus(selected))").font(.headline)
+                Text("Resume to reconnect to this session.").foregroundStyle(.secondary)
             } else {
                 Image(systemName: "terminal").font(.system(size: 32, weight: .light))
-                Text("Start \(terminal.program.rawValue)").font(.headline)
-                Text("Choose a working directory, then press Command-Return.")
+                Text("New \(terminal.program.rawValue) session for \(terminal.task.id)").font(.headline)
+                Text("Choose a folder and press Command-Return, or select a session in the sidebar.")
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
@@ -111,30 +206,36 @@ struct WorkspaceView: View {
 
     private var statusBar: some View {
         HStack(spacing: 12) {
-            switch terminal.phase {
-            case .attached:
-                Label("Attached", systemImage: "terminal")
-                Text("Option-drag to select")
-                Text("Closing detaches")
-            case .disconnected:
-                Text("Client disconnected")
-            case .stopping:
-                Text("Stopping...")
-            case .starting:
-                Text("Starting...")
-            case .idle:
+            if let operation = terminal.operation {
+                Text("\(operation.rawValue)...")
+            } else if terminal.needsReload {
+                Text("Display disconnected")
+            } else if let selected = terminal.selected {
+                Text(connectionStatus(selected))
+                if terminal.phase == .attached {
+                    ViewThatFits(in: .horizontal) {
+                        Text("Option-drag to select. Closing detaches.")
+                        Text("Closing detaches")
+                    }
+                }
+            } else if terminal.refreshing {
+                Text("Checking sessions...")
+            } else {
                 Text(terminal.size == nil ? "Loading terminal..." : "Ready")
             }
             Spacer()
-            if let launch = terminal.launch {
-                Button(terminal.phase == .attached ? "Copy Attach Command" : "Copy Last Attach Command") {
+            if let session = terminal.selected {
+                Button("Open in Ghostty") { Task { await terminal.openInGhostty(session) } }
+                    .buttonStyle(.borderless)
+                    .disabled(terminal.operation != nil)
+                Button("Copy Attach Command") {
                     NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(launch.attachCommand, forType: .string)
+                    NSPasteboard.general.setString(session.attachCommand, forType: .string)
                 }
                 .buttonStyle(.borderless)
                 .help("Use in another terminal while the tmux session exists")
             }
-            if let size = terminal.size {
+            if let size = terminal.size, terminal.phase == .attached {
                 Text("\(size.columns) x \(size.rows)").monospacedDigit()
             }
         }
@@ -148,12 +249,8 @@ struct WorkspaceView: View {
         HStack {
             Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.primary)
             Spacer()
-            if terminal.needsReload {
-                Button("Reload Terminal") { terminal.reload() }
-            } else {
-                Button("Dismiss", systemImage: "xmark") { terminal.errorMessage = nil }
-                    .labelStyle(.iconOnly).buttonStyle(.borderless)
-            }
+            Button("Dismiss", systemImage: "xmark") { terminal.errorMessage = nil }
+                .labelStyle(.iconOnly).buttonStyle(.borderless)
         }
         .padding(12)
         .background(.orange.opacity(0.12))

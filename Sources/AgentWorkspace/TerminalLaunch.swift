@@ -21,6 +21,9 @@ enum LaunchError: LocalizedError, Equatable {
     case missing(String)
     case loginPath
     case resources
+    case start
+    case unavailable
+    case timeout
     case stop
 
     var errorDescription: String? {
@@ -35,6 +38,12 @@ enum LaunchError: LocalizedError, Equatable {
             "Could not read the login shell's PATH. Check that shell startup works without a prompt."
         case .resources:
             "Terminal resources are missing. Rebuild Agent Workspace."
+        case .start:
+            "Could not start a live tmux session. Check the program and working directory, then refresh."
+        case .unavailable:
+            "This workspace session is no longer available. Refresh the session list."
+        case .timeout:
+            "tmux did not respond. Refresh the session list to check the connection."
         case .stop:
             "tmux could not stop this session. Check the session in an external terminal."
         }
@@ -42,16 +51,13 @@ enum LaunchError: LocalizedError, Equatable {
 }
 
 struct TerminalLaunch: Sendable {
-    let directory: URL
+    let session: WorkspaceSession
     let tmux: URL
     let environment: [String: String]
     let paneArguments: [String]
-    let socket = "aw-" + UUID().uuidString.lowercased()
-
-    var attachCommand: String { "tmux -L \(socket) attach-session -t workspace" }
 
     init(
-        program: Program, directory: URL,
+        task: LocalTask, program: Program, directory: URL,
         environment inherited: [String: String] = ProcessInfo.processInfo.environment,
         loginPath: (String) throws -> String = TerminalLaunch.loginPath
     ) throws {
@@ -60,30 +66,14 @@ struct TerminalLaunch: Sendable {
         guard directory.isFileURL, files.fileExists(atPath: directory.path, isDirectory: &isDirectory),
             isDirectory.boolValue, files.isExecutableFile(atPath: directory.path)
         else { throw LaunchError.directory(directory.path) }
-        self.directory = directory
+        session = WorkspaceSession(id: UUID(), task: task, program: program, directory: directory)
+        let (shell, path, executable) = try Self.tools(inherited, program: program, loginPath: loginPath)
+        tmux = executable
 
-        let shell = inherited["SHELL"] ?? getpwuid(getuid()).map { String(cString: $0.pointee.pw_shell) } ?? "/bin/zsh"
-        guard Self.isExecutable(shell) else { throw LaunchError.shell(shell) }
-
-        var path = inherited["PATH"] ?? ""
-        let tools = ["tmux", program.executable].compactMap { $0 }
-        if tools.contains(where: { Self.find($0, in: path) == nil }) {
-            path = try [loginPath(shell), path].filter { !$0.isEmpty }.joined(separator: ":")
-        }
-        guard let tmuxPath = Self.find("tmux", in: path) else { throw LaunchError.missing("tmux") }
-        tmux = URL(fileURLWithPath: tmuxPath)
-
-        var env = inherited
+        var env = Self.clientEnvironment(inherited)
         env["SHELL"] = shell
         env["PATH"] = path
         env["PWD"] = directory.path
-        env["TERM"] = "xterm-256color"
-        env["COLORTERM"] = "truecolor"
-        env["LANG"] = env["LANG"] ?? "en_US.UTF-8"
-        env["TMUX"] = nil
-        env["TMUX_PANE"] = nil
-        env["TERM_PROGRAM"] = nil
-        env["TERM_PROGRAM_VERSION"] = nil
         if let name = program.executable {
             guard let executable = Self.find(name, in: path) else { throw LaunchError.missing(name) }
             env["AGENT_WORKSPACE_CLI"] = executable
@@ -94,28 +84,46 @@ struct TerminalLaunch: Sendable {
         environment = env
     }
 
-    func client(config: URL) -> Process {
-        let client = command(["-u", "-f", config.path, "new-session", "-s", "workspace"] + paneArguments)
-        client.currentDirectoryURL = directory
-        return client
-    }
-
-    func stop() throws {
-        let stop = command(["kill-session", "-t", "=workspace"])
-        stop.standardInput = FileHandle.nullDevice
-        stop.standardOutput = FileHandle.nullDevice
-        stop.standardError = FileHandle.nullDevice
-        try stop.run()
-        stop.waitUntilExit()
-        guard stop.terminationStatus == 0 else { throw LaunchError.stop }
-    }
-
-    private func command(_ arguments: [String]) -> Process {
+    func create(config: URL, size: TerminalSize) -> Process {
         let process = Process()
         process.executableURL = tmux
         process.environment = environment
-        process.arguments = ["-L", socket] + arguments
+        process.currentDirectoryURL = session.directory
+        process.arguments =
+            [
+                "-u", "-L", session.socket, "-f", config.path, "new-session", "-d", "-s", "workspace",
+                "-x", String(size.columns), "-y", String(size.rows),
+            ] + paneArguments + session.tagArguments
         return process
+    }
+
+    static func clientEnvironment(_ inherited: [String: String]) -> [String: String] {
+        var env = inherited
+        env["TERM"] = "xterm-256color"
+        env["COLORTERM"] = "truecolor"
+        env["LANG"] = env["LANG"] ?? "en_US.UTF-8"
+        env["TMUX"] = nil
+        env["TMUX_PANE"] = nil
+        env["TERM_PROGRAM"] = nil
+        env["TERM_PROGRAM_VERSION"] = nil
+        env["AGENT_WORKSPACE_CLI"] = nil
+        return env
+    }
+
+    static func tools(
+        _ inherited: [String: String], program: Program? = nil,
+        loginPath: (String) throws -> String = TerminalLaunch.loginPath
+    ) throws -> (shell: String, path: String, tmux: URL) {
+        let shell = inherited["SHELL"] ?? getpwuid(getuid()).map { String(cString: $0.pointee.pw_shell) } ?? "/bin/zsh"
+        var path = inherited["PATH"] ?? ""
+        let tools = ["tmux", program?.executable].compactMap { $0 }
+        let needsLogin = tools.contains { find($0, in: path) == nil }
+        if (program != nil || needsLogin) && !isExecutable(shell) { throw LaunchError.shell(shell) }
+        if needsLogin {
+            path = try [loginPath(shell), path].filter { !$0.isEmpty }.joined(separator: ":")
+        }
+        guard let tmux = find("tmux", in: path) else { throw LaunchError.missing("tmux") }
+        return (shell, path, URL(fileURLWithPath: tmux))
     }
 
     private static func isExecutable(_ path: String) -> Bool {

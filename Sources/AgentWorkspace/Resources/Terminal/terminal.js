@@ -58,9 +58,9 @@ function setTerminalTheme(dark) {
 
 function startTerminal(isAgent) {
     agentInput = isAgent;
-    term.reset();
-    term.clear();
+    fitTerminal();
     term.focus();
+    return [term.cols, term.rows];
 }
 
 function writeTerminal(base64) {

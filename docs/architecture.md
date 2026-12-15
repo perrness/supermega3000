@@ -1,9 +1,9 @@
-# Architecture: terminal foundation
+# Architecture: terminal and persistent local sessions
 
 ## Decision
 
 Use a SwiftPM macOS executable, SwiftUI `NavigationSplitView`, AppKit folder
-selection and a single `WKWebView` hosted by `NSViewRepresentable`. Swift owns
+selection and one visible `WKWebView` hosted by `NSViewRepresentable`. Swift owns
 launch decisions, the PTY, errors and controls. Only the terminal surface is
 web-rendered. No local server, runtime asset downloads, Node runtime for the
 app, or JavaScript application framework.
@@ -24,26 +24,70 @@ SwiftUI window -> one terminal controller
 
 ## Session boundary
 
-M1 attaches **one** client at a time. Each launch uses a fresh, app-generated
-`tmux -L` socket label and one named session. An app-owned tmux configuration
-keeps bindings, sizing, colors and scrollback predictable without changing the
-user's default server or config. The pane has a real controlling terminal and
-job control. The renderer never owns the shell or agent. Task selection changes
-context only. A stopped client is not evidence that the agent completed work.
+M2 keeps M1's independent servers. Each launch gets a random `aw-<UUID>`
+socket label and one `workspace` session. The bundled tmux configuration
+controls bindings, sizing, colors and scrollback without changing the user's
+default server or config. The pane has a real controlling terminal and job
+control. Neither the renderer nor the app's tmux client owns its lifetime.
 
-Closing the window or losing the client detaches, not kills, the pane. The
-developer can copy a `tmux ... attach-session` command for another terminal.
-Explicit Stop targets only that launch's session; normal program exit is
-handled by tmux. Detached sessions can consume resources until ended, and do
-not survive reboot. No saved session index, automatic reconnection, task/session
-mapping, multi-session UI or Ghostty launcher yet.
+`SessionManager` serializes short tmux commands off the main actor.
+`TerminalLaunch` is only for **new processes**. It runs `new-session -d`
+at the fitted grid and sets session-local user options in the same command
+sequence. `@agent-workspace-v1` must match the canonical socket label.
+`@aw-task`, `@aw-program` and `@aw-directory` record the local task ID,
+program and original absolute directory. The path is base64-encoded to keep
+tabs, newlines and tmux syntax out of the metadata framing, not for secrecy.
+There is no second index, serialized launch environment, credential store
+or terminal transcript. The ID lasts until that session ends, not across
+reboot. The options are an ownership convention, not protection against
+other programs running as the same user.
 
-`TerminalController` tracks the local client's connection, not the agent.
+On launch, activation, manual refresh and client exit, enumerate canonical
+labels in the current user's private `tmux-UID` directory. Check socket type
+and owner, then query tmux with `-N` (no server creation). Only an exact
+live `workspace` with a matching marker and valid metadata is listed.
+Ignore unmarked M1 sessions, malformed records and stale sockets; never
+delete socket files. The cost is one bounded query per candidate. Client
+counts are snapshots of tmux connections, not evidence of agent progress.
+See the [manual M1 attach instructions](../README.md#use-the-same-pane-in-another-terminal).
+
+Task rows select the launch context. Session rows attach without creating
+anything. Revalidate the selected record and use tmux's format-only
+`if-shell -F` to check ownership in the server before `attach-session -E`
+or `kill-session`. Use `=workspace:` for pane targets and `=workspace` for
+session targets. No prefix matching, server-wide kill, `new-session -A`
+or eviction of other clients. Resume requires tmux but not the original
+folder, shell or CLI. Switching, Detach, renderer failure and quit close
+only the outer PTY/client. Stop and Restart require confirmation tied to
+the selected session. Restart validates the original launch inputs before
+Stop and creates a new UUID. This is not transactional: a subsequent spawn
+failure is surfaced, never retried or treated as conversation recovery.
+
+`TerminalController` scopes each attachment to a new connection ID, even
+when returning to the same session. SwiftUI keys the WebKit view by that ID.
+Reloading local assets costs a page load, but queued writes and clipboard
+calls stay on the old xterm instance. Check the ID at async boundaries and
+on input, geometry, display failure, render and exit callbacks. Refit and
+focus the new view before attaching. Only the current client can update the
+visible connection.
+
 `PTYClient` waits for both the child's exit and output drain. tmux's default
 pane cleanup also applies to nonzero exits; retaining failed panes can leave a
 dead interactive shell attached indefinitely. When the client exits, tmux may
 clear its alternate screen and leave a socket file. To diagnose a CLI that
 exits immediately, run it from Shell so the parent shell stays open.
+
+## External terminals
+
+Copy Attach Command uses only a generated label and fixed, quoted tmux
+syntax. It assumes the same tmux socket root. Open in Ghostty resolves
+`com.mitchellh.ghostty` via `NSWorkspace` and requests a new application
+instance with `-e`, the resolved tmux executable and separate arguments.
+Use the absolute socket path so Ghostty need not inherit `TMUX_TMPDIR`.
+This is the Launch Services equivalent of macOS `open -na Ghostty.app
+--args ...`, as recommended by `ghostty --help`. `-e` passes arguments
+directly without shell expansion. Neither approach uses Apple Events,
+accessibility scripting, `attach -d` or provider-specific commands.
 
 ## Process and environment
 
@@ -119,5 +163,6 @@ Renderer failure is separate from session exit. A future lifecycle integration
 must evaluate provider hooks and structured events rather than scrape the TUI.
 
 - Apple: [openpty](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/openpty.3.html), [NSViewRepresentable](https://developer.apple.com/documentation/swiftui/nsviewrepresentable), [WKWebView](https://developer.apple.com/documentation/webkit/wkwebview), [message handlers](https://developer.apple.com/documentation/webkit/wkscriptmessagehandler)
+- External launch: [NSWorkspace.OpenConfiguration](https://developer.apple.com/documentation/appkit/nsworkspace/openconfiguration), [Ghostty initial command](https://ghostty.org/docs/config/reference#initial-command)
 - xterm.js: [API](https://xtermjs.org/docs/api/terminal/classes/terminal/), [security](https://xtermjs.org/docs/guides/security/), [flow control](https://xtermjs.org/docs/guides/flowcontrol/)
 - tmux: [manual](https://man.openbsd.org/tmux), [TERM guidance](https://github.com/tmux/tmux/wiki/FAQ)

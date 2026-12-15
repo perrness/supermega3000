@@ -1,8 +1,8 @@
 # Agent Workspace
 
 A native macOS workspace for an interactive shell, OpenAI Codex CLI or GitHub
-Copilot CLI. M1 has **one attached terminal**. The sidebar entries are local
-examples; selecting one does not start or stop a process.
+Copilot CLI. **M2** keeps multiple independent sessions running in tmux with
+one terminal visible in the app. The tasks are local examples, not issue data.
 
 ## Build and run
 
@@ -32,49 +32,74 @@ in your normal shell. Neither CLI is required for **Shell**. If a tool is
 missing, put its executable on the login shell's PATH, not just behind an
 alias. Finder's PATH can differ from your terminal's.
 
-## Use the terminal
+## Start, switch and return
 
-1. Click the folder path (Command-O), choose a trusted folder, then choose
-   **Shell**, **Codex** or **GitHub Copilot**. Click **Start** or press
-   Command-Return. The CLI controls its own prompts and permissions.
-2. Scroll with the wheel or trackpad. Press `q` to leave tmux copy mode.
-   Hold Option while dragging to select terminal text, then use Command-C.
-   Command-V uses xterm's paste handling. Control-C goes to the process.
-   Shift-Return sends Control-J for multiline input in the agent launch modes.
-   Control-B is the tmux prefix; press it twice to send it through.
-3. **Stop** asks for confirmation and ends the session for every attached
-   client. **Closing the window or quitting detaches instead.** The process
-   can keep running. Normal shell or CLI exit ends its pane.
+1. Select a task such as **LOCAL-01**. Click the folder path (Command-O),
+   choose a trusted folder and select **Shell**, **Codex** or **GitHub
+   Copilot**. Click **Start** or press Command-Return. The CLI controls its
+   own prompts and permissions.
+2. Select **LOCAL-02** to start another session. Selecting a task opens the
+   launch controls; it never launches or kills a process. Each session gets
+   its own row under its task, with a short ID and connection state.
+3. Select a **session row** to switch to that running process. **Detach**
+   disconnects just the app; **Resume** reconnects. Switching, closing the
+   window, quitting and losing the display leave the pane running.
+4. Reopen the app and select a discovered session to return to it. Use
+   **Refresh Sessions** (Command-R) to reconcile external changes. The app
+   also checks when it becomes active and when a client exits. It never
+   relaunches an exited shell or agent.
 
-Before quitting, use **Copy Attach Command** and save the command or run it
-in a separate terminal, including Ghostty. It looks like
-`tmux -L aw-UUID attach-session -t workspace`. Control-B then `d` detaches
-that client. The app does not yet track or restore detached sessions.
+**Stop** ends only the selected session, for *all* connected terminals.
+**Restart** checks the original folder, shell and tools first, then ends that
+session and starts a fresh process with a new ID. It does not resume a CLI
+conversation. Both actions require confirmation. If a folder or CLI has gone
+away you can still attach to a running session with tmux. Detached processes
+use resources until they exit or are stopped. Sessions do not survive reboot.
 
-If you lost the command, the `aw-` socket labels are normally in
-`/tmp/tmux-<your numeric user ID>/` (or below `TMUX_TMPDIR`). Substitute
-the exact label in `tmux -L aw-UUID list-sessions` before attaching. A
-leftover socket file does not mean the server is still running.
+Scroll with the wheel or trackpad; press `q` to leave tmux copy mode.
+Option-drag selects text for Command-C. Command-V uses xterm's paste handling.
+Control-C goes to the process. Shift-Return sends Control-J in agent launch
+modes. Control-B is the tmux prefix; press it twice to send it through.
+
+## Use the same pane in another terminal
+
+**Open in Ghostty** opens a new instance of the optional macOS app. Or use
+**Copy Attach Command** and paste it in a shell with tmux on PATH. Both
+clients can type into the same pane; neither evicts the other. Control-B
+then `d` detaches that client. Clients can affect the shared pane size.
+
+Discovery uses the current user's tmux directory under `/tmp` or
+`TMUX_TMPDIR`. If you customize `TMUX_TMPDIR`, use the same short absolute
+path on relaunch and in the shell running a copied command. A socket file
+alone does not establish ownership or liveness.
+
+**M1 sessions are unmarked** and are deliberately not imported. Use your
+saved command, or look for the original `aw-` label in the `tmux-<numeric
+user ID>` directory under that root. After identifying your own label,
+substitute it for `aw-UUID` below:
+
+```sh
+tmux -N -L aw-UUID list-sessions
+tmux -N -L aw-UUID attach-session -t '=workspace'
+```
 
 ## Verification
 
-`make test` runs Swift Testing, including real PTY I/O. The tmux exit test
-runs when tmux is on PATH. Neither provider account nor UI automation
-permissions are required. See the [investigation](.agent/investigation.md)
-for the exact live checks and tested versions.
+`make test` runs Swift Testing, including real PTY I/O. With tmux on PATH
+it also runs isolated session, reconciliation, switching, exit and restart
+tests on private sockets. No provider account or UI automation permissions
+are required. See the [M2 design and verification](.agent/m2-design.md)
+and [M1 investigation](.agent/investigation.md) for live checks and versions.
 
 Remaining manual checks on your Mac:
 
 - Pick a protected folder using the native panel, check macOS permission
-  handling, and switch sidebar entries during a running command. Compare
-  `stty size` (rows, columns) with the footer (columns, rows) after resizing.
+  handling and try your own login shell setup.
 - Try your keyboard layout, dead keys/IME, trackpad, Option-drag and real
   Command-C/V across apps, including a harmless multiline paste.
 - In each signed-in CLI, check editing, Shift-Return, a harmless request,
   cancellation and an approval **decline** in a disposable directory. Test
   any provider-specific shortcuts you rely on. Account-backed turns and tool
-  approvals were not exercised during M1 verification.
-- Use the copied command in your preferred terminal before and after quitting.
-  Exit the session when finished. The app has no dedicated Ghostty launcher.
+  approvals were not exercised during verification.
 
 [Product vision](docs/product-vision.md) · [Architecture and limitations](docs/architecture.md) · [Roadmap](docs/roadmap.md)

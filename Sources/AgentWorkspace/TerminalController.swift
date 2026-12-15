@@ -1,119 +1,231 @@
-import Foundation
+import AppKit
 import Observation
 
 @MainActor
 @Observable
 final class TerminalController {
-    enum Phase {
-        case idle, starting, attached, stopping, disconnected
+    enum Phase { case idle, connecting, attached }
+    enum Operation: String {
+        case starting = "Starting"
+        case stopping = "Stopping"
+        case restarting = "Restarting"
     }
 
     var program: Program = .shell
     var directory = FileManager.default.homeDirectoryForCurrentUser
+    private(set) var task: LocalTask = .explore
+    private(set) var sessions: [WorkspaceSession] = []
+    private(set) var selectedID: UUID?
     private(set) var phase = Phase.idle
+    private(set) var operation: Operation?
+    private(set) var connectionID = UUID()
     private(set) var size: TerminalSize?
-    private(set) var launch: TerminalLaunch?
     private(set) var needsReload = false
     var errorMessage: String?
 
     @ObservationIgnored weak var display: TerminalDisplay?
     @ObservationIgnored private var client: PTYClient?
+    private let manager: SessionManager
+    private var refreshID: UUID?
 
-    var busy: Bool { phase == .starting || phase == .attached || phase == .stopping }
-    var canStart: Bool { !busy && size != nil && !needsReload && Assets.tmux != nil }
+    var selected: WorkspaceSession? { sessions.first { $0.id == selectedID } }
+    var refreshing: Bool { refreshID != nil }
+    var canLaunch: Bool {
+        operation == nil && phase != .connecting && !refreshing && size != nil && !needsReload && Assets.tmux != nil
+    }
 
-    init() {
+    init(manager: SessionManager = SessionManager()) {
+        self.manager = manager
         if Assets.page == nil || Assets.tmux == nil {
             errorMessage = LaunchError.resources.localizedDescription
         }
     }
 
-    func start() async {
-        guard canStart, let config = Assets.tmux else { return }
-        phase = .starting
-        errorMessage = nil
-        let program = program
-        let folder = directory
+    func refresh() async {
+        guard operation == nil else { return }
+        let request = UUID()
+        refreshID = request
+        defer { if request == refreshID { refreshID = nil } }
         do {
-            let launch = try await Task.detached(priority: .userInitiated) {
-                try TerminalLaunch(program: program, directory: folder)
-            }.value
-            guard let display, phase == .starting else { throw LaunchError.resources }
-            try await display.prepare(for: program)
-            guard let size, phase == .starting else { throw LaunchError.resources }
-            client = try PTYClient(
-                process: launch.client(config: config), size: size,
-                render: { [weak self] bytes in
-                    guard let display = self?.display else { throw LaunchError.resources }
-                    try await display.render(bytes)
-                },
-                completion: { [weak self] result in self?.clientExited(result) })
-            self.launch = launch
-            phase = .attached
+            let live = try await manager.discover()
+            guard request == refreshID else { return }
+            if let selected, !live.contains(where: selected.matches) {
+                if phase != .idle { detach() }
+                selectedID = nil
+            }
+            sessions = live
         } catch {
-            guard phase == .starting else { return }
-            phase = .idle
-            errorMessage = error.localizedDescription
+            if request == refreshID { errorMessage = error.localizedDescription }
         }
     }
 
-    func stop() async {
-        guard phase == .attached, let launch else { return }
-        phase = .stopping
+    func select(_ task: LocalTask) {
+        guard operation == nil else { return }
+        if selectedID != nil { detach() }
+        self.task = task
+        selectedID = nil
+        if !needsReload { errorMessage = nil }
+    }
+
+    func resume(_ session: WorkspaceSession) {
+        guard operation == nil, sessions.contains(where: session.matches),
+            selectedID != session.id || phase == .idle
+        else { return }
+        detach()
+        task = session.task
+        selectedID = session.id
+        guard !needsReload else { return }
+        errorMessage = nil
+        phase = .connecting
+    }
+
+    func start() async {
+        guard selectedID == nil else { return }
+        await launch(replacing: nil)
+    }
+
+    func restart(_ session: WorkspaceSession) async {
+        guard selected?.matches(session) == true else { return }
+        await launch(replacing: session)
+    }
+
+    private func launch(replacing previous: WorkspaceSession?) async {
+        guard canLaunch, let size else { return }
+        operation = previous == nil ? .starting : .restarting
+        refreshID = nil
+        errorMessage = nil
         do {
-            try await Task.detached { try launch.stop() }.value
+            let live = try await manager.start(
+                task: task, program: previous?.program ?? program, directory: previous?.directory ?? directory,
+                size: size, replacing: previous)
+            if let previous { sessions.removeAll { $0.id == previous.id } }
+            sessions.append(live)
+            operation = nil
+            resume(live)
         } catch {
-            guard phase == .stopping else { return }
-            phase = .attached
+            operation = nil
             errorMessage = error.localizedDescription
+            await refresh()
+        }
+    }
+
+    func stop(_ session: WorkspaceSession) async {
+        guard operation == nil, selected?.matches(session) == true else { return }
+        operation = .stopping
+        refreshID = nil
+        errorMessage = nil
+        do {
+            try await manager.stop(session)
+            detach()
+            selectedID = nil
+            sessions.removeAll { $0.id == session.id }
+            operation = nil
+        } catch {
+            operation = nil
+            errorMessage = error.localizedDescription
+            await refresh()
+        }
+    }
+
+    func connect(
+        _ id: UUID, size: TerminalSize, render: @escaping (Data) async throws -> Void
+    ) async {
+        guard id == connectionID, phase == .connecting, let session = selected else { return }
+        self.size = size
+        do {
+            let process = try await manager.attachment(to: session)
+            guard id == connectionID, phase == .connecting else { return }
+            client = try PTYClient(
+                process: process, size: self.size ?? size,
+                render: { [weak self] bytes in
+                    guard self?.connectionID == id else { return }
+                    try await render(bytes)
+                },
+                completion: { [weak self] result in self?.clientExited(result, for: id) })
+            phase = .attached
+            updateClients(by: 1)
+        } catch {
+            guard id == connectionID else { return }
+            detach()
+            errorMessage = error.localizedDescription
+            await refresh()
         }
     }
 
     func detach() {
+        if phase == .attached { updateClients(by: -1) }
+        connectionID = UUID()
         client?.detach()
         client = nil
-        phase = .disconnected
+        display = nil
+        size = nil
+        phase = .idle
     }
 
-    func send(_ bytes: Data) {
+    func send(_ bytes: Data, for id: UUID) {
+        guard id == connectionID else { return }
         client?.send(bytes)
     }
 
-    func resize(to newSize: TerminalSize) {
-        guard size != newSize else { return }
+    func resize(to newSize: TerminalSize, for id: UUID) {
+        guard id == connectionID, size != newSize else { return }
         size = newSize
         client?.resize(to: newSize)
     }
 
-    func rendererFailed() {
+    func rendererFailed(for id: UUID) {
+        guard id == connectionID else { return }
         detach()
-        size = nil
         needsReload = true
-        errorMessage = "The terminal display stopped. An existing tmux session may still be running."
+        errorMessage = "The terminal display stopped. Reload it, then resume the session."
     }
 
     func reload() {
         needsReload = false
         errorMessage = nil
-        phase = .idle
-        display?.loadTerminal()
     }
 
-    private func clientExited(_ result: Result<Int32, Error>) {
-        client = nil
-        if phase == .stopping {
-            launch = nil
-            phase = .idle
-            return
-        }
-        phase = .disconnected
+    func clientExited(_ result: Result<Int32, Error>, for id: UUID) {
+        guard id == connectionID else { return }
+        detach()
+        guard operation == nil else { return }
         switch result {
         case .success(let status) where status != 0:
-            errorMessage = "The tmux client exited with status \(status). Check the terminal output."
+            errorMessage = "The tmux client exited with status \(status)."
         case .failure(let error):
             errorMessage = "Terminal disconnected: \(error.localizedDescription)"
         default:
             break
+        }
+        Task { await refresh() }
+    }
+
+    private func updateClients(by delta: Int) {
+        guard let index = sessions.firstIndex(where: { $0.id == selectedID }) else { return }
+        sessions[index].clients = max(0, sessions[index].clients + delta)
+    }
+
+    func openInGhostty(
+        _ session: WorkspaceSession,
+        application: URL? = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.mitchellh.ghostty")
+    ) async {
+        guard selected?.matches(session) == true, operation == nil else { return }
+        guard let application else {
+            errorMessage = "Ghostty is not installed. Use Copy Attach Command in another terminal."
+            return
+        }
+        do {
+            let command = try await manager.attachment(to: session)
+            guard selectedID == session.id, let tmux = command.executableURL, let arguments = command.arguments
+            else { return }
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.createsNewApplicationInstance = true
+            configuration.arguments = ["-e", tmux.path] + arguments
+            _ = try await NSWorkspace.shared.openApplication(at: application, configuration: configuration)
+        } catch {
+            guard selectedID == session.id else { return }
+            errorMessage = "\(error.localizedDescription) Use Copy Attach Command in another terminal."
+            await refresh()
         }
     }
 }

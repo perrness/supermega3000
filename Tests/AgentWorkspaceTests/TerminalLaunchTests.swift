@@ -27,10 +27,11 @@ final class TerminalLaunchTests {
         }
 
         let launch = try TerminalLaunch(
-            program: program, directory: work,
+            task: .explore, program: program, directory: work,
             environment: ["SHELL": "/bin/zsh", "PATH": "/usr/bin:/bin", "TMUX": "other", "TMUX_PANE": "%1"],
             loginPath: { _ in tools.path })
-        let client = launch.client(config: folder.appendingPathComponent("tmux.conf"))
+        let client = launch.create(
+            config: folder.appendingPathComponent("tmux.conf"), size: try #require(TerminalSize(columns: 80, rows: 24)))
         #expect(client.currentDirectoryURL?.path == work.path)
         #expect(client.executableURL?.path == tools.appendingPathComponent("tmux").path)
         #expect(client.environment?["AGENT_WORKSPACE_CLI"] == tools.appendingPathComponent(name).path)
@@ -44,7 +45,7 @@ final class TerminalLaunchTests {
         try FileManager.default.createSymbolicLink(
             atPath: folder.appendingPathComponent("tmux").path, withDestinationPath: "/bin/sh")
         let launch = try TerminalLaunch(
-            program: .shell, directory: folder,
+            task: .explore, program: .shell, directory: folder,
             environment: ["SHELL": "/bin/zsh", "PATH": folder.path],
             loginPath: { _ in throw LaunchError.loginPath })
         #expect(launch.paneArguments == ["/bin/zsh", "-il"])
@@ -53,7 +54,8 @@ final class TerminalLaunchTests {
     @Test func reportsMissingToolsAndSkipsDirectoriesAndNonExecutables() throws {
         let env = ["SHELL": "/bin/zsh", "PATH": ".::\(folder.path)"]
         #expect(throws: LaunchError.missing("tmux")) {
-            try TerminalLaunch(program: .shell, directory: folder, environment: env, loginPath: { _ in "" })
+            try TerminalLaunch(
+                task: .change, program: .shell, directory: folder, environment: env, loginPath: { _ in "" })
         }
         try FileManager.default.createSymbolicLink(
             atPath: folder.appendingPathComponent("tmux").path, withDestinationPath: "/bin/sh")
@@ -61,20 +63,22 @@ final class TerminalLaunchTests {
             at: folder.appendingPathComponent("codex"), withIntermediateDirectories: false)
         try Data().write(to: folder.appendingPathComponent("copilot"))
         #expect(throws: LaunchError.missing("codex")) {
-            try TerminalLaunch(program: .codex, directory: folder, environment: env, loginPath: { _ in "" })
+            try TerminalLaunch(
+                task: .change, program: .codex, directory: folder, environment: env, loginPath: { _ in "" })
         }
         #expect(throws: LaunchError.missing("copilot")) {
-            try TerminalLaunch(program: .copilot, directory: folder, environment: env, loginPath: { _ in "" })
+            try TerminalLaunch(
+                task: .change, program: .copilot, directory: folder, environment: env, loginPath: { _ in "" })
         }
     }
 
     @Test func rejectsInvalidWorkingDirectoryAndShellBeforeLookup() {
         let missing = folder.appendingPathComponent("deleted")
         #expect(throws: LaunchError.directory(missing.path)) {
-            try TerminalLaunch(program: .shell, directory: missing)
+            try TerminalLaunch(task: .explore, program: .shell, directory: missing)
         }
         #expect(throws: LaunchError.shell("relative")) {
-            try TerminalLaunch(program: .shell, directory: folder, environment: ["SHELL": "relative"])
+            try TerminalLaunch(task: .explore, program: .shell, directory: folder, environment: ["SHELL": "relative"])
         }
     }
 }

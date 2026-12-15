@@ -29,5 +29,6 @@ app-owned credentials and system SQLite only when local records are needed.
 Provider-specific lifecycle signals require separate investigation; terminal
 output is not a protocol for agent state.
 
-**M1** provides a single live terminal and illustrative local tasks, not real
-issue data or per-task sessions. See the [roadmap](roadmap.md).
+**M2** associates persistent local sessions with illustrative tasks. One
+terminal is visible at a time. There is no external issue data or provider
+orchestration. See the [roadmap](roadmap.md).

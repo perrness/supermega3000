@@ -26,10 +26,14 @@ final class TerminalDisplay: WKWebView {
         }
     }
 
-    func prepare(for program: Program) async throws {
+    func prepare(for program: Program) async throws -> TerminalSize {
         window?.makeFirstResponder(self)
-        _ = try await callAsyncJavaScript(
-            "startTerminal(isAgent)", arguments: ["isAgent": program != .shell], contentWorld: .page)
+        let result = try await callAsyncJavaScript(
+            "return startTerminal(isAgent)", arguments: ["isAgent": program != .shell], contentWorld: .page)
+        guard let grid = result as? [Int], grid.count == 2,
+            let size = TerminalSize(columns: grid[0], rows: grid[1])
+        else { throw LaunchError.resources }
+        return size
     }
 
     func render(_ data: Data) async throws {
@@ -60,8 +64,9 @@ final class TerminalDisplay: WKWebView {
 
 struct TerminalView: NSViewRepresentable {
     let terminal: TerminalController
+    let connectionID: UUID
 
-    func makeCoordinator() -> Coordinator { Coordinator(terminal) }
+    func makeCoordinator() -> Coordinator { Coordinator(terminal, connectionID) }
 
     func makeNSView(context: Context) -> TerminalDisplay {
         let config = WKWebViewConfiguration()
@@ -69,6 +74,7 @@ struct TerminalView: NSViewRepresentable {
         config.userContentController.add(context.coordinator, name: "terminal")
         let display = TerminalDisplay(frame: .zero, configuration: config)
         display.navigationDelegate = context.coordinator
+        guard connectionID == terminal.connectionID else { return display }
         terminal.display = display
         display.loadTerminal()
         return display
@@ -84,9 +90,11 @@ struct TerminalView: NSViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         private let terminal: TerminalController
+        private let connectionID: UUID
 
-        init(_ terminal: TerminalController) {
+        init(_ terminal: TerminalController, _ connectionID: UUID) {
             self.terminal = terminal
+            self.connectionID = connectionID
         }
 
         func webView(
@@ -99,13 +107,29 @@ struct TerminalView: NSViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            terminal.display?.applyAppearance { [weak self] in self?.terminal.rendererFailed() }
+            guard connectionID == terminal.connectionID, let display = terminal.display, display === webView
+            else { return }
+            display.applyAppearance { [weak self] in self?.failed() }
+            guard terminal.phase == .connecting, let session = terminal.selected else { return }
+            Task { [display] in
+                guard connectionID == terminal.connectionID else { return }
+                do {
+                    let size = try await display.prepare(for: session.program)
+                    await terminal.connect(connectionID, size: size) { [weak display] bytes in
+                        guard let display else { throw LaunchError.resources }
+                        try await display.render(bytes)
+                    }
+                } catch {
+                    failed()
+                }
+            }
         }
 
         func userContentController(
             _ userContentController: WKUserContentController, didReceive message: WKScriptMessage
         ) {
-            guard message.webView === terminal.display, message.frameInfo.isMainFrame, let page = Assets.page,
+            guard connectionID == terminal.connectionID, message.webView === terminal.display,
+                message.frameInfo.isMainFrame, let page = Assets.page,
                 message.frameInfo.request.url?.standardizedFileURL == page.standardizedFileURL,
                 let body = message.body as? [String: Any]
             else { return }
@@ -114,12 +138,12 @@ struct TerminalView: NSViewRepresentable {
                 guard let columns = body["columns"] as? Int, let rows = body["rows"] as? Int,
                     let size = TerminalSize(columns: columns, rows: rows)
                 else { return }
-                terminal.resize(to: size)
+                terminal.resize(to: size, for: connectionID)
             case "input":
-                if let text = body["data"] as? String { terminal.send(Data(text.utf8)) }
+                if let text = body["data"] as? String { terminal.send(Data(text.utf8), for: connectionID) }
             case "binary":
                 if let text = body["data"] as? String, let bytes = Data(base64Encoded: text) {
-                    terminal.send(bytes)
+                    terminal.send(bytes, for: connectionID)
                 }
             default:
                 break
@@ -127,17 +151,21 @@ struct TerminalView: NSViewRepresentable {
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            terminal.rendererFailed()
+            failed()
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-            terminal.rendererFailed()
+            failed()
         }
 
         func webView(
             _ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error
         ) {
-            terminal.rendererFailed()
+            failed()
+        }
+
+        private func failed() {
+            terminal.rendererFailed(for: connectionID)
         }
     }
 }

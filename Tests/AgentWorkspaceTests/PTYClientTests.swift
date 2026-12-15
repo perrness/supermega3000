@@ -61,39 +61,29 @@ func largePasteSurvivesPartialWritesAndSlowRendering() async throws {
     #expect(output.dropFirst().elementsEqual(paste))
 }
 
-private let path = ProcessInfo.processInfo.environment["PATH"] ?? ""
-
-@Test(.enabled(if: TerminalLaunch.find("tmux", in: path) != nil, "Requires tmux on PATH"))
+@Test(.enabled(if: PrivateTmux.available, "Requires tmux on PATH"))
 @MainActor func nonzeroShellExitDoesNotLeaveAnAttachedDeadPane() async throws {
-    // Keep the tmux socket path below the Darwin sockaddr_un limit.
-    let folder = URL(fileURLWithPath: "/tmp/aw-test-\(UUID().uuidString.prefix(12))")
-    try FileManager.default.createDirectory(
-        at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-    defer { try? FileManager.default.removeItem(at: folder) }
-    let launch = try TerminalLaunch(
-        program: .shell, directory: folder,
-        environment: ["SHELL": "/bin/sh", "HOME": folder.path, "TMUX_TMPDIR": folder.path, "PATH": path])
-    let config = try #require(Assets.tmux)
-    let size = try #require(TerminalSize(columns: 80, rows: 24))
+    let tmux = try PrivateTmux()
+    defer { tmux.cleanup() }
+    let session = try await tmux.start(.explore)
+    let process = try await tmux.manager.attachment(to: session)
     var output = Data()
     var exit: Result<Int32, Error>?
     let client = try PTYClient(
-        process: launch.client(config: config), size: size,
+        process: process, size: tmux.size,
         render: { output.append($0) }, completion: { exit = $0 })
-    defer {
-        client.detach()
-        try? launch.stop()
-    }
+    defer { client.detach() }
     try await waitUntil { !output.isEmpty }
     client.send(Data("printf 'live-%s\\n' shell\r".utf8))
     try await waitUntil { String(decoding: output, as: UTF8.self).contains("live-shell") }
     client.send(Data("exit 7\r".utf8))
     try await waitUntil { exit != nil }
     _ = try #require(exit).get()
+    #expect(try await tmux.manager.discover().isEmpty)
 }
 
 @MainActor
-private func waitUntil(_ condition: () -> Bool) async throws {
+func waitUntil(_ condition: () -> Bool) async throws {
     for _ in 0..<500 {
         if condition() { return }
         try await Task.sleep(for: .milliseconds(10))
