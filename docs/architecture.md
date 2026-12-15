@@ -302,8 +302,9 @@ Renaming an issue leaves that ID intact. A second clone of the same repo
 gets separate history. Choosing another repo preserves the Jira selection
 and clears any GitHub selection.
 
-The sidebar groups sessions by full task ID. **Other sessions** keeps panes
-reachable across repositories, filters, missing issues and legacy IDs.
+The sidebar lists each live pane once by session ID under **Running sessions**,
+above the issue and task lists. Sessions remain reachable across repositories,
+filters, missing issues and legacy IDs.
 Resuming resolves the saved checkout identity from the catalog when possible.
 Attachment is independent of Git, provider access and checkout availability.
 **Other worktrees** and **Saved tasks** show unlisted work in this repo.

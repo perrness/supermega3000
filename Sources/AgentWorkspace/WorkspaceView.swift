@@ -68,9 +68,15 @@ struct WorkspaceView: View {
             VStack(spacing: 0) {
                 RepositorySelector(terminal: terminal, project: issue?.project)
                 Divider()
-                JiraSidebar(jira: jira)
-                Divider()
-                tasks.disabled(terminal.operation != nil)
+                ScrollViewReader { sidebar in
+                    tasks
+                        .disabled(terminal.operation != nil)
+                        .onChange(of: terminal.sessions.map(\.id)) { previous, current in
+                            guard let id = terminal.selectedID ?? current.first, !previous.contains(id) else { return }
+                            // Reveal the new session and as much of the section above it as fits.
+                            sidebar.scrollTo(id, anchor: .bottom)
+                        }
+                }
             }
             .navigationTitle("Agent Workspace")
             .navigationSplitViewColumnWidth(min: 220, ideal: 280, max: 380)
@@ -317,10 +323,6 @@ struct WorkspaceView: View {
         let sources = assignments.map(\.id) + issues.map(\.id) + local
         var visible = Set(sources.map(terminal.contextualTask))
         if let task = terminal.repositoryTask { visible.insert(task) }
-        let sessions = terminal.sessions.filter { visible.contains($0.task) && terminal.belongsToRepository($0) }
-        let grouped = Dictionary(grouping: sessions, by: \.task)
-        let shown = Set(sessions.map(\.id))
-        let other = terminal.sessions.filter { !shown.contains($0.id) }
         let saved = terminal.catalog.worktrees.filter { tree in
             guard tree.repository == terminal.repository else { return false }
             return !visible.contains(terminal.contextualTask(tree.task))
@@ -334,28 +336,31 @@ struct WorkspaceView: View {
                 && !runs.contains($0)
         }
         return List(selection: selection) {
-            if !assignments.isEmpty {
-                Section("Jira · Assigned to me") {
-                    ForEach(assignments) { issue in
-                        let task = terminal.contextualTask(issue.id)
-                        taskRow(
-                            task, key: issue.key, title: issue.summary, status: issue.status,
-                            sessions: grouped[task] ?? [])
+            if !terminal.sessions.isEmpty {
+                Section("Running sessions") {
+                    ForEach(terminal.sessions) { session in
+                        sessionRow(session).tag(Selection.session(session.id))
                     }
-                    if jira.query.isEmpty && jira.visibleIssues.count > 3 {
-                        Button(allJira ? "Show Fewer" : "Show All \(jira.visibleIssues.count) Assignments") {
-                            allJira.toggle()
-                        }
-                        .buttonStyle(.borderless)
+                }
+            }
+            Section(jira.connection == .connected ? "Jira · Assigned to me" : "Jira") {
+                JiraSidebar(jira: jira).selectionDisabled()
+                ForEach(assignments) { issue in
+                    taskRow(
+                        terminal.contextualTask(issue.id), key: issue.key, title: issue.summary, status: issue.status)
+                }
+                if jira.query.isEmpty && jira.visibleIssues.count > 3 {
+                    Button(allJira ? "Show Fewer" : "Show All \(jira.visibleIssues.count) Assignments") {
+                        allJira.toggle()
                     }
+                    .buttonStyle(.borderless)
                 }
             }
             if let repository = terminal.repository, github.repository == repository {
                 Section("GitHub issues") {
                     GitHubIssueControls(github: github, repository: repository)
                     ForEach(issues) { issue in
-                        let task = terminal.contextualTask(issue.id)
-                        taskRow(task, key: issue.key, title: issue.title, status: "Open", sessions: grouped[task] ?? [])
+                        taskRow(terminal.contextualTask(issue.id), key: issue.key, title: issue.title, status: "Open")
                     }
                     if github.query.isEmpty && matches.count > 3 {
                         Button(allGitHub ? "Show Fewer" : "Show \(matches.count) Issues") { allGitHub.toggle() }
@@ -367,25 +372,16 @@ struct WorkspaceView: View {
                     }
                 }
             }
-            if let task = terminal.repositoryTask, let repository = terminal.repository,
-                grouped[task] != nil || terminal.catalog.workspace(for: task, in: repository) != nil
-            {
-                Section("Repository sessions") {
-                    taskRow(task, key: "Repository", title: repository.name, sessions: grouped[task] ?? [])
-                }
-            }
             if !local.isEmpty {
                 Section("Local tasks") {
-                    ForEach(local) { source in
-                        let task = terminal.contextualTask(source)
-                        taskRow(task, key: source.id, title: task.title, sessions: grouped[task] ?? [])
+                    if let task = terminal.repositoryTask, let repository = terminal.repository,
+                        terminal.sessions.contains(where: { $0.task == task })
+                            || terminal.catalog.workspace(for: task, in: repository) != nil
+                    {
+                        taskRow(task, key: "Repository", title: repository.name)
                     }
-                }
-            }
-            if !other.isEmpty {
-                Section("Other sessions") {
-                    ForEach(other) { session in
-                        sessionRow(session, showFolder: true).tag(Selection.session(session.id))
+                    ForEach(local) { source in
+                        taskRow(terminal.contextualTask(source), key: source.id, title: source.title)
                     }
                 }
             }
@@ -394,25 +390,25 @@ struct WorkspaceView: View {
                     ForEach(saved) { tree in
                         taskRow(
                             terminal.contextualTask(tree.task), key: taskLabel(tree.task),
-                            title: tree.url.lastPathComponent, sessions: [])
+                            title: tree.url.lastPathComponent)
                     }
                 }
             }
             if !runs.isEmpty || !drafts.isEmpty {
                 Section("Saved tasks") {
                     ForEach(runs) { task in
-                        taskRow(task, key: taskLabel(task), title: "Saved workflow", sessions: [])
+                        taskRow(task, key: taskLabel(task), title: "Saved workflow")
                     }
                     ForEach(drafts) { task in
-                        taskRow(task, key: taskLabel(task), title: "Saved review", sessions: [])
+                        taskRow(task, key: taskLabel(task), title: "Saved review")
                     }
                 }
             }
         }
     }
 
-    @ViewBuilder private func taskRow(
-        _ task: WorkspaceTask, key: String, title: String, status: String? = nil, sessions: [WorkspaceSession]
+    private func taskRow(
+        _ task: WorkspaceTask, key: String, title: String, status: String? = nil
     ) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
@@ -433,21 +429,16 @@ struct WorkspaceView: View {
         .padding(.vertical, 5)
         .tag(Selection.task(task))
         .help(terminal.repository == nil ? "Open this task" : "Select this task to start a new session")
-        ForEach(sessions) { session in
-            sessionRow(session).tag(Selection.session(session.id))
-        }
     }
 
-    private func sessionRow(_ session: WorkspaceSession, showFolder: Bool = false) -> some View {
+    private func sessionRow(_ session: WorkspaceSession) -> some View {
         let here = session.id == terminal.selectedID && terminal.phase == .attached
         return HStack {
             Image(systemName: here ? "terminal.fill" : "terminal")
             VStack(alignment: .leading, spacing: 3) {
                 Text(session.program.rawValue)
-                if showFolder {
-                    Text(verbatim: "\(taskLabel(session.task)) · \(session.directory.lastPathComponent)")
-                        .font(.caption).lineLimit(1).truncationMode(.middle)
-                }
+                Text(verbatim: "\(taskLabel(session.task)) · \(session.directory.lastPathComponent)")
+                    .font(.caption).lineLimit(1).truncationMode(.middle)
                 Text("\(session.id.uuidString.prefix(6)) - \(connectionStatus(session))")
                     .font(.caption).foregroundStyle(.secondary)
                 if session.program != .shell {
@@ -455,7 +446,6 @@ struct WorkspaceView: View {
                 }
             }
         }
-        .padding(.leading, 12)
         .padding(.vertical, 3)
         .help(session.directory.path)
     }

@@ -60,7 +60,7 @@ struct JiraSidebar: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
+        .padding(.vertical, 3)
         .sheet(isPresented: $setup) { JiraSetup(jira: jira) }
     }
 }

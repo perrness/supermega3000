@@ -56,9 +56,10 @@ never starts an agent or changes a branch.
   checkout and task. Two clones have separate histories even for the same
   issue. Changing repos keeps the selected Jira issue and loads its work
   for the new checkout. GitHub issues follow the selected repo.
-- **Other sessions** includes live panes outside the displayed rows. Pick
-  one to resume its original process and return to its repository. Switching
-  repos detaches the display from the old pane and leaves that pane running.
+- **Running sessions** appears just below the repository picker whenever
+  a session is open. It lists attached and detached sessions across all
+  repositories. Select a row to resume the process in its original repository.
+  Switching repos detaches the display and leaves the previous pane running.
 - **No Repository** lets you browse Jira, open older unscoped workflows
   and reviews, and resume previous sessions. New launches require a repo.
   A legacy pane can restart only if its original folder identifies a main
@@ -125,7 +126,7 @@ If Keychain access fails, unlock the login keychain and retry. If needed,
 quit and remove only `local.agentworkspace.app.jira-cloud.v1` for this
 connection in Keychain Access. A failed disconnect isn't a confirmed deletion.
 
-There is no offline issue cache. **Other sessions** lists live sessions
+There is no offline issue cache. **Running sessions** lists live sessions
 by program and short ID when issues are filtered out, reassigned, inaccessible
 or offline, including after relaunch or disconnect. Select the session, not
 **Start**, to return to the existing process. Refresh issues when access returns.
@@ -374,7 +375,7 @@ Markdown, not YAML. Use plain UTF-8 files you own, not links. Definitions
 and templates are limited to 32 KiB each; each result to 64 KiB.
 
 Return to the repository and task and open **Workflow** to resume, even
-without a process. If an issue is unavailable, use **Other sessions**,
+without a process. If an issue is unavailable, use **Running sessions**,
 **Other worktrees** or **Saved tasks**. Use **No Repository** for runs
 saved before repository-specific identities.
 
