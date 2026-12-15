@@ -1,5 +1,15 @@
 APP = .build/Agent Workspace.app/Contents
-TEST_PLUGINS = $(wildcard $(shell xcode-select -p)/usr/lib/swift/host/plugins/testing)
+DEVELOPER_DIR ?= $(shell xcode-select -p)
+TEST_PLUGINS = $(wildcard $(DEVELOPER_DIR)/usr/lib/swift/host/plugins/testing)
+TEST_FRAMEWORKS = $(DEVELOPER_DIR)/Library/Developer/Frameworks
+TEST_FLAGS = $(if $(TEST_PLUGINS),-Xswiftc -plugin-path -Xswiftc "$(TEST_PLUGINS)")
+# Some Command Line Tools releases ship Testing as a framework but omit the Foundation overlay module.
+ifneq ($(wildcard $(TEST_FRAMEWORKS)/Testing.framework),)
+TEST_FLAGS += -Xswiftc -F"$(TEST_FRAMEWORKS)" -Xlinker -rpath -Xlinker "$(TEST_FRAMEWORKS)"
+ifeq ($(wildcard $(TEST_FRAMEWORKS)/_Testing_Foundation.framework/Modules/*),)
+TEST_FLAGS += -Xswiftc -Xfrontend -Xswiftc -disable-cross-import-overlays
+endif
+endif
 
 .PHONY: app run test
 app:
@@ -13,4 +23,4 @@ run: app
 	open ".build/Agent Workspace.app"
 
 test:
-	swift test --disable-xctest $(if $(TEST_PLUGINS),-Xswiftc -plugin-path -Xswiftc "$(TEST_PLUGINS)")
+	swift test --disable-xctest $(TEST_FLAGS)

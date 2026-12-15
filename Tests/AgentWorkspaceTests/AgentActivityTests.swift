@@ -79,16 +79,17 @@ struct ObservedSessionTests {
         let tmux = try PrivateTmux()
         defer { tmux.cleanup() }
         let manager = try await agents(tmux, supported: false)
-        let plain = try await manager.start(task: .change, program: .codex, directory: tmux.folder, size: tmux.size)
+        let fixture = try GitFixture()
+        let repo = try LocalRepository(path: fixture.repository.path)
+        let task = WorkspaceTask.change.scoped(to: WorkspaceTask(repository: repo))
+        let plain = try await manager.start(task: task, program: .codex, plan: .checkout(repo), size: tmux.size)
         let fallback = try await manager.start(
-            task: .change, program: .copilot, directory: tmux.folder, size: tmux.size, observe: true)
+            task: task, program: .copilot, plan: .checkout(repo), size: tmux.size, observe: true)
         let pid = try tmux.pid(plain)
         #expect(plain.observation == .off)
         #expect(fallback.observation == .unsupported)
         await #expect(throws: LaunchError.observation) {
-            try await manager.start(
-                task: .change, program: .codex, directory: tmux.folder, size: tmux.size, replacing: plain,
-                observe: true)
+            try await manager.restart(plain, size: tmux.size, observe: true)
         }
         #expect(try tmux.pid(plain) == pid)
         #expect(try await manager.discover().count == 2)
@@ -104,8 +105,11 @@ struct ObservedSessionTests {
         let terminal = TerminalController(manager: manager)
         let support = await manager.store
         let store = AgentActivityStore(support: support)
+        let fixture = try GitFixture()
+        let repo = try LocalRepository(path: fixture.repository.path)
         let session = try await manager.start(
-            task: .explore, program: .codex, directory: tmux.folder, size: tmux.size, observe: true)
+            task: WorkspaceTask(repository: repo), program: .codex, plan: .checkout(repo), size: tmux.size,
+            observe: true)
         let pid = try tmux.pid(session)
         await terminal.refresh()
         store.receive(id: session.id, hook: "codex", data: try codex("SessionStart"), now: Date())
@@ -136,7 +140,11 @@ struct ObservedSessionTests {
         let support = await manager.store
         let store = AgentActivityStore(support: support)
         let terminal = TerminalController(manager: manager)
-        let task = WorkspaceTask.explore
+        let fixture = try GitFixture()
+        let catalog = try await manager.selectRepository(at: fixture.repository)
+        let repository = try #require(catalog.activeRepository)
+        let task = WorkspaceTask.explore.scoped(to: WorkspaceTask(repository: repository))
+        terminal.applyCatalog(catalog)
         let flows = WorkflowController(store: WorkflowStore(support: support))
         await flows.load(task)
         let choice = try #require(flows.library.definitions.first { $0.id == "structured" })
@@ -148,9 +156,9 @@ struct ObservedSessionTests {
         await flows.perform(.stage(.submit), visit: flows.visit)
         let saved = try #require(flows.document?.revision)
         let first = try await manager.start(
-            task: task, program: .codex, directory: tmux.folder, size: tmux.size, observe: true)
+            task: task, program: .codex, plan: .checkout(repository), size: tmux.size, observe: true)
         let second = try await manager.start(
-            task: task, program: .copilot, directory: tmux.folder, size: tmux.size, observe: true)
+            task: task, program: .copilot, plan: .checkout(repository), size: tmux.size, observe: true)
         let pid = try tmux.pid(second)
         await terminal.refresh()
         terminal.resume(first)
@@ -172,6 +180,7 @@ struct ObservedSessionTests {
 
         let reopened = TerminalController(manager: manager)
         defer { reopened.detach() }
+        await reopened.reloadWorkspaces()
         await reopened.refresh()
         await reopened.refreshActivity()
         #expect(reopened.selectedID == nil)
@@ -183,6 +192,7 @@ struct ObservedSessionTests {
         await reopened.restart(first, observe: true)
         let replacement = try #require(reopened.selected)
         #expect(replacement.id != first.id)
+        #expect(replacement.task == task && replacement.directory.path == repository.path)
         store.receive(id: first.id, hook: "codex", data: try codex("Stop"), now: Date())
         await reopened.refreshActivity()
         #expect(reopened.reading(replacement).state == .listening)

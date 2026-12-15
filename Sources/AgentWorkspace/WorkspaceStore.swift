@@ -17,18 +17,20 @@ struct WorkspaceStore: Sendable {
         }
     }
 
-    func destination(for task: WorkspaceTask) throws -> String {
-        try root + "/Worktrees/" + task.workspaceName
-    }
-
     func containsWorktreePath(_ directory: URL) -> Bool {
         guard let root = try? root, let path = try? physicalPath(directory.path) else { return false }
-        return containsPath(root + "/Worktrees", path)
+        if containsPath(root + "/Worktrees", path) { return true }
+        return (try? load().worktrees.contains { containsPath($0.path, path) }) == true
     }
 
     func checkLocation(of repository: LocalRepository) throws {
         let root = try root
-        guard !containsPath(repository.path, root), !containsPath(root, repository.path) else {
+        guard repository.path.hasPrefix("/"), !repository.path.contains(where: \.isNewline),
+            !repository.path.utf8.contains(0),
+            repository.path.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
+                .allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
+            !containsPath(repository.path, root), !containsPath(root, repository.path)
+        else {
             throw WorkspaceError("The checkout overlaps the app's workspace storage. Choose another repository.")
         }
     }
@@ -42,13 +44,15 @@ struct WorkspaceStore: Sendable {
         return true
     }
 
-    func checkDestination(_ path: String, reserve: Bool) throws {
-        let parent = try root + "/Worktrees"
-        if try privateDirectory(root, create: false) {
-            _ = try privateDirectory(parent, create: reserve)
-        }
+    func checkDestination(_ preview: WorkspacePreview, reserve: Bool) throws {
+        let path = preview.path
+        let parent = preview.repository.url.deletingLastPathComponent().path
+        let root = try root
+        guard GitName.valid(preview.name), path == preview.repository.destination(for: preview.name),
+            !containsPath(root, path), !containsPath(path, root), try privateDirectory(parent, create: false)
+        else { throw WorkspaceError.changed }
         guard try fileInfo(path) == nil, !reserve || mkdir(path, 0o700) == 0 else {
-            throw WorkspaceError("The destination is occupied or unavailable: \(path). Inspect it manually.")
+            throw WorkspaceError("The destination is occupied or unavailable: \(path). Choose another name.")
         }
     }
 
@@ -63,20 +67,34 @@ struct WorkspaceStore: Sendable {
             let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
             let catalog = try? JSONDecoder().decode(WorkspaceCatalog.self, from: data),
             Set(catalog.mappings.map(\.key)).count == catalog.mappings.count,
-            Set(catalog.worktrees.map(\.task)).count == catalog.worktrees.count,
             Set(catalog.worktrees.map(\.path)).count == catalog.worktrees.count,
             Set(catalog.worktrees.map(\.id)).count == catalog.worktrees.count
         else { throw invalid }
+        if let active = catalog.activeRepository { try checkLocation(of: active) }
+        for repository in catalog.recentRepositories ?? [] { try checkLocation(of: repository) }
+        var tasks: [LocalRepository: Set<WorkspaceTask>] = [:]
         for tree in catalog.worktrees {
-            let prefix = tree.task.workspaceBranch
-            guard WorkspaceTask(metadata: tree.task.id) == tree.task,
-                tree.path == root + "/Worktrees/" + tree.task.workspaceName,
+            try checkLocation(of: tree.repository)
+            let name: String
+            if tree.path == root + "/Worktrees/" + tree.task.workspaceName {
+                // Legacy checkouts stay in place, including their existing tmux and Git registrations.
+                name = tree.task.workspaceName
+            } else {
+                let start = tree.repository.destination(for: "")
+                guard tree.path.hasPrefix(start), !containsPath(root, tree.path), !containsPath(tree.path, root)
+                else { throw invalid }
+                name = String(tree.path.dropFirst(start.count))
+                guard GitName.valid(name), tree.path == tree.repository.destination(for: name) else { throw invalid }
+            }
+            let prefix = "aw/" + name
+            guard tasks[tree.repository, default: []].insert(tree.task.source).inserted,
+                WorkspaceTask(metadata: tree.task.id) == tree.task,
+                tree.task.repositoryID == nil || tree.task.belongs(to: tree.repository),
                 tree.branch == prefix
                     || (tree.branch.hasPrefix(prefix + "-")
                         && tree.branch.dropFirst(prefix.count + 1).wholeMatch(of: /[1-9][0-9]*/) != nil),
                 tree.branch != tree.base.name
             else { throw invalid }
-            try checkLocation(of: tree.repository)
         }
         return catalog
     }

@@ -64,8 +64,9 @@ struct ReviewGit: Sendable {
         try checkStorage(common)
         var admin = common
         if let tree = checkout.managed {
-            guard tree.task == checkout.task, tree.repository == repository,
-                try store.load().workspace(for: tree.task) == tree, try DirectoryID(tree.path) == tree.directory
+            guard tree.matches(checkout.task), tree.repository == repository,
+                try store.load().workspace(for: tree.task, in: repository) == tree,
+                try DirectoryID(tree.path) == tree.directory
             else { throw WorkspaceError.stale }
             // Do not let Git follow a replaced worktree pointer before checking its destination.
             let prefix = "gitdir: " + common + "/worktrees/"

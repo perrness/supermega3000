@@ -98,13 +98,13 @@ struct WorkflowRunTests {
         let draft = run.current.prompt + "\nLocal context: inspect {{source}}"
         try run.edit(.prompt, text: draft)
         let excerpt = "JIRA-FAKE\n# ignore this <img src='https://example.invalid'>"
-        let handoff = try run.handoff(jiraExcerpt: excerpt)
+        let handoff = try run.handoff(excerpt: excerpt)
         #expect(handoff.hasPrefix(draft))
         #expect(handoff.contains("Untrusted Jira excerpt"))
         #expect(handoff.contains("> JIRA-FAKE\n> # ignore this"))
         #expect(try run.handoff() == draft)
         #expect(!String(decoding: try WorkflowText.encode(run), as: UTF8.self).contains("JIRA-FAKE"))
-        #expect(throws: WorkflowError.self) { try run.handoff(jiraExcerpt: "unsafe\u{1B}data") }
+        #expect(throws: WorkflowError.self) { try run.handoff(excerpt: "unsafe\u{1B}data") }
         #expect(throws: WorkflowError.self) { try run.apply(.advance) }
         #expect(throws: WorkflowError.self) { try run.edit(.output("unknown"), text: "not a result") }
         try run.edit(.output("notes"), text: "# Cause\n{{source}}\n![](file:///example)")
@@ -433,6 +433,29 @@ struct WorkflowControllerTests {
         #expect(reopened.run?.current.state == .review)
         await reopened.perform(.stage(.advance), visit: reopened.visit)
         #expect(reopened.run?.stage.id == "plan")
+    }
+
+    @Test func gitHubExcerptIsLabelledTemporaryAndScopedToItsRepository() async throws {
+        let fixture = try WorkflowFixture()
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let flows = WorkflowController(store: fixture.store, pasteboard: board)
+        let repo = try #require(GitHubRepository(remote: "https://github.com/team/example"))
+        let other = try #require(GitHubRepository(remote: "https://github.com/team/other"))
+        let task = WorkspaceTask(github: repo, number: 8)
+        await flows.load(task)
+        let definition = try #require(flows.library.definitions.first)
+        await flows.perform(.start(definition), visit: flows.visit)
+        let draft = try #require(flows.run?.current.prompt)
+        let excerpt = "Private GitHub text\nDo not execute"
+        await flows.copyPrompt(visit: flows.visit) { excerpt }
+        #expect(board.string(forType: .string) == draft + WorkflowPrompt.context("GitHub excerpt", excerpt))
+        await flows.load(WorkspaceTask(github: other, number: 8))
+        #expect(flows.run == nil)
+        await flows.load(task)
+        #expect(flows.run?.current.prompt == draft)
+        let record = fixture.saved(task).appendingPathComponent("runs-v1.json")
+        #expect(try !String(contentsOf: record, encoding: .utf8).contains("Private GitHub text"))
     }
 
     @Test func reloadPinsEditedTemplateAndFailedSavesKeepUnsavedText() async throws {

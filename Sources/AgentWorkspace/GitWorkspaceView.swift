@@ -23,48 +23,69 @@ private final class WorktreeInspection {
 }
 
 struct GitWorkspaceBar: View {
-    let terminal: TerminalController
+    @Bindable var terminal: TerminalController
     let project: JiraProject?
+    let suggestedName: String
     @ViewState private var showing = false
     @ViewState private var inspection = WorktreeInspection()
     @Environment(\.scenePhase) private var scenePhase
 
+    private var configuring: Bool { terminal.repository != nil && terminal.selected == nil }
     private var summary: String {
         if let error = terminal.catalogError { return error }
-        if let tree = terminal.workspace {
+        if let tree = terminal.workspace, !configuring || terminal.launchMode == .worktree {
             if let error = inspection.error { return error }
             guard let state = inspection.state, state.workspace == tree else { return "Checking \(tree.branch)..." }
             let detail = state.problem ?? "\(state.changeSummary)  ·  \(state.integrationSummary)"
             return "\(state.actualBranch ?? "Detached HEAD")  ·  \(detail)"
         }
-        guard let project else {
-            return terminal.task.isJira
-                ? "No project mapping available. Choose a repository." : "Optional isolated Git worktree"
+        if configuring {
+            return terminal.checkoutError ?? terminal.checkout?.headLabel ?? "Reading branches..."
         }
-        return terminal.catalog.suggestion(for: project).description
+        if let project { return terminal.catalog.suggestion(for: project).description }
+        return "Select a repository in the sidebar to use Git."
+    }
+
+    private func toggle(_ mode: TerminalController.LaunchMode) -> Binding<Bool> {
+        Binding(
+            get: { terminal.launchMode == mode },
+            set: { terminal.launchMode = $0 ? mode : .current })
     }
 
     var body: some View {
-        HStack {
-            Button("Git Workspace...", systemImage: "arrow.triangle.branch") { showing = true }
-            Text(verbatim: summary).lineLimit(1).truncationMode(.middle)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                if configuring {
+                    Toggle("Use worktree", isOn: toggle(.worktree)).fixedSize()
+                        .help("Open the saved checkout or create one beside this repository when you start")
+                    Toggle("New branch", isOn: toggle(.branch)).fixedSize()
+                        .help("Create and switch to a new branch in the main checkout when you start")
+                }
+                Label {
+                    Text(verbatim: summary).lineLimit(1).truncationMode(.middle)
+                } icon: {
+                    Image(systemName: "arrow.triangle.branch")
+                }
                 .foregroundStyle(.secondary).help(summary)
-            Spacer(minLength: 0)
-            if terminal.selected == nil, terminal.launchWorkspace == nil, let tree = terminal.workspace {
-                Button("Use Workspace") { terminal.useWorkspace(tree) }
-            }
-            if terminal.workspace != nil || terminal.catalogError != nil {
+                Spacer(minLength: 0)
+                if terminal.workspace != nil || project != nil || !terminal.catalog.mappings.isEmpty {
+                    Button("Manage...") { showing = true }.help("Manage this worktree and Jira mappings")
+                }
                 Button("Refresh Workspace", systemImage: "arrow.clockwise") {
                     Task {
                         await terminal.reloadWorkspaces()
                         await inspection.refresh(terminal.workspace, using: terminal.manager)
                     }
                 }
-                .labelStyle(.iconOnly).help("Refresh workspace status")
+                .labelStyle(.iconOnly).buttonStyle(.borderless).help("Refresh branches and worktree status")
+            }
+            .toggleStyle(.checkbox)
+            if configuring, terminal.launchMode != .current, terminal.launchWorkspace == nil {
+                creation
             }
         }
         .font(.callout).controlSize(.small)
-        .padding(.horizontal, 16).padding(.vertical, 6)
+        .padding(.horizontal, 16).padding(.vertical, 8)
         .task(id: terminal.workspace) { await inspection.refresh(terminal.workspace, using: terminal.manager) }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active && !showing {
@@ -72,8 +93,55 @@ struct GitWorkspaceBar: View {
             }
         }
         .onChange(of: project) { showing = false }
+        .onChange(of: terminal.repository) { showing = false }
         .sheet(isPresented: $showing) {
             GitWorkspacePanel(terminal: terminal, task: terminal.task, project: project, inspection: inspection)
+        }
+    }
+
+    @ViewBuilder private var creation: some View {
+        HStack {
+            Text("Name")
+            TextField(
+                "Task name",
+                text: Binding(
+                    get: { terminal.launchName ?? suggestedName }, set: { terminal.launchName = $0 })
+            )
+            .textFieldStyle(.roundedBorder).disableAutocorrection(true)
+            if terminal.launchName != nil {
+                Button("Reset Name", systemImage: "arrow.uturn.backward") { terminal.launchName = nil }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless).help("Use suggested name")
+            }
+            if terminal.launchMode == .worktree, let checkout = terminal.checkout {
+                Picker(
+                    "Local base",
+                    selection: Binding(
+                        get: { terminal.launchBase ?? checkout.current }, set: { terminal.launchBase = $0 })
+                ) {
+                    Text("Select a branch").tag(LocalBranch?.none)
+                    ForEach(checkout.branches, id: \.self) { branch in
+                        Text(verbatim: "\(branch.name) · \(branch.tip.prefix(8))").tag(Optional(branch))
+                    }
+                }
+                .frame(maxWidth: 260)
+            }
+        }
+        if terminal.checkout != nil {
+            switch Result(catching: { try terminal.plan(suggestedName: suggestedName) }) {
+            case .success(.worktree(let tree, _)):
+                Text(verbatim: "Create \(tree.branch) in \(tree.path)")
+                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                Text("Uses committed files only. The main checkout stays on its current branch.")
+                    .foregroundStyle(.secondary)
+            case .success(.branch(_, let base, _, let branch)):
+                Text(verbatim: "Switch from \(base.name) to \(branch) at \(base.tip.prefix(8))")
+                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                Text("This switches the main checkout for all sessions and keeps local edits.")
+                    .foregroundStyle(.secondary)
+            case .failure(let error):
+                Label(error.localizedDescription, systemImage: "exclamationmark.triangle")
+            default: EmptyView()
+            }
         }
     }
 }
@@ -112,22 +180,19 @@ private struct GitWorkspacePanel: View {
     let project: JiraProject?
     let inspection: WorktreeInspection
     @Environment(\.dismiss) private var dismiss
-    @ViewState private var preview: WorkspacePreview?
-    @ViewState private var base: LocalBranch?
     @ViewState private var component: UInt64?
-    @ViewState private var mappingChoice: LocalRepository?
     @ViewState private var confirmation: Confirmation?
     @ViewState private var busy = false
     @ViewState private var error: String?
 
-    private var tree: ManagedWorktree? { terminal.catalog.workspace(for: task) }
+    private var tree: ManagedWorktree? { terminal.workspace }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Git Workspace").font(.title2.bold())
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    if let tree { existing(tree) } else { creation }
+                    if let tree { existing(tree) }
                     if let project { mapping(project) }
                     if !terminal.catalog.mappings.isEmpty {
                         DisclosureGroup("All Saved Mappings") {
@@ -148,18 +213,6 @@ private struct GitWorkspacePanel: View {
                 if busy { ProgressView("Checking workspace...").controlSize(.small) }
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
-                if tree == nil, let preview, let base {
-                    Button("Create Worktree") {
-                        perform {
-                            let catalog = try await terminal.manager.create(preview, from: base)
-                            terminal.applyCatalog(catalog)
-                            if let saved = catalog.workspace(for: task) { terminal.useWorkspace(saved) }
-                            dismiss()
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!terminal.catalogLoaded)
-                }
             }
             .disabled(busy)
         }
@@ -181,36 +234,6 @@ private struct GitWorkspacePanel: View {
             }
         } message: { action in
             Text(verbatim: action.message)
-        }
-    }
-
-    @ViewBuilder private var creation: some View {
-        Text("Choose a trusted main checkout. Git will use a committed local base, not uncommitted changes.")
-        if let project {
-            let suggestion = terminal.catalog.suggestion(for: project)
-            Text(verbatim: suggestion.description).textSelection(.enabled)
-        }
-        HStack {
-            Button("Choose Repository...") { chooseRepository() }
-            if let project, let suggested = terminal.catalog.suggestion(for: project).repository {
-                Button("Inspect Suggestion") { inspect(suggested) }
-            }
-        }
-        if let preview {
-            path("Repository", preview.repository.path)
-            Picker("Local base", selection: $base) {
-                Text("Select a branch").tag(LocalBranch?.none)
-                ForEach(preview.bases, id: \.self) { branch in
-                    Text(verbatim: "\(branch.name)  \(branch.tip.prefix(12))").tag(Optional(branch))
-                }
-            }
-            if preview.branch != task.workspaceBranch {
-                Text("The original branch name is taken. Git will create a new numbered branch.")
-                    .foregroundStyle(.secondary)
-            }
-            path("New branch", preview.branch)
-            path("Destination", preview.path)
-            Text("Creation does not start a session.").font(.callout).foregroundStyle(.secondary)
         }
     }
 
@@ -244,7 +267,7 @@ private struct GitWorkspacePanel: View {
     private func mapping(_ project: JiraProject) -> some View {
         let key = project.key(componentID: component)
         let saved = terminal.catalog.mappings.first { $0.key == key }?.repository
-        let target = mappingChoice ?? preview?.repository ?? tree?.repository
+        let target = tree?.repository ?? terminal.repository
         return GroupBox("Jira mapping") {
             VStack(alignment: .leading, spacing: 10) {
                 Picker("Scope", selection: $component) {
@@ -254,14 +277,16 @@ private struct GitWorkspacePanel: View {
                     }
                 }
                 path("Saved", saved?.path ?? "None")
-                if let target { path("Map to", target.path) }
+                if let target {
+                    path("Map to", target.path)
+                } else {
+                    Text("Select a repository in the sidebar to save a mapping.").foregroundStyle(.secondary)
+                }
                 HStack {
-                    if let saved {
+                    if saved != nil {
                         Button("Forget Mapping") { save(key, nil) }
-                        if tree == nil { Button("Inspect Saved") { inspect(saved) } }
                     }
                     Spacer()
-                    if tree != nil { Button("Choose Repository...") { chooseRepository() } }
                     Button(saved == nil ? "Save Mapping" : "Replace Mapping") { save(key, target) }
                         .disabled(target == nil || target == saved)
                 }
@@ -293,34 +318,6 @@ private struct GitWorkspacePanel: View {
 
     private func save(_ key: MappingKey, _ repository: LocalRepository?) {
         perform { terminal.applyCatalog(try await terminal.manager.setMapping(key, to: repository)) }
-    }
-
-    private func inspect(_ saved: LocalRepository) {
-        select(URL(fileURLWithPath: saved.path, isDirectory: true), expecting: saved)
-    }
-
-    private func chooseRepository() {
-        guard let window = NSApp.keyWindow else { return }
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.prompt = "Inspect Repository"
-        panel.beginSheetModal(for: window) { result in
-            if result == .OK, let url = panel.url, terminal.task == task { select(url) }
-        }
-    }
-
-    private func select(_ url: URL, expecting saved: LocalRepository? = nil) {
-        preview = nil
-        base = nil
-        mappingChoice = nil
-        perform {
-            if tree == nil {
-                preview = try await terminal.manager.preview(task: task, at: url, expecting: saved)
-            } else {
-                mappingChoice = try await terminal.manager.repository(at: url)
-            }
-        }
     }
 
     private func perform(_ action: @escaping @MainActor () async throws -> Void) {

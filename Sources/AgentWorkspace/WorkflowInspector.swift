@@ -4,6 +4,7 @@ struct WorkflowInspector: View {
     let controller: WorkflowController
     let terminal: TerminalController
     let jira: JiraController
+    let github: GitHubIssues
     let task: WorkspaceTask
     @ViewState private var choosing = false
     @ViewState private var confirmDiscard = false
@@ -56,7 +57,8 @@ struct WorkflowInspector: View {
                     runHeader(run, visit: controller.visit)
                     Divider()
                     WorkflowStageView(
-                        controller: controller, run: run, visit: controller.visit, terminal: terminal, jira: jira
+                        controller: controller, run: run, visit: controller.visit, terminal: terminal,
+                        jira: jira, github: github
                     )
                     .id(controller.visit)
                     .disabled(controller.deciding)

@@ -6,6 +6,7 @@ import Observation
 final class ReviewController {
     enum Source {
         case managed(ManagedWorktree)
+        case repository(LocalRepository)
         case folder(URL)
     }
 
@@ -63,7 +64,7 @@ final class ReviewController {
     var pending: Bool { dirty || writing != nil }
 
     var issue: ReviewIssue? {
-        guard let task, let jira, jira.issue?.id == task else { return nil }
+        guard let task, let jira, jira.issue?.id == task.source else { return nil }
         return ReviewIssue(field: jira.criteria, details: jira.details)
     }
 
@@ -180,6 +181,8 @@ final class ReviewController {
             let result = try await Task.detached { [git] in
                 switch source {
                 case .folder(let url): return try git.inspect(url, task: task)
+                case .repository(let repository):
+                    return try git.inspect(ReviewCheckout(task: task, repository: repository, managed: nil))
                 case .managed(let tree):
                     return try git.inspect(ReviewCheckout(task: task, repository: tree.repository, managed: tree))
                 }

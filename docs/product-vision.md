@@ -6,12 +6,15 @@ together without becoming another agent, LLM client or cloud service.
 
 ## What the developer controls
 
-- Choose a local directory and work directly in a shell, OpenAI Codex CLI or
+- Choose a local repo and work directly in a shell, OpenAI Codex CLI or
   GitHub Copilot CLI. Keep the installed tools, subscriptions, sign-in, permission
   prompts, repository instructions and shell setup.
-- Select an assigned Jira issue, inspect its context and choose a local
-  directory or an isolated Git worktree. Repository mappings are suggestions.
-  Issue text is data, not trusted instructions.
+- Keep Jira assignments alongside the selected repo's open GitHub issues.
+  Work with or without an issue. Keep sessions and saved work separate for
+  each local checkout, even when the same issue spans several repos.
+- Stay on the current branch, create a branch in the main checkout or
+  open an isolated worktree beside it. Preview the path and branch before
+  starting. Treat issue text as untrusted and repo mappings as suggestions.
 - Work freely in a terminal or choose an editable workflow. Inspect and edit
   prompts, approve or revise plans, and examine the diff and verification
   evidence. An agent's statement that it is finished is not an approval gate.
@@ -21,12 +24,12 @@ together without becoming another agent, LLM client or cloud service.
   without carrying yesterday's decisions into a new review.
 - Write and preview pull request text locally. Choose what to copy, where
   to paste it and whether to publish it outside the app.
-- Never implicitly update Jira, merge, push or delete branches, or discard a
+- Never implicitly update an issue, merge, push or delete branches, or discard a
   dirty or unmerged worktree.
 
 ## Product shape
 
-Use a native sidebar for tasks and a focused workspace for the selected task.
+Use a native sidebar for the repo selector, issues, tasks and live sessions.
 Give the terminal most of the space. Add status, search, model and workflow
 controls, artifacts and diff views only as they become functional. Keep native
 navigation, typography, keyboard shortcuts and light/dark appearance.

@@ -78,9 +78,10 @@ struct WorktreeTests {
 
         let task = WorkspaceTask(cloudID: UUID(), issueID: 123)
         let plan = try await manager.preview(task: task, at: alias)
+        #expect(plan.task.source == task && plan.task.belongs(to: plan.repository))
         #expect(plan.repository.path == fixture.repository.path)
         #expect(plan.branch == "aw/jira-\(task.id.suffix(20))")
-        #expect(plan.path.hasSuffix("/Worktrees/jira-\(task.id.suffix(20))"))
+        #expect(plan.path == fixture.root.path + "/original-repo-jira-\(task.id.suffix(20))")
         #expect(!plan.path.hasPrefix(fixture.repository.path + "/"))
         #expect(try fixture.git("worktree", "list", "--porcelain").components(separatedBy: "worktree ").count == 2)
         let base = try #require(plan.bases.first { $0.name == "release/v1" })
@@ -124,9 +125,9 @@ struct WorktreeTests {
         await #expect(throws: WorkspaceError.self) { try await manager.create(fresh, from: base) }
         #expect(try fixture.git("rev-parse", "HEAD", at: other) == base.tip)
         #expect(try await manager.catalog().worktrees.isEmpty)
-        try fixture.git("branch", "aw/LOCAL-03")
+        try fixture.git("branch", "aw/03-TRY-A-CHANGE")
         let numbered = try await manager.preview(task: .change, at: fixture.repository)
-        #expect(numbered.branch == "aw/local-03-2")
+        #expect(numbered.branch == "aw/03-try-a-change-2")
         #expect(!FileManager.default.fileExists(atPath: numbered.path))
     }
 
@@ -311,11 +312,11 @@ struct WorktreeTests {
         let terminal = TerminalController(manager: manager)
         defer { terminal.detach() }
         await terminal.reloadWorkspaces()
-        terminal.directory = fixture.repository
+        await terminal.selectRepository(at: fixture.repository)
         terminal.select(tree.task)
-        #expect(terminal.directory.path == tree.path)
+        #expect(terminal.directory?.path == tree.path)
         terminal.resize(to: tmux.size, for: terminal.connectionID)
-        await terminal.start()
+        await terminal.start(terminal.launchRequest())
         let first = try #require(terminal.selected)
         let pid = try tmux.pid(first)
         #expect(first.worktreeID == tree.id)
@@ -333,23 +334,20 @@ struct WorktreeTests {
         let restored = try #require(try await offline.discover().first)
         _ = try await offline.attachment(to: restored)
         await #expect(throws: WorkspaceError.self) {
-            try await offline.start(
-                task: tree.task, program: .shell, directory: tree.url, size: tmux.size, replacing: restored)
+            try await offline.restart(restored, size: tmux.size, observe: false)
         }
         try fixture.git("branch", "-m", "changed", at: tree.url)
         await #expect(throws: WorkspaceError.self) {
-            try await manager.start(
-                task: tree.task, program: .shell, directory: tree.url, size: tmux.size, replacing: restored)
+            try await manager.restart(restored, size: tmux.size, observe: false)
         }
         #expect(try tmux.pid(first) == pid)
         try fixture.git("branch", "-m", tree.branch, at: tree.url)
-        let second = try await manager.start(
-            task: tree.task, program: .shell, directory: tree.url, size: tmux.size, worktreeID: tree.id)
+        let second = try await manager.start(task: restored.task, program: .shell, plan: .saved(tree), size: tmux.size)
         #expect(second.id != first.id)
         try await manager.stop(restored)
         await #expect(throws: WorkspaceError.inUse) { try await manager.remove(clean) }
         try await manager.stop(second)
-        let manual = try await tmux.start(.change, in: tree.url)
+        let manual = try await tmux.startLegacy(.change, in: tree.url)
         await #expect(throws: WorkspaceError.inUse) { try await manager.remove(clean) }
         try await tmux.manager.stop(manual)
         #expect(try await manager.remove(clean).worktrees.isEmpty)

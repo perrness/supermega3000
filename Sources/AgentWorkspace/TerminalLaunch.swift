@@ -30,7 +30,7 @@ enum LaunchError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .directory(let path):
-            "Cannot open \(path). Choose an accessible working directory."
+            "Cannot open \(path). Check permissions or choose another repository."
         case .shell(let path):
             "Cannot run the login shell at \(path). Check your SHELL setting."
         case .missing(let name):
@@ -79,17 +79,17 @@ struct TerminalLaunch: Sendable {
         env["SHELL"] = shell
         env["PATH"] = path
         env["PWD"] = directory.path
-        if worktreeID != nil {
-            // A parent Git command can export overrides that redirect a pane back to its original index or checkout.
-            for key in [
-                "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_IMPLICIT_WORK_TREE",
-                "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_SHALLOW_FILE",
-                "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
-            ] { env[key] = nil }
-        }
+        // A parent Git command can redirect even a main-checkout launch to a different index or checkout.
+        for key in [
+            "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_IMPLICIT_WORK_TREE",
+            "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_SHALLOW_FILE",
+            "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+        ] { env[key] = nil }
         if let name = program.executable {
             guard let executable = Self.find(name, in: path) else { throw LaunchError.missing(name) }
-            var command = #"exec "$AGENT_WORKSPACE_CLI""#
+            // Login startup scripts can change directories before the CLI runs.
+            env["AGENT_WORKSPACE_DIRECTORY"] = directory.path
+            var command = #"cd "$AGENT_WORKSPACE_DIRECTORY" && exec "$AGENT_WORKSPACE_CLI""#
             if let observer {
                 if !AgentActivityStore.supports(program, executable: executable, environment: env) {
                     observation = .unsupported
@@ -138,6 +138,7 @@ struct TerminalLaunch: Sendable {
         env["TERM_PROGRAM"] = nil
         env["TERM_PROGRAM_VERSION"] = nil
         env["AGENT_WORKSPACE_CLI"] = nil
+        env["AGENT_WORKSPACE_DIRECTORY"] = nil
         env[AgentActivityStore.route] = nil
         env[AgentActivityStore.configuration] = nil
         return env

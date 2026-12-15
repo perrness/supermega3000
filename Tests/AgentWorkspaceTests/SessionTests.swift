@@ -53,8 +53,17 @@ struct PrivateTmux: Sendable {
         try? FileManager.default.removeItem(at: folder)
     }
 
-    func start(_ task: WorkspaceTask, in directory: URL? = nil) async throws -> WorkspaceSession {
-        try await manager.start(task: task, program: .shell, directory: directory ?? folder, size: size)
+    // Construct old tmux metadata directly. New app launches always require a scoped repository plan.
+    func startLegacy(_ task: WorkspaceTask, in directory: URL? = nil, worktreeID: UUID? = nil) async throws
+        -> WorkspaceSession
+    {
+        let launch = try TerminalLaunch(
+            task: task, program: .shell, directory: directory ?? folder, worktreeID: worktreeID,
+            environment: environment)
+        let process = launch.create(config: try #require(Assets.tmux), size: size)
+        try #require(try CommandOutput(process, timeout: 2).status == 0)
+        let sessions = try await manager.discover()
+        return try #require(sessions.first(where: launch.session.matches))
     }
 
     func pid(_ session: WorkspaceSession) throws -> String {
@@ -85,8 +94,8 @@ struct SessionTests {
         let tmux = try PrivateTmux()
         defer { tmux.cleanup() }
         let task = WorkspaceTask(cloudID: UUID(), issueID: 12345)
-        let issue = try await tmux.start(task)
-        let local = try await tmux.start(.change)
+        let issue = try await tmux.startLegacy(task)
+        let local = try await tmux.startLegacy(.change)
         let issuePID = try tmux.pid(issue)
         let localPID = try tmux.pid(local)
         let metadata = try tmux.command(issue.socket, ["show-options", "-v", "-t", "=workspace:", "@aw-task"])
@@ -112,9 +121,9 @@ struct SessionTests {
         defer { tmux.cleanup() }
         let work = tmux.folder.appendingPathComponent("folder #() ' ; $(pwd)\t\n")
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: false)
-        let first = try await tmux.start(.investigate, in: work)
-        let second = try await tmux.start(.explore)
-        let ended = try await tmux.start(.change)
+        let first = try await tmux.startLegacy(.investigate, in: work)
+        let second = try await tmux.startLegacy(.explore)
+        let ended = try await tmux.startLegacy(.change)
         try await tmux.manager.stop(ended)
         let pid = try tmux.pid(second)
         try tmux.command(second.socket, ["set-option", "-u", "-t", "=workspace:", "@agent-workspace-v1"])
@@ -139,23 +148,25 @@ struct SessionTests {
     @Test func restartPreflightsOriginalDirectoryAndOnlyReplacesItsTarget() async throws {
         let tmux = try PrivateTmux()
         defer { tmux.cleanup() }
-        let work = tmux.folder.appendingPathComponent("original")
-        let moved = tmux.folder.appendingPathComponent("moved")
-        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: false)
-        let first = try await tmux.start(.explore, in: work)
-        let second = try await tmux.start(.investigate)
+        let fixture = try GitFixture()
+        let work = fixture.repository
+        let moved = fixture.root.appendingPathComponent("moved")
+        let repo = try LocalRepository(path: work.path)
+        let task = WorkspaceTask(repository: repo)
+        let first = try await tmux.manager.start(task: task, program: .shell, plan: .checkout(repo), size: tmux.size)
+        let second = try await tmux.manager.start(
+            task: WorkspaceTask.investigate.scoped(to: task), program: .shell, plan: .checkout(repo), size: tmux.size)
         let firstPID = try tmux.pid(first)
         let secondPID = try tmux.pid(second)
         try FileManager.default.moveItem(at: work, to: moved)
-        await #expect(throws: LaunchError.directory(work.path)) {
-            try await tmux.manager.start(
-                task: first.task, program: first.program, directory: first.directory, size: tmux.size, replacing: first)
+        await #expect(throws: WorkspaceError.stale) {
+            try await tmux.manager.restart(first, size: tmux.size, observe: false)
         }
         #expect(try tmux.pid(first) == firstPID)
         _ = try await tmux.manager.attachment(to: first)
         try FileManager.default.moveItem(at: moved, to: work)
-        let replacement = try await tmux.manager.start(
-            task: first.task, program: first.program, directory: first.directory, size: tmux.size, replacing: first)
+        let replacement = try await tmux.manager.restart(first, size: tmux.size, observe: false)
+        #expect(replacement.task == task)
         #expect(replacement.id != first.id)
         #expect(try tmux.pid(replacement) != firstPID)
         #expect(try tmux.pid(second) == secondPID)
@@ -167,7 +178,10 @@ struct SessionTests {
     @Test @MainActor func resumeNeedsOnlyTmuxAndAnExternalExitReconcilesWithoutRelaunch() async throws {
         let tmux = try PrivateTmux()
         defer { tmux.cleanup() }
-        let session = try await tmux.start(.explore)
+        let fixture = try GitFixture()
+        let repo = try LocalRepository(path: fixture.repository.path)
+        let session = try await tmux.manager.start(
+            task: WorkspaceTask(repository: repo), program: .shell, plan: .checkout(repo), size: tmux.size)
         let pid = try tmux.pid(session)
         var externalOutput = Data()
         let external = try PTYClient(
@@ -177,8 +191,9 @@ struct SessionTests {
         try await waitUntil { !externalOutput.isEmpty }
 
         var environment = tmux.environment
-        environment["SHELL"] = tmux.folder.appendingPathComponent("missing-shell").path
-        let terminal = TerminalController(manager: SessionManager(environment: environment))
+        let missing = tmux.folder.appendingPathComponent("missing-shell").path
+        environment["SHELL"] = missing
+        let terminal = TerminalController(manager: fixture.manager(environment: environment))
         defer { terminal.detach() }
         await terminal.refresh()
         let reopened = try #require(terminal.sessions.first)
@@ -188,7 +203,7 @@ struct SessionTests {
         await terminal.connect(terminal.connectionID, size: tmux.size) { output.append($0) }
         try await waitUntil { !output.isEmpty }
         await terminal.restart(reopened)
-        #expect(terminal.errorMessage != nil)
+        #expect(terminal.errorMessage == LaunchError.shell(missing).localizedDescription)
         #expect(terminal.phase == .attached)
         #expect(terminal.selected?.clients == 2)
 
@@ -202,8 +217,8 @@ struct SessionTests {
     @Test @MainActor func switchRejectsStaleCallbacksAndResumePreservesShellState() async throws {
         let tmux = try PrivateTmux()
         defer { tmux.cleanup() }
-        let first = try await tmux.start(.explore)
-        let second = try await tmux.start(.investigate)
+        let first = try await tmux.startLegacy(.explore)
+        let second = try await tmux.startLegacy(.investigate)
         let pid = try tmux.pid(first)
         let terminal = TerminalController(manager: tmux.manager)
         defer { terminal.detach() }

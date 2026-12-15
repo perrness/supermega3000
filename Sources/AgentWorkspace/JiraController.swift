@@ -157,8 +157,8 @@ final class JiraController {
     }
 
     func select(_ task: WorkspaceTask) {
-        selectedTask = task
-        let current = visibleIssues.first { $0.id == task }
+        selectedTask = task.source
+        let current = visibleIssues.first { $0.id == selectedTask }
         guard current?.id != issue?.id else { return }
         context?.cancel()
         issue = current

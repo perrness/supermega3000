@@ -13,6 +13,12 @@ features of the terminal foundation.
 | **M6 - Agent lifecycle** | Opt-in, partial Codex and Copilot hook reports per live session. Show attention, source, age and unknowns independently of attachment. Check the exact workflow attempt's files, inputs and approvals without automating decisions. |
 | **M7 - Review and delivery** | Explicit local Git comparisons and hunks, temporary JUnit XML imports, selected workflow evidence, source-labelled criteria and developer assessments. Save local PR text; preview and copy only. No Git changes or publication from Review. |
 
+The [repository selector](../README.md#choose-a-repository) now connects
+these features. Jira assignments remain visible alongside the selected
+repo’s GitHub issues. Sessions, worktrees, workflow runs and review drafts
+use the local checkout and task together. Start can use the current checkout,
+create a branch in it or open a sibling worktree.
+
 [M5 examples](../README.md#use-a-workflow-optional) cover implement/verify,
 investigation through approved implementation and verification, architecture
 and design review, and investigation only. Freeform sessions remain the default.

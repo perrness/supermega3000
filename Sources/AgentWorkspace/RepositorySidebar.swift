@@ -1,0 +1,143 @@
+import SwiftUI
+
+struct RepositorySelector: View {
+    let terminal: TerminalController
+    let project: JiraProject?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Repository").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                Spacer()
+                if let task = terminal.repositoryTask {
+                    Button("New Session", systemImage: "plus") {
+                        terminal.select(task)
+                        terminal.launchMode = .current
+                    }
+                    .controlSize(.small).buttonStyle(.borderless).keyboardShortcut("n")
+                    .help("Open launch controls for the main checkout (⌘N)")
+                }
+            }
+            HStack {
+                if terminal.repository == nil && terminal.catalog.repositories.isEmpty {
+                    Button("Choose Repository...", systemImage: "folder") { choose() }
+                        .keyboardShortcut("o")
+                } else {
+                    Menu {
+                        Button("Open Repository...") { choose() }
+                        if let project, let mapped = terminal.catalog.suggestion(for: project).repository {
+                            Button("Jira suggestion · \(mapped.name)") { select(mapped) }.help(mapped.path)
+                        }
+                        Divider()
+                        ForEach(terminal.catalog.repositories, id: \.path) { repository in
+                            Button {
+                                select(repository)
+                            } label: {
+                                if repository == terminal.repository {
+                                    Label(repository.path, systemImage: "checkmark")
+                                } else {
+                                    Text(verbatim: repository.path)
+                                }
+                            }
+                        }
+                        Divider()
+                        Button("No Repository") { Task { await terminal.selectRepository(at: nil) } }
+                    } label: {
+                        Label(terminal.repository?.name ?? "Choose Repository...", systemImage: "folder")
+                            .lineLimit(1).truncationMode(.middle)
+                    }
+                    .menuStyle(.button)
+                    .help(terminal.repository?.path ?? "Choose a recent repository or open another checkout")
+                    Spacer(minLength: 0)
+                    Button("Open Repository...", systemImage: "folder.badge.plus") { choose() }
+                        .labelStyle(.iconOnly).buttonStyle(.borderless)
+                        .keyboardShortcut("o").help("Open repository (⌘O)")
+                }
+            }
+            if let repository = terminal.repository {
+                Text(verbatim: repository.path).lineLimit(1).truncationMode(.middle)
+                    .font(.caption).foregroundStyle(.secondary).help(repository.path)
+            }
+        }
+        .padding(12)
+        .disabled(terminal.operation != nil || !terminal.catalogLoaded)
+    }
+
+    private func select(_ repository: LocalRepository) {
+        Task { await terminal.selectRepository(at: repository.url, expecting: repository) }
+    }
+
+    private func choose() {
+        guard let window = NSApp.keyWindow else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.directoryURL = terminal.repository?.url.deletingLastPathComponent()
+        panel.prompt = "Open Repository"
+        panel.message = "Choose a trusted main Git checkout. GitHub issues load through gh for a github.com origin."
+        panel.beginSheetModal(for: window) { result in
+            guard result == .OK, let url = panel.url else { return }
+            Task { await terminal.selectRepository(at: url) }
+        }
+    }
+}
+
+struct GitHubIssueControls: View {
+    @Bindable var github: GitHubIssues
+    let repository: LocalRepository
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(verbatim: github.page?.remote.slug ?? repository.name)
+                    .font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)
+                Spacer()
+                if github.loading {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button("Refresh GitHub Issues", systemImage: "arrow.clockwise") {
+                        Task { await github.refresh(repository) }
+                    }
+                    .buttonStyle(.borderless).labelStyle(.iconOnly).help("Refresh open GitHub issues")
+                }
+            }
+            if let error = github.error {
+                Text(error.localizedDescription).font(.callout).fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(.secondary)
+            } else if let page = github.page {
+                if !page.issues.isEmpty {
+                    TextField("Search GitHub issues", text: $github.query)
+                        .textFieldStyle(.roundedBorder).disableAutocorrection(true)
+                }
+                if github.visible.isEmpty {
+                    Text(page.issues.isEmpty ? "No open issues" : "No matching issues").foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(.vertical, 3)
+    }
+}
+
+struct GitHubIssueView: View {
+    let issue: GitHubIssue
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text(verbatim: "\(issue.repository.slug) \(issue.key)").bold()
+                    Text("Open").foregroundStyle(.secondary)
+                    Spacer()
+                    if let url = issue.url { Link("View on GitHub", destination: url) }
+                }
+                Text(verbatim: issue.title).font(.title2).textSelection(.enabled)
+                Divider()
+                Text(verbatim: issue.body.isEmpty ? "No description available." : issue.body).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading).padding(20)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(.background)
+    }
+}

@@ -1,8 +1,8 @@
-# Architecture: local sessions, agent activity, workflows, review, Git workspaces and read-only Jira
+# Architecture of Agent Workspace
 
 ## Decision
 
-Use a SwiftPM macOS executable, SwiftUI `NavigationSplitView`, AppKit folder
+Use a SwiftPM macOS executable, SwiftUI `NavigationSplitView`, AppKit repository
 selection and one visible `WKWebView` hosted by `NSViewRepresentable`. Swift owns
 launch decisions, the PTY, errors and controls. Only the terminal surface is
 web-rendered. No local server, runtime asset downloads, Node runtime for the
@@ -24,8 +24,8 @@ SwiftUI window -> one terminal controller
 
 ## Manual workflows
 
-`WorkspaceTask.id` joins a task to its runs, not to a particular process,
-directory, issue key or branch. `WorkspaceDelegate` owns a separate
+`WorkspaceTask.id` joins a repository and task to their runs. Switching
+branches or sessions within that pair preserves the history. `WorkspaceDelegate` owns a separate
 `WorkflowController`. The sidebar discovers saved task IDs without loading
 prompts. Opening the native inspector loads the local library and selected
 task. Hiding it doesn't replace the WebKit view. A run never starts, attaches
@@ -56,7 +56,7 @@ See [usage](../README.md#use-a-workflow-optional) and the
   source, not HTML, executable templates or links to load. Import explicitly
   copies or appends text, never adopts a file path.
 - Only **Copy Prompt** hands off the preview to the pasteboard. An optional
-  Jira field is a separate untrusted suffix, rechecked against current
+  Jira or GitHub field is an untrusted suffix, rechecked against current
   visible context before copying. Its selection is temporary, outside the
   stored prompt. Quoting isn't protection against a model following bad
   instructions. Review before manual paste and submission. Workflows don't
@@ -242,21 +242,53 @@ writing one string to the pasteboard, verify the preview ID, current scope,
 visit and on-disk draft revision again. No publication, PR API, Git write
 or terminal input is involved.
 
-## Jira Cloud boundary
+## Repository and issue identity
 
-M3 is optional. The terminal knows only `WorkspaceTask` identity. Selecting a
-task changes launch context; resolving its text is separate from starting,
-attaching or stopping a process. The native sidebar groups visible issues and
-their sessions. **Other Jira sessions** is the difference between discovered
-live Jira sessions and the visible task IDs, not a cache of denied or stale
-issues. A missing task's sessions can still be resumed, stopped or restarted.
-**Other Jira workspaces** independently lists saved checkouts for issues
-outside the visible set. **Other Jira workflows** lists saved runs by task
-when there's no visible issue or saved worktree. **Other Jira reviews**
-keeps tasks reachable from draft filenames when neither a workspace nor a
-run supplies a task row. None of these fallbacks needs issue text. For an
-offline task without a worktree, Start requires an explicit folder. Resume
-does not.
+A selected main checkout provides a scope for every new session. Each
+`repo-v1-` ID hashes the canonical checkout path and the device, inode and
+birth time of both the root and its `.git` directory. The repository alone
+identifies work started with **New Session**. For a local task or issue,
+`WorkspaceTask.scoped(to:)` appends `--` and that repo ID to the source ID.
+
+| Source | Identity within a checkout |
+| --- | --- |
+| Local | `LOCAL-01` through `LOCAL-03` |
+| Jira | `jira-v1-` plus SHA-256 of `lowercase-cloud-uuid:decimal-issue-id` |
+| GitHub | `github-v1-` plus SHA-256 of `lowercase-owner/repo:decimal-number` |
+
+All digests use UTF-8 and 64 lowercase hex digits. Provider lookups use
+`task.source` so the same Jira assignment remains visible across checkouts.
+Sessions, workflows, reviews and worktree associations use the full ID.
+Renaming an issue leaves that ID intact. A second clone of the same repo
+gets separate history. Choosing another repo preserves the Jira selection
+and clears any GitHub selection.
+
+The sidebar groups sessions by full task ID. **Other sessions** keeps panes
+reachable across repositories, filters, missing issues and legacy IDs.
+Resuming resolves the saved checkout identity from the catalog when possible.
+Attachment is independent of Git, provider access and checkout availability.
+**Other worktrees** and **Saved tasks** show unlisted work in this repo.
+**No Repository** also exposes legacy runs and reviews without assigning
+them to a checkout based on a guess.
+
+## GitHub issues
+
+`GitClient` reads one local `remote.origin.url` without config includes.
+Accept standard github.com origins with a validated owner and repo. Pass
+only `github.com/owner/repo` to `gh issue list --repo` via separate process
+arguments. Run outside the checkout with prompts disabled and a fixed host.
+GitHub CLI owns authentication. The app displays a generic failure without
+echoing a remote URL or CLI diagnostics.
+
+Fetch open issues in increments of 50 plus a lookahead row. Bound command
+time and output, recheck the origin after fetching and reject malformed
+records or duplicate numbers. Only the latest request for this checkout
+can publish results. Search and issue text stay in memory. Render plain text
+and build the issue link from the validated slug and positive issue number.
+Neither provider supplies terminal input. Suggested Git names may include
+issue text and are visible before Start.
+
+## Jira Cloud boundary
 
 ### Connection and privacy
 
@@ -321,10 +353,10 @@ Remote token revocation remains the user's responsibility.
 
 ## Git workspaces
 
-For Git, the task ID joins three independent resources. The catalog owns the **association**,
-Git owns the **checkout and refs**, and tmux owns **live panes**. A task can
-have one managed checkout and many sessions, including manual ones. There is
-no Git state cache on disk. See the [M4 design and probes](../.agent/m4-design.md).
+The catalog owns the association between a task and a worktree, Git owns
+the checkout and refs, and tmux owns live panes. Each checkout and task
+pair can have one managed worktree and many sessions. The app reads current
+Git state on demand.
 
 ### Selection and persistence
 
@@ -334,13 +366,14 @@ no Git state cache on disk. See the [M4 design and probes](../.agent/m4-design.m
   Collapse multiple component hits on the same repository. One distinct hit
   wins; conflicting hits require a choice; only zero hits use the project
   default. Never substitute another checkout for a stale suggestion.
-  Inspecting, saving a mapping, creating and starting are separate actions.
+  Offer the suggestion in the repository menu without switching automatically.
 - `WorkspaceStore` uses one atomically replaced `workspaces-v1.json` under
   `~/Library/Application Support/Agent Workspace/`. Store mapping keys and
-  repository identities, plus task ID, workspace UUID, original local base
-  and commit, branch, path and directory identities for each managed tree.
-  No credentials, Jira text, assignment history or session index. Reject
-  malformed or duplicate records. For changes and starts in managed storage,
+  active and recent repository identities, plus task ID, workspace UUID,
+  original local base and commit, branch, path and directory identities for
+  each managed tree. The names can include a slug from an issue key and title.
+  Store no account credentials, descriptions, assignment history or session
+  index. Reject malformed or duplicate records. For catalog changes and managed starts,
   lock the private directory across instances and reread under the lock.
 - A repository must be the physical root of a main checkout with its own
   `.git` directory, separate from app storage. Resolve aliases and compare
@@ -349,15 +382,22 @@ no Git state cache on disk. See the [M4 design and probes](../.agent/m4-design.m
   non-main registration and expected branch. No implicit adoption, repair
   or recreation. A move or filesystem identity change can require manual
   recovery even when the contents look familiar.
-- The native sheet previews committed local heads and requires a selection.
-  Use lowercased local IDs or `jira-` plus the last 20 hex digits of the M3
-  digest under `Worktrees/` and `aw/`. Only the full ID joins records.
-  Refuse occupied paths or checked-out branches; show a numbered alternative
-  for a retained branch. Revalidate the preview, reserve the empty directory
-  exclusively and use `worktree add --no-track -b` with a verified full
-  commit ID. Verify the result before writing the association. Git and JSON
-  cannot commit together. On partial failure leave the evidence for manual
-  inspection; forgetting an association touches only the catalog.
+- The launcher binds the displayed plan, program and task together. Neither
+  checkbox means the main checkout as it is. **New branch** rechecks the
+  current local branch and commit and runs `git switch --no-track -c` from
+  HEAD. All sessions in that checkout see the branch switch and local edits.
+- **Use worktree** reuses a saved association for this task and repo or
+  previews a sibling directory named `<repo>-<key>-<task>`. Edit the name
+  or choose a different local base before Start. Fold names into bounded
+  lowercase ASCII components separated by hyphens. Prefix branches with
+  `aw/` and show numbered alternatives for retained names. Refuse occupied
+  directories and overlapping checkouts. Older associations under the app's
+  `Worktrees/` directory stay in place and match only their original repo.
+- Revalidate the preview, reserve the sibling directory exclusively in a
+  user-owned parent and use `worktree add --no-track -b` with a verified
+  full commit ID. Verify the result before writing the association. Git and
+  JSON cannot commit together. On partial failure leave the evidence for
+  manual inspection. Forgetting an association touches only the catalog.
 
 ### Execution and removal
 
@@ -367,17 +407,17 @@ environment. No inherited Git overrides, global/system configuration,
 interactive prompts, lazy network fetch, optional locks or replacement
 objects. Disable hooks in the filesystem, filesystem monitors and automatic
 maintenance; refuse configured command hooks and external filters. This
-deliberately doesn't emulate every user configuration. Choose trusted repos
-or use a manual folder. User-launched shells and CLIs retain their own
-normal configuration.
+deliberately doesn't emulate every user configuration. Choose trusted repos.
+User-launched shells and CLIs retain their own normal configuration.
 
 Use NUL-framed `worktree list --porcelain -z` and status records. Don't
 assume success with warnings means complete information. Background status
 reads don't queue an attach behind Git; only publish results for the same
 request and workspace. `SessionManager` serializes mutations with tmux
-starts. New managed panes exclude inherited Git directory/index overrides.
+starts. New panes exclude inherited Git directory and index overrides.
 Start and Restart revalidate the saved target before launching or ending an
-old process. A per-task manual folder overrides only the next launch context.
+old process. Restart upgrades legacy tasks only for a verified main checkout
+or the original registered worktree. Otherwise the original pane keeps running.
 Resume, Detach, Stop, quit, remapping and Jira changes never clean a tree.
 
 Removal is separately confirmed against an exact snapshot. Check again:
@@ -417,17 +457,14 @@ sequence. `@agent-workspace-v1` must match the canonical socket label.
 `@aw-task`, `@aw-program` and `@aw-directory` record the task ID, program
 and original absolute directory. Managed launches add an optional
 `@aw-worktree-v1` UUID; unmodified M2/M3 sessions still attach without it
-or any lookup in Git or the catalog. M2's `LOCAL-01` through `LOCAL-03`
-remain valid. Jira tasks use `jira-v1-` and exactly 64 lowercase hex digits: SHA-256
-of UTF-8 `lowercase-cloud-uuid:decimal-issue-id`. The same issue survives a
-key or summary change; another site cannot collide just by reusing the number.
-The hash is an opaque join key, not encryption or proof of ownership. No
-remote text, issue key or account information is placed in the options.
-The path is base64-encoded to keep tabs, newlines and tmux syntax out of
-the metadata framing, not for secrecy. No second session index, serialized
-launch environment or terminal transcript. The session ID lasts until exit, not across
-reboot. The options are an ownership convention, not protection against
-other programs running as the same user.
+or any lookup in Git or the catalog. Validate `@aw-task` as a repository,
+a scoped task or an older unscoped ID. See [repository and issue
+identity](#repository-and-issue-identity). The hash is an opaque join key.
+The path can include the suggested task slug. Base64 encoding keeps tabs,
+newlines and tmux syntax out of the metadata framing. It provides no secrecy.
+There is no second session index, serialized launch environment or terminal
+transcript. Session IDs last until exit or reboot. The options express an
+ownership convention that other programs running as the same user can change.
 
 On launch, activation, manual refresh and client exit, enumerate canonical
 labels in the current user's private `tmux-UID` directory. Check socket type
@@ -571,7 +608,8 @@ accessibility scripting, `attach -d` or provider-specific commands.
   five-second login probe off the main thread, with null stdin, to read PATH
   after a NUL marker. No other environment variables need to be dumped.
   Run the real interactive login shell in the pane. For an agent, the fixed
-  command `exec "$AGENT_WORKSPACE_CLI"` uses its resolved executable path
+  command changes back to `"$AGENT_WORKSPACE_DIRECTORY"` after shell
+  startup, then runs `exec "$AGENT_WORKSPACE_CLI"` with its resolved path
   from the environment, with no prompt or permission overrides. Shell startup
   is user code; it may run twice, depend on a TTY or change directories.
   Shell aliases are not standalone executables.

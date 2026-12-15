@@ -1,9 +1,15 @@
 import SwiftUI
 
 struct ReviewInspector: View {
+    private struct Selection: Equatable {
+        let task: WorkspaceTask
+        let repository: LocalRepository?
+    }
+
     let controller: ReviewController
     let task: WorkspaceTask
     let managed: ManagedWorktree?
+    let repository: LocalRepository?
     @Environment(\.scenePhase) private var scenePhase
     @ViewState private var discard = false
 
@@ -11,7 +17,7 @@ struct ReviewInspector: View {
         VStack(spacing: 0) {
             HStack {
                 Text("Review").font(.headline)
-                Text(verbatim: task.isJira ? "Jira \(task.id.suffix(8))" : task.id)
+                Text(verbatim: task.shortLabel)
                     .font(.caption).foregroundStyle(.secondary).help(task.id)
                 Spacer()
                 if controller.busy { ProgressView().controlSize(.small) }
@@ -62,8 +68,11 @@ struct ReviewInspector: View {
                             Text("Preserve unsaved work for \(pending.task.id) before discarding.").font(.headline)
                             ForEach(pending.drafts) { draft in ReviewRecovery(draft: draft) }
                         } else if controller.document?.task == task {
-                            ReviewChooser(controller: controller, managed: managed, visit: controller.visit)
-                                .id(controller.visit)
+                            ReviewChooser(
+                                controller: controller, managed: managed, repository: repository,
+                                visit: controller.visit
+                            )
+                            .id(controller.visit)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading).padding(14)
@@ -72,7 +81,7 @@ struct ReviewInspector: View {
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .task(id: task) { await controller.open(task) }
+        .task(id: Selection(task: task, repository: repository)) { await controller.open(task) }
         .task(id: scenePhase == .active && controller.snapshot != nil ? controller.visit : nil) {
             guard scenePhase == .active, controller.snapshot != nil else { return }
             let visit = controller.visit
@@ -108,6 +117,7 @@ struct ReviewWarning: View {
 private struct ReviewChooser: View {
     let controller: ReviewController
     let managed: ManagedWorktree?
+    let repository: LocalRepository?
     let visit: UUID
     @ViewState private var base: LocalBranch?
 
@@ -125,6 +135,12 @@ private struct ReviewChooser: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading).padding(6)
             }
+        }
+        if let repository {
+            Button("Inspect \(repository.name)", systemImage: "folder") {
+                Task { await controller.inspect(.repository(repository), visit: visit) }
+            }
+            .help(repository.path)
         }
         Button("Choose Checkout...", systemImage: "folder") { choose() }
             .help("Choose the trusted root of a main checkout with a .git directory")

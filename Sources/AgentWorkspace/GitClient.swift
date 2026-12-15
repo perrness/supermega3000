@@ -31,7 +31,7 @@ struct GitClient: Sendable {
         } catch is CommandOutput.Failure {
             throw WorkspaceError.uncertain
         } catch {
-            throw WorkspaceError("Cannot run Git. Check your Command Line Tools. Manual folders and Resume still work.")
+            throw WorkspaceError("Cannot run Git. Check your Command Line Tools. Existing sessions can still resume.")
         }
         // A warning (e.g. an unreadable directory) can accompany a successful but incomplete status.
         guard result.stderr.isEmpty, result.status == 0 || (allowingOne && result.status == 1) else {
@@ -89,7 +89,7 @@ struct GitClient: Sendable {
             ["config", "--name-only", "--get-regexp", #"^(hook\..*\.command|filter\..*\.(clean|smudge|process))$"#],
             in: path, allowingOne: true)
         guard extensions.status == 1 else {
-            throw WorkspaceError("This repository configures command hooks or external filters. Use a manual folder.")
+            throw WorkspaceError("This checkout uses command hooks or external filters that the app cannot run safely.")
         }
         return paths[2]
     }
@@ -115,7 +115,7 @@ struct GitClient: Sendable {
         return branches
     }
 
-    struct Tree {
+    struct Tree: Sendable {
         let path: String
         let tip: String
         let branch: String?
@@ -153,6 +153,23 @@ struct GitClient: Sendable {
         guard objectID(base.tip), preview.bases.contains(base) else { throw WorkspaceError.changed }
         _ = try run(
             ["worktree", "add", "-q", "--no-track", "-b", preview.branch, "--", preview.path, base.tip], in: path)
+    }
+
+    func newBranch(_ name: String, in repository: LocalRepository) throws {
+        _ = try run(["check-ref-format", "refs/heads/" + name], in: repository.path)
+        // Always branch from the current HEAD. Never check out another commit or discard local edits.
+        _ = try run(["switch", "-q", "--no-track", "-c", name], in: repository.path)
+    }
+
+    func githubRepository(in repository: LocalRepository) throws -> GitHubRepository? {
+        try repository.verify()
+        let result = try run(
+            ["config", "--local", "--no-includes", "-z", "--get-all", "remote.origin.url"],
+            in: repository.path, allowingOne: true)
+        guard result.status == 0, result.stdout.last == 0,
+            let url = String(data: result.stdout.dropLast(), encoding: .utf8), !url.utf8.contains(0)
+        else { return nil }
+        return GitHubRepository(remote: url)
     }
 
     func changes(at path: String) throws -> Set<String> {

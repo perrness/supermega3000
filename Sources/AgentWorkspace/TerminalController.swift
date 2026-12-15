@@ -5,18 +5,34 @@ import Observation
 @Observable
 final class TerminalController {
     enum Phase { case idle, connecting, attached }
+    enum LaunchMode { case current, branch, worktree }
+    struct LaunchRequest: Equatable {
+        let task: WorkspaceTask
+        let program: Program
+        let suggestedName: String?
+        let plan: LaunchPlan
+    }
     enum Operation: String {
+        case choosing = "Opening repository"
         case starting = "Starting"
         case stopping = "Stopping"
         case restarting = "Restarting"
     }
 
     var program: Program = .shell
-    private var folders: [WorkspaceTask: URL] = [:]
     private(set) var catalog = WorkspaceCatalog()
     private(set) var catalogLoaded = false
     private(set) var catalogError: String?
     private var catalogRequest: UUID?
+    private var checkoutRequest: UUID?
+    private(set) var checkout: RepositorySnapshot?
+    private(set) var checkoutError: String?
+    private var restoredRepository = false
+    private(set) var repository: LocalRepository?
+    private(set) var repositoryTask: WorkspaceTask?
+    private var chosenMode: LaunchMode?
+    var launchName: String?
+    var launchBase: LocalBranch?
     private(set) var task: WorkspaceTask = .explore
     private(set) var sessions: [WorkspaceSession] = []
     private var activity: [UUID: AgentReading] = [:]
@@ -37,18 +53,37 @@ final class TerminalController {
     @ObservationIgnored private var activityRequest: UUID?
 
     var selected: WorkspaceSession? { sessions.first { $0.id == selectedID } }
-    var workspace: ManagedWorktree? { catalog.workspace(for: task) }
-    var hasManualFolder: Bool { folders[task] != nil }
-    var launchWorkspace: ManagedWorktree? { folders[task] == nil ? workspace : nil }
-    var directory: URL {
-        get { folders[task] ?? workspace?.url ?? FileManager.default.homeDirectoryForCurrentUser }
-        set { folders[task] = newValue }
+    func contextualTask(_ source: WorkspaceTask) -> WorkspaceTask {
+        source.scoped(to: repositoryTask)
     }
+
+    func belongsToRepository(_ session: WorkspaceSession) -> Bool {
+        session.task.repositoryID == repositoryTask?.id
+    }
+
+    var workspace: ManagedWorktree? {
+        if let selected, let id = selected.worktreeID {
+            return catalog.worktrees.first { $0.id == id && $0.matches(selected.task) }
+        }
+        guard repository != nil else { return nil }
+        return catalog.workspace(for: task, in: repository)
+    }
+
+    var launchMode: LaunchMode {
+        get { chosenMode ?? (workspace == nil ? .current : .worktree) }
+        set { chosenMode = newValue }
+    }
+
+    var launchWorkspace: ManagedWorktree? { launchMode == .worktree ? workspace : nil }
+    var directory: URL? { launchWorkspace?.url ?? repository?.url }
     var refreshing: Bool { refreshID != nil }
     var canLaunch: Bool {
         operation == nil && phase != .connecting && !refreshing && size != nil && !needsReload && Assets.tmux != nil
     }
-    var canStart: Bool { canLaunch && selectedID == nil && (catalogLoaded || folders[task] != nil) }
+    var canStart: Bool {
+        canLaunch && selectedID == nil && catalogLoaded && repository != nil
+            && task.repositoryID == repositoryTask?.id && checkoutError == nil
+    }
 
     init(manager: SessionManager = SessionManager()) {
         self.manager = manager
@@ -62,7 +97,10 @@ final class TerminalController {
         catalogRequest = request
         do {
             let saved = try await manager.catalog()
-            if request == catalogRequest { applyCatalog(saved) }
+            if request == catalogRequest {
+                applyCatalog(saved)
+                await refreshCheckout()
+            }
         } catch {
             guard request == catalogRequest else { return }
             catalogLoaded = false
@@ -75,11 +113,94 @@ final class TerminalController {
         catalog = saved
         catalogLoaded = true
         catalogError = nil
+        // A catalog reload must never move a live session or replace a more recent selection.
+        if !restoredRepository {
+            restoredRepository = true
+            if let selected {
+                activate(saved.repository(for: selected.task))
+            } else if let active = saved.activeRepository {
+                activate(active)
+                task = task.isJira ? contextualTask(task) : repositoryTask ?? .explore
+            }
+        }
     }
 
-    func useWorkspace(_ tree: ManagedWorktree) {
-        guard workspace == tree else { return }
-        folders[task] = nil
+    private func activate(_ repository: LocalRepository?) {
+        guard repository != self.repository else { return }
+        self.repository = repository
+        repositoryTask = repository.map(WorkspaceTask.init(repository:))
+        resetLaunch()
+        checkoutRequest = nil
+        checkout = nil
+        checkoutError = nil
+    }
+
+    func selectRepository(at url: URL?, expecting saved: LocalRepository? = nil) async {
+        guard operation == nil else { return }
+        operation = .choosing
+        errorMessage = nil
+        do {
+            let saved = try await manager.selectRepository(at: url, expecting: saved)
+            let changed = saved.activeRepository != repository
+            applyCatalog(saved)
+            activate(saved.activeRepository)
+            operation = nil
+            if changed { select(task.isJira ? contextualTask(task) : repositoryTask ?? .explore) }
+            await refreshCheckout()
+        } catch {
+            operation = nil
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    // Resume is attach-only. Resolve the saved identity without running Git or requiring the checkout to exist.
+    private func restoreContext(for task: WorkspaceTask) {
+        guard task.repositoryID != repositoryTask?.id else { return }
+        activate(catalog.repository(for: task))
+        if repository != nil { Task { await refreshCheckout() } }
+    }
+
+    func refreshCheckout() async {
+        guard let repository else { return }
+        let request = UUID()
+        checkoutRequest = request
+        do {
+            let result = try await Task.detached { [manager] in try manager.snapshot(repository) }.value
+            guard checkoutRequest == request else { return }
+            checkout = result
+            checkoutError = nil
+        } catch {
+            guard checkoutRequest == request else { return }
+            checkout = nil
+            checkoutError = error.localizedDescription
+        }
+    }
+
+    private func resetLaunch() {
+        chosenMode = nil
+        launchName = nil
+        launchBase = nil
+    }
+
+    func plan(suggestedName: String? = nil) throws -> LaunchPlan {
+        guard let repository, task.repositoryID == repositoryTask?.id else {
+            throw WorkspaceError("Choose a repository before starting a session.")
+        }
+        if let tree = launchWorkspace { return .saved(tree) }
+        if launchMode == .current { return .checkout(repository) }
+        guard let checkout, checkout.repository == repository else { throw WorkspaceError.changed }
+        let name = GitName.slug(launchName ?? suggestedName ?? task.suggestedName())
+        if launchMode == .branch {
+            guard let base = checkout.current else {
+                throw WorkspaceError("Creating a branch requires a committed current branch.")
+            }
+            return .branch(repository, base: base, name: name, branch: try checkout.branch(for: name, worktree: false))
+        }
+        let preview = try checkout.preview(task: task, name: name)
+        guard let base = launchBase ?? checkout.current, preview.bases.contains(base) else {
+            throw WorkspaceError("Choose a local base for the worktree.")
+        }
+        return .worktree(preview, base: base)
     }
 
     func refresh() async {
@@ -166,7 +287,9 @@ final class TerminalController {
     func select(_ task: WorkspaceTask) {
         guard operation == nil else { return }
         if selectedID != nil { detach() }
-        self.task = task
+        if task.repositoryID != nil { restoreContext(for: task) }
+        self.task = task.repositoryID == nil ? contextualTask(task) : task
+        resetLaunch()
         selectedID = nil
         if !needsReload { errorMessage = nil }
     }
@@ -176,21 +299,29 @@ final class TerminalController {
             selectedID != session.id || phase == .idle
         else { return }
         detach()
+        restoreContext(for: session.task)
         task = session.task
+        resetLaunch()
         selectedID = session.id
         guard !needsReload else { return }
         errorMessage = nil
         phase = .connecting
     }
 
-    func start(observe: Bool = false) async {
-        guard canStart else { return }
-        await launch(replacing: nil, observe: observe)
+    func launchRequest(suggestedName: String? = nil) -> LaunchRequest? {
+        guard let plan = try? plan(suggestedName: suggestedName) else { return nil }
+        return LaunchRequest(task: task, program: program, suggestedName: suggestedName, plan: plan)
+    }
+
+    func start(_ request: LaunchRequest?, observe: Bool = false) async {
+        // A queued click belongs to the exact task, checkout and options shown when Start was pressed.
+        guard canStart, let request, request == launchRequest(suggestedName: request.suggestedName) else { return }
+        await launch(.start(request), observe: observe)
     }
 
     func restart(_ session: WorkspaceSession, observe: Bool = false) async {
         guard selected?.matches(session) == true else { return }
-        await launch(replacing: session, observe: observe)
+        await launch(.restart(session), observe: observe)
     }
 
     private func remove(_ session: WorkspaceSession) {
@@ -199,21 +330,40 @@ final class TerminalController {
         observedSince[session.id] = nil
     }
 
-    private func launch(replacing previous: WorkspaceSession?, observe: Bool) async {
+    private enum Launch {
+        case start(LaunchRequest)
+        case restart(WorkspaceSession)
+    }
+
+    private func launch(_ action: Launch, observe: Bool) async {
         guard canLaunch, let size else { return }
-        operation = previous == nil ? .starting : .restarting
         refreshID = nil
         errorMessage = nil
         do {
-            let live = try await manager.start(
-                task: task, program: previous?.program ?? program, directory: previous?.directory ?? directory,
-                size: size, worktreeID: previous == nil ? launchWorkspace?.id : previous?.worktreeID,
-                replacing: previous, observe: observe)
-            if let previous { remove(previous) }
+            let live: WorkspaceSession
+            switch action {
+            case .restart(let previous):
+                operation = .restarting
+                live = try await manager.restart(previous, size: size, observe: observe)
+                if previous.task.repositoryID == nil { await reloadWorkspaces() }
+                remove(previous)
+            case .start(let request):
+                operation = .starting
+                live = try await manager.start(
+                    task: request.task, program: request.program, plan: request.plan, size: size, observe: observe)
+                if case .worktree = request.plan { await reloadWorkspaces() }
+                if case .branch = request.plan { await refreshCheckout() }
+            }
             sessions.append(live)
             operation = nil
             resume(live)
         } catch {
+            if case .start(let request) = action {
+                await reloadWorkspaces()
+                if case .branch(_, _, _, let name) = request.plan, checkout?.current?.name == name {
+                    chosenMode = .current
+                }
+            }
             operation = nil
             errorMessage = error.localizedDescription
             await refresh()

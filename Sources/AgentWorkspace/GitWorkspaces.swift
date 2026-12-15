@@ -17,53 +17,48 @@ extension SessionManager {
         }
     }
 
-    func preview(task: WorkspaceTask, at url: URL, expecting saved: LocalRepository? = nil) throws -> WorkspacePreview {
-        let repository = try git.repository(at: url, expecting: saved)
+    func selectRepository(at url: URL?, expecting saved: LocalRepository? = nil) throws -> WorkspaceCatalog {
+        let repository = try url.map { try git.repository(at: $0, expecting: saved) }
+        if let repository { try store.checkLocation(of: repository) }
+        return try store.update { $0.select(repository) }
+    }
+
+    nonisolated func snapshot(_ repository: LocalRepository) throws -> RepositorySnapshot {
         try store.checkLocation(of: repository)
-        let path = try store.destination(for: task)
-        let trees = try git.trees(in: repository)
-        guard !trees.contains(where: { containsPath($0.path, path) || containsPath(path, $0.path) }) else {
-            throw WorkspaceError("The destination overlaps a registered checkout. Inspect Git worktrees first.")
-        }
-        try store.checkDestination(path, reserve: false)
-        let branches = try git.branches(in: repository)
-        guard !branches.isEmpty else { throw WorkspaceError("This repository has no committed local base branches.") }
-        // Default macOS volumes also collide on loose refs that differ only in case.
-        let names = Set(branches.map { $0.name.lowercased() })
-        var name = task.workspaceBranch
-        var number = 1
-        while names.contains(name) {
-            if let existing = trees.first(where: { $0.branch?.lowercased() == name }) {
-                throw WorkspaceError("Branch \(name) is already in use at \(existing.path). Inspect it manually.")
-            }
-            number += 1
-            name = "\(task.workspaceBranch)-\(number)"
-        }
-        guard !trees.contains(where: { $0.branch?.lowercased() == name }), !names.contains("aw"),
-            !names.contains(where: { $0.hasPrefix(name + "/") })
-        else { throw WorkspaceError("The branch \(name) conflicts with an existing ref. Inspect local branches.") }
-        return WorkspacePreview(task: task, repository: repository, bases: branches, branch: name, path: path)
+        _ = try git.repository(at: repository.url, expecting: repository)
+        return RepositorySnapshot(
+            repository: repository, branches: try git.branches(in: repository), trees: try git.trees(in: repository))
+    }
+
+    func preview(
+        task: WorkspaceTask, at url: URL, expecting saved: LocalRepository? = nil, name: String? = nil
+    ) throws -> WorkspacePreview {
+        let repository = try git.repository(at: url, expecting: saved)
+        let result = try snapshot(repository).preview(task: task, name: name ?? task.suggestedName())
+        try store.checkDestination(result, reserve: false)
+        return result
     }
 
     func create(_ preview: WorkspacePreview, from base: LocalBranch) throws -> WorkspaceCatalog {
         let repository = preview.repository
         try store.checkLocation(of: repository)
-        guard preview.bases.contains(base), preview.path == (try store.destination(for: preview.task))
+        guard preview.task.belongs(to: repository), preview.bases.contains(base), GitName.valid(preview.name),
+            preview.path == repository.destination(for: preview.name)
         else { throw WorkspaceError.changed }
         return try store.update { catalog in
-            if let saved = catalog.workspace(for: preview.task) {
-                guard saved.repository == repository, saved.base == base, saved.branch == preview.branch,
+            if let saved = catalog.workspace(for: preview.task, in: repository) {
+                guard saved.path == preview.path, saved.base == base, saved.branch == preview.branch,
                     try status(of: saved).problem == nil
                 else { throw WorkspaceError.changed }
                 return
             }
             guard !catalog.worktrees.contains(where: { $0.path == preview.path }) else { throw WorkspaceError.changed }
             let fresh = try self.preview(
-                task: preview.task, at: URL(fileURLWithPath: repository.path), expecting: repository)
+                task: preview.task, at: repository.url, expecting: repository, name: preview.name)
             guard fresh.bases.contains(base), fresh.branch == preview.branch, fresh.path == preview.path else {
                 throw WorkspaceError.changed
             }
-            try store.checkDestination(fresh.path, reserve: true)
+            try store.checkDestination(fresh, reserve: true)
             do {
                 let directory = try DirectoryID(fresh.path)
                 try git.add(fresh, from: base)
@@ -85,7 +80,9 @@ extension SessionManager {
     // A slow status read must not queue an attach-only Resume behind Git.
     nonisolated func inspect(_ tree: ManagedWorktree) async throws -> WorktreeStatus {
         try Task.checkCancellation()
-        guard try store.load().workspace(for: tree.task) == tree else { throw WorkspaceError.changed }
+        guard try store.load().workspace(for: tree.task, in: tree.repository) == tree else {
+            throw WorkspaceError.changed
+        }
         return try status(of: tree)
     }
 
@@ -140,7 +137,7 @@ extension SessionManager {
         let tree = confirmed.workspace
         if let block = confirmed.removalBlock { throw WorkspaceError(block) }
         return try store.update { catalog in
-            guard catalog.workspace(for: tree.task) == tree else { throw WorkspaceError.changed }
+            guard catalog.workspace(for: tree.task, in: tree.repository) == tree else { throw WorkspaceError.changed }
             try requireUnused(tree)
             let current = try status(of: tree, forRemoval: true)
             if let block = current.removalBlock { throw WorkspaceError(block) }
@@ -161,7 +158,7 @@ extension SessionManager {
 
     func forget(_ tree: ManagedWorktree) throws -> WorkspaceCatalog {
         try store.update { catalog in
-            guard catalog.workspace(for: tree.task) == tree else { throw WorkspaceError.changed }
+            guard catalog.workspace(for: tree.task, in: tree.repository) == tree else { throw WorkspaceError.changed }
             catalog.worktrees.removeAll { $0.id == tree.id }
         }
     }

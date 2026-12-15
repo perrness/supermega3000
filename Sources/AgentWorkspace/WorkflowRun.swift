@@ -196,12 +196,12 @@ struct WorkflowRun: Identifiable, Codable, Sendable {
         return nil
     }
 
-    func handoff(jiraExcerpt: String? = nil) throws -> String {
+    func handoff(excerpt: String? = nil, source: String = "Jira") throws -> String {
         guard current.state == .editing, unavailable == nil else { throw WorkflowError.changed }
         try WorkflowText.check(current.prompt, limit: WorkflowText.promptLimit, field: "Prompt")
-        guard let jiraExcerpt else { return current.prompt }
-        try WorkflowText.check(jiraExcerpt, limit: WorkflowText.sourceLimit, field: "Jira excerpt")
-        return current.prompt + WorkflowPrompt.context("Jira excerpt", jiraExcerpt)
+        guard let excerpt else { return current.prompt }
+        try WorkflowText.check(excerpt, limit: WorkflowText.sourceLimit, field: "\(source) excerpt")
+        return current.prompt + WorkflowPrompt.context("\(source) excerpt", excerpt)
     }
 
     mutating func edit(_ field: Edit, text: String) throws {

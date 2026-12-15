@@ -1,11 +1,15 @@
 # Agent Workspace
 
-A native macOS workspace for an interactive shell, OpenAI Codex CLI or GitHub
-Copilot CLI. Multiple independent sessions run in tmux, with one terminal
-visible at a time. **M7** adds [local review and PR preparation](#review-changes-and-prepare-a-pr-optional)
-beside that terminal. [Agent activity](#observe-an-agent-optional),
-[workflow file checks](#check-workflow-results), test reports and your
-decisions are separate. Freeform sessions still work without Git or Jira.
+A native macOS workspace for an interactive shell, OpenAI Codex CLI or
+GitHub Copilot CLI. Pick a repository once, then start a session on its
+current branch, create a branch, or use a sibling worktree. Jira assignments
+and the repository’s open GitHub issues share the sidebar. Multiple
+independent sessions run in tmux with one terminal visible at a time.
+
+[Agent activity](#observe-an-agent-optional),
+[workflows](#use-a-workflow-optional) and
+[local review and PR preparation](#review-changes-and-prepare-a-pr-optional)
+are optional. You can work without an issue tracker or remote.
 
 ## Build and run
 
@@ -36,6 +40,46 @@ its own prerequisites and sign-in. Check `codex --version` or `copilot --version
 in your normal shell. Neither CLI is required for **Shell**. If a tool is
 missing, put its executable on the login shell's PATH, not just behind an
 alias. Finder's PATH can differ from your terminal's.
+
+## Choose a repository
+
+Press **Command-O** or use the folder button at the top of the sidebar.
+Choose the root of a trusted main Git checkout with its own `.git` directory.
+Use the **Repository** menu to switch between checkouts. The app remembers
+your last explicit selection across launches. Selecting a repo or issue
+never starts an agent or changes a branch.
+
+- **New Session** (Command-N) opens launch controls for the main checkout
+  without an issue. You can also select a Jira assignment, GitHub issue or
+  local task. Choose a program and press **Command-Return** to start.
+- Each session, workflow, review and worktree belongs to a specific local
+  checkout and task. Two clones have separate histories even for the same
+  issue. Changing repos keeps the selected Jira issue and loads its work
+  for the new checkout. GitHub issues follow the selected repo.
+- **Other sessions** includes live panes outside the displayed rows. Pick
+  one to resume its original process and return to its repository. Switching
+  repos detaches the display from the old pane and leaves that pane running.
+- **No Repository** lets you browse Jira, open older unscoped workflows
+  and reviews, and resume previous sessions. New launches require a repo.
+  A legacy pane can restart only if its original folder identifies a main
+  checkout or a saved worktree. Otherwise start a new session separately.
+
+## GitHub issues (optional)
+
+For a standard GitHub.com HTTPS or SSH `origin`, the app calls
+[GitHub CLI](https://cli.github.com/) with the explicit owner and repository.
+Install `gh` and sign in using `gh auth login` in your regular terminal.
+Use `gh auth status` to check access. The app has no separate GitHub token
+form. Repositories without a supported origin, offline use and CLI errors
+do not block local sessions or Jira.
+
+**GitHub issues** lists open issues, initially fetching up to 50. Expand
+the list, **Load More Issues** or refresh next to the repository name.
+Search matches loaded titles and numbers. Select an issue to read its
+description, or open **Issue Details** in a running session. **View on
+GitHub** opens the issue in your browser. The app keeps issue text in
+memory and never submits it to an agent. Check the suggested Git names
+before starting because they can include words from the title.
 
 ## Connect Jira Cloud (optional)
 
@@ -76,46 +120,49 @@ If Keychain access fails, unlock the login keychain and retry. If needed,
 quit and remove only `local.agentworkspace.app.jira-cloud.v1` for this
 connection in Keychain Access. A failed disconnect isn't a confirmed deletion.
 
-There is no offline issue cache. **Other Jira sessions** lists live sessions
+There is no offline issue cache. **Other sessions** lists live sessions
 by program and short ID when issues are filtered out, reassigned, inaccessible
 or offline, including after relaunch or disconnect. Select the session, not
 **Start**, to return to the existing process. Refresh issues when access returns.
 
-## Use a Git workspace (optional)
+## Choose how to start
 
-Use a recent `/usr/bin/git` from Apple's developer tools and a **trusted,
-non-bare main checkout** with its own `.git` directory. A linked worktree
-has separate files, index and branch, but shares repository history and
-refs. It is not a sandbox.
+Use a recent `/usr/bin/git` from Apple's developer tools. The two checkboxes
+are alternatives. Check the launch path, branch and any suggested name
+before clicking **Start**.
 
-1. Select a task and open **Git Workspace...**. Use **Choose Repository...**
-   to inspect a checkout, or **Inspect Suggestion** for a mapped Jira issue.
-   A suggestion alone doesn't run Git. You can always override it.
-2. For Jira, pick a project or component under **Scope** and use **Save
-   Mapping**, **Replace Mapping** or **Forget Mapping**. A single distinct
-   component match wins over the project default. If components disagree,
-   there is no match, or inspection finds a stale path, choose explicitly.
-   **All Saved Mappings** also lets you forget mappings without Jira.
-3. Select a **Local base** and check the commit, new branch and destination.
-   **Create Worktree** uses that committed snapshot, not the staged or
-   unstaged files in your original checkout. It doesn't switch your branch,
-   fetch, pull or start a program. Names such as `aw/local-01` and
-   `aw/jira-<digest suffix>` don't contain issue text. When a retained name
-   is taken, review the numbered alternative before creating it.
-4. Click **Start** to launch in the worktree. Select the task again to
-   start another session, or a session row to resume that exact process.
-   Command-O overrides the launch folder for just this task in this app
-   run; **Use Workspace** switches back. Neither choice moves a live shell.
+| Selection | What Start does |
+| --- | --- |
+| Neither | Run in the selected main checkout on its current branch. |
+| **New branch** | Create and switch to a new local branch at the current commit. Staged and unstaged edits stay in the main checkout. **All sessions in that checkout see the switch.** |
+| **Use worktree** | Reopen this task’s saved worktree or create one on a new branch. The local base defaults to the current branch. You can change it before starting. Only committed files are copied. The main checkout stays on its branch. |
 
-The local catalog (`workspaces-v1.json`) and `Worktrees/` live under
-`~/Library/Application Support/Agent Workspace/`. Each task can have one
-managed worktree. It survives shell exit, Stop, quit, changes to mappings
-and Jira disconnect. **Other Jira workspaces** keeps saved checkouts
-accessible when their issues aren't visible, even with no running session.
+For example, GitHub issue #42, “Fix login”, in `~/repos/billing` suggests
+branch `aw/42-fix-login` and sibling folder `~/repos/billing-42-fix-login`.
+A Jira issue such as WEB-17 suggests `billing-web-17-fix-login`. Edit
+**Name** to change the suggestion. Names are shortened and normalized.
+The preview shows numbered alternatives for retained branches. An occupied
+folder is never reused without its saved association. The branch name can
+become public if you push it yourself.
+
+Worktrees share Git history and refs. Each repo and task pair can have
+one managed worktree. Selecting its task checks **Use worktree** by
+default. Uncheck it to run in the main checkout. The catalog lives in
+`~/Library/Application Support/Agent Workspace/workspaces-v1.json`.
+For sibling worktrees, the repo's parent folder must belong to you and
+disallow group and public writes. Existing worktrees under the old
+`Worktrees/` directory stay there.
+**Other worktrees** keeps unlisted tasks accessible in the current repo.
+
+For a Jira project or component, open **Manage...**, select the mapping
+scope and use **Save Mapping**, **Replace Mapping** or **Forget Mapping**.
+One distinct component match wins over the project default. The
+**Repository** menu offers the suggestion when there's an unambiguous
+match. It never changes your selected repository automatically.
 
 ### Inspect, recover or remove
 
-**Refresh Status** in **Git Workspace...** checks the actual branch, changes
+**Refresh Status** in **Manage...** checks the actual branch, changes
 and whether its tip is reachable from the **current local base branch**.
 Clean does not mean merged. A squash or cherry-pick need not preserve
 ancestry. The app never merges, pushes or deletes branches.
@@ -134,17 +181,16 @@ a branch, directory or registration. Preserve the files and resolve the state
 in Git before retrying. **Forget Association...** on a stale record only
 forgets the link; it never removes files or sessions. Don't delete the app's
 support directory as a way to reset settings. If Git can't verify a checkout,
-use a manual folder or resume an existing session.
+choose another repository or resume an existing session.
 
 ## Start, switch and return
 
-1. Select a task such as **LOCAL-01** or an assigned issue. Click the folder path (Command-O),
-   choose a trusted folder and select **Shell**, **Codex** or **GitHub
-   Copilot**. Click **Start** or press Command-Return. The CLI controls its
-   own prompts and permissions.
-2. Select **LOCAL-02** to start another session. Selecting a task opens the
-   launch controls; it never launches or kills a process. Each session gets
-   its own row under its task, with a short ID and connection state.
+1. Choose a repo, select **New Session** or a task, then select **Shell**,
+   **Codex** or **GitHub Copilot**. Click **Start** or press Command-Return.
+   The CLI controls its own prompts and permissions.
+2. Select the same or another task to open launch controls again. Each
+   session has a row with a short ID and connection state. A task can have
+   several live sessions.
 3. Select a **session row** to switch to that running process. **Detach**
    disconnects just the app; **Resume** reconnects. Switching, closing the
    window, quitting and losing the display leave the pane running.
@@ -215,7 +261,7 @@ Hide it at any time. **Start Run** creates a workflow for the selected task;
    architecture and design review, or **Investigate, plan, implement and verify**.
 2. In **Prompt**, review the goal, required results, criteria and exact
    draft. Edit it or add task context. Accepted inputs are quoted as
-   untrusted data. **Add Jira Excerpt** shows a separate, temporary suffix
+   untrusted data. **Add Jira Excerpt** or **Add GitHub Excerpt** shows a temporary suffix
    for a visible issue. Check both parts before copying.
 3. Select an existing session or explicitly start one. Session, model and
    effort preferences are advice, not CLI settings. **Copy Prompt** copies
@@ -269,14 +315,14 @@ Inputs name unique outputs of earlier stages. Write `approval: true` or
 Markdown, not YAML. Use plain UTF-8 files you own, not links. Definitions
 and templates are limited to 32 KiB each; each result to 64 KiB.
 
-Return to the task and open **Workflow** to resume, even without a process
-or checkout. If Jira is unavailable, use **Other Jira sessions**, **Other
-Jira workspaces** or, for runs without a saved worktree, **Other Jira workflows**.
-Choose a folder explicitly before starting offline without a worktree.
+Return to the repository and task and open **Workflow** to resume, even
+without a process. If an issue is unavailable, use **Other sessions**,
+**Other worktrees** or **Saved tasks**. Use **No Repository** for runs
+saved before repository-specific identities.
 
 **More → Show Saved Runs** opens `Workflow Runs/<task-id>/` under the same
 app support directory. Drafts, feedback and results are saved locally in
-plain text. Don't enter secrets. The temporary Jira selection isn't saved;
+plain text. Don't enter secrets. The temporary issue selection isn't saved;
 anything you type, paste or import into a saved editor **is**. A copied
 excerpt can remain on the system clipboard.
 
@@ -291,8 +337,9 @@ Select a task or its existing session and open **Review** in the toolbar.
 It shares the inspector with **Workflow**. You don't need a running agent,
 a workflow, Jira or a remote. Review never changes Git or publishes anything.
 
-1. **Inspect Worktree** checks this task's saved worktree. Or use **Choose
-   Checkout...** for a trusted main checkout with its own `.git` directory.
+1. **Inspect Worktree** checks this task's saved worktree. Use **Inspect**
+   with the repo name to check the selected main checkout. **Choose
+   Checkout...** lets you explicitly inspect another trusted main checkout.
    Neither the terminal folder nor a repository suggestion selects it for
    you. Check the path, actual branch or detached HEAD and commit. Choose a
    **Local base** and click **Compare**. Only the saved worktree's starting
@@ -360,7 +407,7 @@ a workflow, Jira or a remote. Review never changes Git or publishes anything.
 - Edits, comparison details and assessment fingerprints are saved in
   plaintext under `~/Library/Application Support/Agent Workspace/Reviews-v1/`.
   Don't enter secrets. **Recover Saved Text** works without reading a
-  missing checkout. **Other Jira reviews** keeps review-only tasks reachable
+  missing checkout. **Saved tasks** keeps review-only tasks reachable
   offline. **Reset Draft...** clears the title and restores the outline,
   keeping criteria and notes. If a save fails, preserve unsaved text before
   retrying, discarding unsaved edits or quitting without saving. Don't edit
@@ -391,13 +438,13 @@ tmux -N -L aw-UUID attach-session -t '=workspace'
 ## Verification
 
 `make test` runs Swift Testing with disposable Git repositories, synthetic
-Jira responses, an isolated credential store and real PTY I/O. With tmux on
+Jira responses, a GitHub CLI stand-in, an isolated credential store and real PTY I/O. With tmux on
 PATH it also runs removal, session, switching, exit and restart tests on
 private sockets. Workflow tests use temporary libraries, Markdown files,
 run records and a private pasteboard. Activity tests use synthetic hook
 inputs, not authenticated conversations. Review tests use real local Git
 comparisons, Swift Testing XML samples, malformed reports and competing saves.
-No account, network access to Jira or UI automation permissions are required.
+No live accounts, network access to issue trackers or UI automation permissions are required.
 See [M7 research and isolated app verification](.agent/m7-design.md),
 [M6 provider research, visible app checks and limits](.agent/m6-design.md),
 [M5 design and verification](.agent/m5-design.md),
@@ -407,6 +454,9 @@ and [M1 investigation](.agent/investigation.md) for the checks performed.
 
 Remaining manual checks on your Mac:
 
+- With an authorized GitHub CLI login, select a checkout with a known
+  GitHub.com origin. Compare issue numbers, titles, descriptions and
+  additional pages with the web UI, then switch repositories.
 - With authorization, connect in the app and compare assignments, a known
   issue's field ID, inline criteria and multiple comment pages with Jira.
   Quit, reopen, refresh and verify that **Disconnect and Forget** leaves no

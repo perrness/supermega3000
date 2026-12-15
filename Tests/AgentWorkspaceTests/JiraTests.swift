@@ -74,6 +74,110 @@ private final class Gate {
 }
 
 struct JiraTests {
+    @Test(.enabled(if: PrivateTmux.available))
+    @MainActor func sameAssignmentKeepsItsDetailsButSessionsAndSavedWorkFollowThePhysicalRepo() async throws {
+        let a = try GitFixture()
+        let b = try GitFixture()
+        let tmux = try PrivateTmux()
+        defer { tmux.cleanup() }
+        let manager = a.manager(environment: tmux.environment)
+        let jira = JiraController(
+            client: JiraClient { request in
+                switch request.url?.lastPathComponent {
+                case "myself": try reply(request, user)
+                case "jql": try reply(request, assigned)
+                case "field": try reply(request, "[]")
+                case "17": try reply(request, #"{"id":"17","fields":{"description":"One assignment"}}"#)
+                default: try reply(request, #"{"startAt":0,"total":0,"comments":[]}"#)
+                }
+            }, store: TestStore())
+        await jira.restore()
+        try await waitUntil { jira.visibleIssues.count == 2 }
+        let source = try #require(jira.visibleIssues.first?.id)
+        let terminal = TerminalController(manager: manager)
+        defer { terminal.detach() }
+        let support = WorkspaceStore(location: a.support)
+        let workflows = WorkflowController(store: WorkflowStore(support: support))
+        let reviews = ReviewController(git: ReviewGit(store: support), jira: jira)
+        await terminal.reloadWorkspaces()
+        terminal.select(source)
+        terminal.resize(to: tmux.size, for: terminal.connectionID)
+        #expect(!terminal.canStart)
+        await terminal.start(terminal.launchRequest())
+        #expect(try await manager.discover().isEmpty)
+
+        await terminal.selectRepository(at: a.repository)
+        let first = try #require(terminal.repository)
+        let taskA = terminal.task
+        jira.select(taskA)
+        try await waitUntil { jira.details?.description == "One assignment" }
+        let version = jira.details?.version
+        await workflows.load(taskA)
+        let definition = try #require(workflows.library.definitions.first)
+        await workflows.perform(.start(definition), visit: workflows.visit)
+        let run = try #require(workflows.run?.id)
+        await reviews.open(taskA)
+        #expect(reviews.issue?.details?.version == version)
+        await reviews.inspect(.repository(first), visit: reviews.visit)
+        let base = try #require(reviews.target?.bases.first)
+        await reviews.compare(base, visit: reviews.visit)
+        reviews.edit(.title, text: "Only in repo A", visit: reviews.visit)
+        #expect(await reviews.flush())
+        let requestA = try #require(terminal.launchRequest())
+        await terminal.start(requestA)
+        let paneA = try #require(terminal.selected)
+        let pid = try tmux.pid(paneA)
+        #expect(try tmux.command(paneA.socket, ["show-options", "-v", "-t", "=workspace:", "@aw-task"]) == taskA.id)
+
+        await terminal.selectRepository(at: b.repository)
+        let second = try #require(terminal.repository)
+        let taskB = terminal.task
+        #expect(taskB != taskA && taskB.source == source && taskA.source == source)
+        #expect(taskB.belongs(to: second) && !taskB.belongs(to: first))
+        #expect(WorkspaceTask(metadata: taskB.id) == taskB)
+        #expect(WorkspaceTask(metadata: taskA.id + "--" + WorkspaceTask(repository: second).id) == nil)
+        jira.select(taskB)
+        #expect(jira.details?.version == version && jira.issue?.id == source)
+        await workflows.load(taskB)
+        #expect(workflows.run == nil)
+        await reviews.open(taskB)
+        #expect(reviews.document?.drafts.isEmpty == true && reviews.issue?.details?.version == version)
+        terminal.resize(to: tmux.size, for: terminal.connectionID)
+        #expect(terminal.canStart)
+        await terminal.start(requestA)
+        #expect(terminal.selected == nil && terminal.task == taskB)
+        #expect(try await manager.discover().map(\.id) == [paneA.id])
+        await terminal.start(terminal.launchRequest())
+        let paneB = try #require(terminal.selected)
+        #expect(paneA.task == taskA && paneB.task == taskB && paneA.id != paneB.id)
+        #expect(!terminal.belongsToRepository(paneA) && terminal.belongsToRepository(paneB))
+        await #expect(throws: WorkspaceError.changed) {
+            try await manager.start(task: taskA, program: .shell, plan: .checkout(second), size: tmux.size)
+        }
+
+        let reopened = TerminalController(manager: a.manager(environment: tmux.environment))
+        defer { reopened.detach() }
+        await reopened.reloadWorkspaces()
+        await reopened.refresh()
+        #expect(reopened.sessions.count == 2 && reopened.repository == second)
+        let restored = try #require(reopened.sessions.first { $0.id == paneA.id })
+        reopened.resume(restored)
+        #expect(reopened.repository == first && reopened.task == taskA)
+        await reopened.reloadWorkspaces()
+        #expect(reopened.repository == first)
+        await workflows.load(reopened.task)
+        #expect(workflows.run?.id == run)
+        await reviews.open(reopened.task)
+        #expect(reviews.document?.drafts.first?.title == "Only in repo A")
+        try FileManager.default.moveItem(at: a.repository, to: a.root.appendingPathComponent("moved"))
+        try a.git("init", "-q", "-b", "main", a.repository.path, at: a.root)
+        await #expect(throws: WorkspaceError.stale) {
+            try await manager.restart(restored, size: tmux.size, observe: false)
+        }
+        #expect(try tmux.pid(restored) == pid)
+        _ = try await manager.attachment(to: restored)
+    }
+
     @Test func rejectsUnapprovedSitesBeforeSendingAnything() async {
         let client = JiraClient { _ in
             Issue.record("Invalid sites must not cause any requests")

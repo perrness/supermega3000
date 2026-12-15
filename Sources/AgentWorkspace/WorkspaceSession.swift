@@ -13,25 +13,73 @@ struct WorkspaceTask: Hashable, Identifiable, Codable, Sendable {
 
     init(cloudID: UUID, issueID: UInt64) {
         let identity = "\(cloudID.uuidString.lowercased()):\(issueID)"
-        let digest = SHA256.hash(data: Data(identity.utf8))
-        id = "jira-v1-" + digest.map { String(format: "%02x", $0) }.joined()
+        id = "jira-v1-" + Self.digest(identity)
+    }
+
+    init(github repository: GitHubRepository, number: UInt64) {
+        id = "github-v1-" + Self.digest("\(repository.slug.lowercased()):\(number)")
+    }
+
+    init(repository: LocalRepository) {
+        let directories = [repository.directory, repository.gitDirectory].map {
+            "\($0.device):\($0.inode):\($0.created):\($0.nanoseconds)"
+        }
+        id = "repo-v1-" + Self.digest(([repository.path] + directories).joined(separator: ":"))
+    }
+
+    private static func digest(_ value: String) -> String {
+        SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
     init?(metadata: String) {
         guard
-            Self.local.contains(where: { $0.id == metadata }) || metadata.wholeMatch(of: /jira-v1-[0-9a-f]{64}/) != nil
+            metadata.wholeMatch(of: /repo-v1-[0-9a-f]{64}/) != nil
+                || metadata.wholeMatch(
+                    of: /(?:LOCAL-0[123]|(?:jira|github)-v1-[0-9a-f]{64})(?:--repo-v1-[0-9a-f]{64})?/) != nil
         else { return nil }
         id = metadata
     }
 
-    var isJira: Bool { !Self.local.contains(self) }
+    // Keep the provider identity available for reading the issue. The full ID scopes the
+    // tmux tag, worktree, workflow and review to one physical main checkout.
+    var source: WorkspaceTask {
+        guard let separator = id.range(of: "--") else { return self }
+        return WorkspaceTask(id: String(id[..<separator.lowerBound]))
+    }
+
+    var repositoryID: String? {
+        if isRepository { return id }
+        guard let separator = id.range(of: "--") else { return nil }
+        return String(id[separator.upperBound...])
+    }
+
+    func scoped(to repositoryTask: WorkspaceTask?) -> WorkspaceTask {
+        guard let repositoryTask, repositoryTask.isRepository else { return source }
+        if isRepository { return repositoryTask }
+        return WorkspaceTask(id: source.id + "--" + repositoryTask.id)
+    }
+
+    func belongs(to repository: LocalRepository) -> Bool {
+        repositoryID == WorkspaceTask(repository: repository).id
+    }
+
+    var isJira: Bool { id.hasPrefix("jira-v1-") }
+    var isGitHub: Bool { id.hasPrefix("github-v1-") }
+    var isRepository: Bool { id.hasPrefix("repo-v1-") }
+    var isIssue: Bool { isJira || isGitHub }
+    var issueSource: String { isGitHub ? "GitHub" : "Jira" }
+    var shortLabel: String {
+        if isIssue { return "\(issueSource) \(source.id.suffix(8))" }
+        if isRepository { return "Repo \(id.suffix(8))" }
+        return source.id
+    }
 
     var title: String {
-        switch self {
+        switch source {
         case .explore: "Explore the codebase"
         case .investigate: "Investigate a bug"
         case .change: "Try a change"
-        default: "Jira issue"
+        default: isRepository ? "Repository session" : (isGitHub ? "GitHub issue" : "Jira issue")
         }
     }
 }

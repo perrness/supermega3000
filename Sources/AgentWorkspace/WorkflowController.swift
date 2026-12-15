@@ -279,7 +279,7 @@ final class WorkflowController {
             guard selected.map({ Data($0.utf8) }) == excerpt().map({ Data($0.utf8) }) else {
                 throw WorkflowError("The issue context changed. Review the prompt again.")
             }
-            let text = try checked.handoff(jiraExcerpt: selected)
+            let text = try checked.handoff(excerpt: selected, source: task.issueSource)
             let board = pasteboard ?? .general
             board.clearContents()
             guard board.setString(text, forType: .string) else { throw WorkflowError("Could not copy the prompt.") }

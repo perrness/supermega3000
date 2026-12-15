@@ -13,6 +13,7 @@ struct WorkflowStageView: View {
     let visit: UUID
     let terminal: TerminalController
     let jira: JiraController
+    let github: GitHubIssues
     @ViewState private var section = Section.prompt
     @ViewState private var selectedExcerpt: String?
     @ViewState private var comparison: WorkflowAttempt?
@@ -53,7 +54,8 @@ struct WorkflowStageView: View {
             decisions
         }
         .onAppear { if !editing { section = .results } }
-        .onChange(of: jira.issue?.id) { _, _ in selectedExcerpt = nil }
+        .onChange(of: jira.issue?.id) { selectedExcerpt = nil }
+        .onChange(of: githubIssue?.id) { selectedExcerpt = nil }
         .sheet(item: $comparison) { earlier in
             WorkflowComparison(
                 earlier: earlier, current: (run.accepted + [attempt]).first { $0.stageID == earlier.stageID })
@@ -74,9 +76,9 @@ struct WorkflowStageView: View {
             Text(verbatim: stage.prompt).font(.callout)
             Spacer()
             if editing {
-                if terminal.task.isJira {
-                    jiraContext
-                } else {
+                if terminal.task.isIssue {
+                    issueContext
+                } else if !terminal.task.isRepository {
                     Button("Add Task Title") {
                         let task = terminal.task
                         controller.edit(.prompt, text: attempt.prompt + "\n\nTask: \(task.title)", visit: visit)
@@ -91,10 +93,12 @@ struct WorkflowStageView: View {
             .frame(height: 210)
         if editing {
             if let excerpt {
-                Text("Temporary Jira text appended below. Not saved.").font(.caption.bold())
-                WorkflowTextView(label: "Untrusted Jira excerpt", text: WorkflowPrompt.context("Jira excerpt", excerpt))
-                    .frame(height: 115)
-                Button("Remove Jira Excerpt") { selectedExcerpt = nil }
+                Text("Temporary \(source) text appended below. Not saved.").font(.caption.bold())
+                WorkflowTextView(
+                    label: "Untrusted \(source) excerpt", text: WorkflowPrompt.context("\(source) excerpt", excerpt)
+                )
+                .frame(height: 115)
+                Button("Remove \(source) Excerpt") { selectedExcerpt = nil }
             }
             if let notice = controller.notice { Text(verbatim: notice).font(.callout) }
             Button("Copy Prompt", systemImage: "doc.on.doc") {
@@ -106,14 +110,14 @@ struct WorkflowStageView: View {
             Text("Paste and submit manually in your CLI, not at a shell prompt. Nothing is sent automatically.")
                 .font(.caption).foregroundStyle(.secondary)
         } else {
-            Text("Saved draft only. Temporary Jira excerpts are never retained. Revise or retry to edit.")
+            Text("Saved draft only. Temporary issue excerpts are never retained. Revise or retry to edit.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
 
     private var target: String {
         guard let selected = terminal.selected else {
-            return "No session selected. Select a session in the sidebar or choose a folder and Start."
+            return "No session selected. Select a session in the sidebar or choose a repository and Start."
         }
         let name = "\(selected.program.rawValue) \(selected.id.uuidString.prefix(6))"
         if let tree = selected.worktreeID, terminal.workspace?.id != tree {
@@ -122,8 +126,23 @@ struct WorkflowStageView: View {
         return terminal.phase == .attached ? "Attached: \(name)" : "\(name) is not attached. Resume explicitly."
     }
 
+    private var source: String { terminal.task.issueSource }
+
+    private var githubIssue: GitHubIssue? {
+        guard terminal.task.isGitHub, controller.task == terminal.task, github.repository == terminal.repository
+        else { return nil }
+        return github.visible.first { $0.id == terminal.task.source }
+    }
+
     private var excerpts: [(String, String)] {
-        guard let issue = jira.issue, issue.id == terminal.task, controller.task == issue.id else { return [] }
+        if let githubIssue {
+            var choices = [("Title", githubIssue.title)]
+            if !githubIssue.body.isEmpty { choices.append(("Description", githubIssue.body)) }
+            return choices
+        }
+        guard let issue = jira.issue, issue.id == terminal.task.source, controller.task == terminal.task else {
+            return []
+        }
         var choices = [("Summary", issue.summary)]
         if let text = jira.details?.description { choices.append(("Description", text)) }
         if let text = jira.details?.criteria { choices.append(("Acceptance criteria", text)) }
@@ -137,12 +156,12 @@ struct WorkflowStageView: View {
         return selectedExcerpt
     }
 
-    private var jiraContext: some View {
-        Menu("Add Jira Excerpt") {
+    private var issueContext: some View {
+        Menu("Add \(source) Excerpt") {
             ForEach(excerpts, id: \.0) { label, value in
                 Button(label) {
                     do {
-                        try WorkflowText.check(value, limit: WorkflowText.sourceLimit, field: "Jira excerpt")
+                        try WorkflowText.check(value, limit: WorkflowText.sourceLimit, field: "\(source) excerpt")
                         selectedExcerpt = value
                         controller.notice = nil
                     } catch {
@@ -203,7 +222,7 @@ struct WorkflowStageView: View {
     private func report(_ check: WorkflowCheck) -> some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 6) {
-                let task = check.task.isJira ? "Jira \(check.task.id.suffix(8))" : check.task.id
+                let task = check.task.shortLabel
                 Text("File check at \(check.date.formatted(date: .omitted, time: .standard))").bold()
                 Text("\(task) · Run \(check.run.uuidString.prefix(8)) · \(attempt.label)")
                     .help("\(check.task.id)\n\(check.run)\n\(check.attempt)\nRevision: \(check.revision)")

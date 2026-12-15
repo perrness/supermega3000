@@ -65,7 +65,7 @@ func largePasteSurvivesPartialWritesAndSlowRendering() async throws {
 @MainActor func nonzeroShellExitDoesNotLeaveAnAttachedDeadPane() async throws {
     let tmux = try PrivateTmux()
     defer { tmux.cleanup() }
-    let session = try await tmux.start(.explore)
+    let session = try await tmux.startLegacy(.explore)
     let process = try await tmux.manager.attachment(to: session)
     var output = Data()
     var exit: Result<Int32, Error>?
