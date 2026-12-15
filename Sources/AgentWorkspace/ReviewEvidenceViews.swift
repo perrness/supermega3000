@@ -289,13 +289,16 @@ private struct ReviewWorkflowView: View {
                 ForEach(stage.inputs, id: \.self) { name in
                     if let input = attempt.inputs[name] {
                         let producer = input.attempt.uuidString.prefix(8)
-                        Text(verbatim: "Input \(name).md from \(producer) · \(input.digest.prefix(10))")
+                        let source = input.digest.map { "\(name).md · \($0.prefix(10))" } ?? "\(name) · Chat only"
+                        Text(verbatim: "Input from \(producer) · \(source)")
                             .font(.caption).textSelection(.enabled)
                     }
                 }
                 ForEach(stage.outputs, id: \.self) { name in
                     let status = workflow.run.fileStatuses[name] ?? .empty
-                    if let text = attempt.result(name), status != .empty {
+                    if status == .chatOnly {
+                        Text(verbatim: "\(name) · Chat only, no saved result").foregroundStyle(.secondary)
+                    } else if let text = attempt.result(name), status != .empty {
                         DisclosureGroup("\(name).md · \(status.rawValue)") {
                             if let artifact = attempt.artifacts[name] {
                                 Text(verbatim: "\(attempt.id)\nSHA-256 \(artifact.digest)")

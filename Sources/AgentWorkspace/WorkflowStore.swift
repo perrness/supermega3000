@@ -55,8 +55,18 @@ extension WorkflowStore {
         var document = record.document
         try document.validate(for: task)
         document.revision = WorkflowText.hash(data)
-        if readArtifacts { document.run?.readArtifacts(in: folder, includingHistory: true) }
+        if readArtifacts {
+            document.run?.readArtifacts(in: folder, includingHistory: true)
+            document.run?.updateDraftHeadings()
+        }
         return document
+    }
+
+    func outputFiles(for document: WorkflowDocument) throws -> WorkflowOutputFiles {
+        guard let run = document.run, document.revision != nil,
+            let folder = try runs(for: document.task, create: false)
+        else { throw WorkflowError.changed }
+        return try WorkflowOutputFiles(in: run.outputDirectory(in: folder), names: run.stage.outputs)
     }
 
     func check(_ document: WorkflowDocument) throws -> WorkflowRun {
@@ -105,6 +115,7 @@ extension WorkflowStore {
             case .start, nil: break
             }
 
+            if change != nil { document.run?.updateDraftHeadings() }
             try document.validate(for: original.task)
             let checksum = try WorkflowText.hash(WorkflowText.encode(document))
             let data = try WorkflowText.encode(Record(document: document, checksum: checksum))
@@ -112,8 +123,8 @@ extension WorkflowStore {
                 throw WorkflowError(
                     "Workflow records exceed 16 MiB for this task. Preserve your drafts before reloading.")
             }
-            if case .stage(.submit) = change, let submitted = document.run?.current {
-                try submitted.publish(in: folder)
+            if case .stage(.submit) = change, let run = document.run {
+                try run.current.publish(in: folder, working: run.outputDirectory(in: folder))
             }
             try compare(document.revision, in: folder)
             guard try folder.publish(data, as: Self.record, replace: document.revision != nil) else {
@@ -126,6 +137,18 @@ extension WorkflowStore {
 }
 
 extension WorkflowRun {
+    fileprivate mutating func updateDraftHeadings() {
+        guard current.editing else { return }
+        current.prompt = WorkflowPrompt.updatingHeadings(in: current.prompt, for: stage)
+    }
+
+    fileprivate func outputDirectory(in folder: WorkflowDirectory) throws -> WorkflowDirectory {
+        guard let run = try folder.child(id.uuidString, create: true),
+            let attempt = try run.child("\(stage.id)-\(current.id.uuidString)", create: true)
+        else { throw WorkflowError.changed }
+        return attempt
+    }
+
     fileprivate mutating func readArtifacts(in folder: WorkflowDirectory, includingHistory: Bool) {
         for index in accepted.indices { accepted[index].readArtifacts(in: folder) }
         current.readArtifacts(in: folder)
@@ -157,10 +180,12 @@ extension WorkflowAttempt {
         }
     }
 
-    fileprivate func publish(in folder: WorkflowDirectory) throws {
+    fileprivate func publish(in folder: WorkflowDirectory, working: WorkflowDirectory) throws {
         for (name, artifact) in artifacts {
             guard let text = artifact.text else { throw WorkflowError.damaged }
             let data = Data(text.utf8)
+            // Manual results get a plain filename too. Never overwrite an agent's file with edits from the app.
+            _ = try working.publish(data, as: "\(name).md")
             let file = artifact.filename(attempt: id, name: name)
             if try !folder.publish(data, as: file) {
                 // Retrying after an interrupted publication is safe only for byte-identical content.

@@ -22,11 +22,19 @@ final class WorkflowController {
     private(set) var indexProblem: String?
     private(set) var document: WorkflowDocument?
     private(set) var task = WorkspaceTask.explore
-    private(set) var visit = UUID()
+    private(set) var visit = UUID() {
+        didSet {
+            outputFiles = nil
+            outputProblem = nil
+            following.removeAll()
+        }
+    }
     private(set) var dirty = false
     private(set) var loading = false
     private(set) var deciding = false
     private(set) var resultCheck: WorkflowCheck?
+    private(set) var outputFiles: WorkflowOutputFiles?
+    private(set) var outputProblem: String?
     private(set) var saveProblem: String?
     var error: String?
     var notice: String?
@@ -35,6 +43,8 @@ final class WorkflowController {
     @ObservationIgnored private var delayedSave: Task<Void, Never>?
     @ObservationIgnored private var writing: Task<Bool, Never>?
     @ObservationIgnored private var indexRequest: UUID?
+    @ObservationIgnored private var outputRequest: UUID?
+    @ObservationIgnored private var following = Set<String>()
 
     init(store: WorkflowStore = WorkflowStore(), pasteboard: NSPasteboard? = nil) {
         self.store = store
@@ -44,10 +54,24 @@ final class WorkflowController {
     var busy: Bool { loading || deciding }
     var pending: Bool { dirty || writing != nil }
     var run: WorkflowRun? { document?.task == task ? document?.run : nil }
+    var chatOnly: Bool { run?.current.state == .chatDraft }
+    var outputInstructions: String? { chatOnly ? WorkflowPrompt.chatOutput : outputFiles?.instructions }
     var definitionChanged: Bool {
         guard let definition = run?.definition else { return false }
         guard let latest = library.definitions.first(where: { $0.id == definition.id }) else { return true }
         return (try? WorkflowText.encode(definition)) != (try? WorkflowText.encode(latest))
+    }
+
+    func setChatOnly(_ enabled: Bool, visit: UUID) {
+        guard self.visit == visit, !busy, run != nil, enabled != chatOnly else { return }
+        do {
+            try document?.run?.setChatOnly(enabled)
+            outputRequest = nil
+            recordEdit()
+            if !enabled { Task { await refreshOutputFiles(visit: visit) } }
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 
     func showFiles(saved: Bool = false) {
@@ -59,6 +83,19 @@ final class WorkflowController {
             }
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+
+    func showOutputFolder(visit: UUID) async {
+        guard self.visit == visit, let snapshot = document else { return }
+        do {
+            let files = try await Task.detached { [store] in try store.outputFiles(for: snapshot) }.value
+            guard self.visit == visit else { return }
+            if !NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: files.path) {
+                throw WorkflowError("Couldn't show the result folder in Finder.")
+            }
+        } catch {
+            if self.visit == visit { self.error = error.localizedDescription }
         }
     }
 
@@ -126,6 +163,8 @@ final class WorkflowController {
                 throw WorkflowError("The task's saved workflow folder is missing. Restore it before continuing.")
             }
             document = saved
+            loading = false
+            await refreshOutputFiles(visit: request)
         } catch {
             if request == visit { self.error = error.localizedDescription }
         }
@@ -136,20 +175,59 @@ final class WorkflowController {
         guard self.visit == visit, !busy, run != nil else { return false }
         do {
             try document?.run?.edit(field, text: text)
-            resultCheck = nil
-            editID = UUID()
-            dirty = true
-            error = nil
-            notice = nil
-            delayedSave?.cancel()
-            delayedSave = Task {
-                do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
-                await flush()
-            }
+            if case .output(let name) = field { following.remove(name) }
+            recordEdit()
             return true
         } catch {
             self.error = error.localizedDescription
             return false
+        }
+    }
+
+    private func recordEdit() {
+        resultCheck = nil
+        editID = UUID()
+        dirty = true
+        error = nil
+        notice = nil
+        delayedSave?.cancel()
+        delayedSave = Task {
+            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            await flush()
+        }
+    }
+
+    // Follow a new file until the developer edits its draft. Even an intentionally cleared draft is an edit.
+    func refreshOutputFiles(visit: UUID, replacing selected: String? = nil) async {
+        guard self.visit == visit, !busy, let snapshot = document, let run, run.current.state == .editing else {
+            return
+        }
+        let request = UUID()
+        outputRequest = request
+        let version = editID
+        do {
+            let files = try await Task.detached { [store] in try store.outputFiles(for: snapshot) }.value
+            guard self.visit == visit, outputRequest == request, editID == version, !busy, !Task.isCancelled else {
+                return
+            }
+            if files != outputFiles { outputFiles = files }
+            if outputProblem != nil { outputProblem = nil }
+            if let selected, files.contents[selected] == nil {
+                error = files.problems[selected] ?? "Missing \(selected).md. Your draft is unchanged."
+            }
+            for (name, text) in files.contents {
+                let draft = run.current.drafts[name]
+                guard name == selected || draft == nil || following.contains(name),
+                    draft?.utf8.elementsEqual(text.utf8) != true
+                else {
+                    continue
+                }
+                if edit(.output(name), text: text, visit: visit) { following.insert(name) }
+            }
+        } catch {
+            guard self.visit == visit, outputRequest == request, !busy, !Task.isCancelled else { return }
+            if outputFiles != nil { outputFiles = nil }
+            if outputProblem != error.localizedDescription { outputProblem = error.localizedDescription }
         }
     }
 
@@ -183,11 +261,18 @@ final class WorkflowController {
         guard self.visit == visit, !busy, document?.task == task else { return }
         resultCheck = nil
         deciding = true
-        defer { deciding = false }
         notice = nil
         error = nil
-        guard await flush(), self.visit == visit else { return }
-        if await commit(change), self.visit == visit { self.visit = UUID() }
+        guard await flush(), self.visit == visit else {
+            deciding = false
+            return
+        }
+        let saved = await commit(change)
+        deciding = false
+        if saved, self.visit == visit {
+            self.visit = UUID()
+            await refreshOutputFiles(visit: self.visit)
+        }
     }
 
     private func commit(_ change: WorkflowDocument.Change?) async -> Bool {
@@ -233,6 +318,7 @@ final class WorkflowController {
     }
 
     func checkResults(visit: UUID) async {
+        await refreshOutputFiles(visit: visit)
         guard self.visit == visit, !busy, run != nil else { return }
         resultCheck = nil
         deciding = true
@@ -268,7 +354,7 @@ final class WorkflowController {
     }
 
     func copyPrompt(visit: UUID, issueLink: () -> IssueLink? = { nil }) async {
-        guard self.visit == visit, !busy, run != nil else { return }
+        guard self.visit == visit, !busy, run != nil, let outputInstructions else { return }
         resultCheck = nil
         deciding = true
         defer { deciding = false }
@@ -276,15 +362,22 @@ final class WorkflowController {
         guard await flush(), self.visit == visit, let snapshot = document else { return }
         do {
             let checked = try await refreshResults(snapshot, visit: visit)
+            if !chatOnly {
+                let files = try await Task.detached { [store] in try store.outputFiles(for: snapshot) }.value
+                guard self.visit == visit else { return }
+                guard files.instructions == outputInstructions, files.problems.isEmpty else {
+                    throw WorkflowError("Check the result folder in Results before copying the prompt.")
+                }
+            }
             guard selected == issueLink(), selected == nil || selected?.source == task.source else {
                 throw WorkflowError("The issue link changed. Review the prompt again.")
             }
-            let text = try checked.handoff(issueLink: selected)
+            let text = try checked.handoff(outputInstructions: outputInstructions, issueLink: selected)
             let board = pasteboard ?? .general
             board.clearContents()
             guard board.setString(text, forType: .string) else { throw WorkflowError("Could not copy the prompt.") }
             error = nil
-            notice = "Copied. Paste into your CLI and submit there."
+            notice = chatOnly ? "Copied. Paste into your chat." : "Copied. Paste into your CLI to save the results."
         } catch {
             if self.visit == visit { self.error = error.localizedDescription }
         }

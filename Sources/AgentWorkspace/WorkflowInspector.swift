@@ -197,13 +197,22 @@ struct WorkflowInspector: View {
 
 struct StageRequirements: View {
     let stage: WorkflowStage
+    var chatInputs: [String] = []
+    var chatOnly = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text("Inputs: \(stage.inputs.isEmpty ? "None" : names(stage.inputs))")
-            Text("Required: \(names(stage.outputs))\(stage.approval ? " + approval" : "")")
+            if !chatOnly {
+                Text("Required: \(names(stage.outputs))\(stage.approval ? " + approval" : "")")
+            }
             Text("Criteria: \(stage.criteria)")
-            Text(verbatim: stage.session.advice + " (manual).")
+            if chatInputs.isEmpty {
+                Text(verbatim: stage.session.advice + " (manual).")
+            } else {
+                Text("Use the same conversation. For a fresh chat, add the earlier findings to the prompt.")
+                    .foregroundStyle(.primary)
+            }
             if stage.model != nil || stage.effort != nil {
                 Text("Model: \(stage.model ?? "default") · Effort: \(stage.effort ?? "default").")
                 Text("Not applied. Set preferences in your CLI.")
@@ -212,5 +221,7 @@ struct StageRequirements: View {
         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
-    private func names(_ values: [String]) -> String { values.map { "\($0).md" }.joined(separator: ", ") }
+    private func names(_ values: [String]) -> String {
+        values.map { chatInputs.contains($0) ? "\($0) (chat only)" : "\($0).md" }.joined(separator: ", ")
+    }
 }

@@ -49,13 +49,20 @@ See [usage](../README.md#use-a-workflow-optional) and the
   letter. Templates are flat `.md` names. Each of 1-12 ordered stages has
   up to four distinct inputs and one to four required outputs. A unique
   earlier producer is required for every input.
-- `WorkflowPrompt` composes literal instructions, goal, criteria, output
-  names and declared accepted inputs. Quote external data line by line.
+- `WorkflowPrompt` composes literal instructions, goal, criteria and the
+  declared inputs. Quote accepted results and rejected drafts line by
+  line under plain Markdown headings. On opening an editable draft, update
+  older generated headings. Preserve reviewed prompts and their approvals.
+  A developer can replace an intact excerpt with a short reference to the
+  same chat and restore it later. This keeps the file and its digest in the
+  run. The switch leaves edited excerpts and approval-gated results alone.
   `WorkflowTextView` uses a plain AppKit text view with per-editor undo,
   no rich paste, link detection or automatic substitutions. Markdown is
   source, not HTML, executable templates or links to load. Import explicitly
   copies or appends text, never adopts a file path.
-- Only **Copy Prompt** hands off the preview to the pasteboard. **Add Link
+- **Copy Prompt** appends the previewed output instructions and hands the
+  prompt to the pasteboard. Generate paths from the current attempt at copy
+  time so retries and revisions never inherit an old destination. **Add Link
   to Issue** selects a temporary URL built from the current GitHub or Jira
   issue identity. The controller rechecks the visible link and task after
   validating the saved results. The URL is appended only to the clipboard
@@ -64,16 +71,46 @@ See [usage](../README.md#use-a-workflow-optional) and the
   generate CLI flags, override repository instructions, parse transcripts
   or consume provider state. Model, effort and session policies are advice.
 
+### Working files and chat context
+
+Each editable attempt has a working directory under
+`Workflow Runs/<task-id>/<run-uuid>/<stage>-<attempt-uuid>/`. It follows the
+run across terminals and app launches. Agent prompts specify absolute paths
+for the declared outputs, such as `investigation.md`. CLI permissions still
+apply. The app reads just these names on entry, during **Check Results** and
+about every two seconds while the stage is open. It uses the same file type,
+ownership, size and UTF-8 checks as manual import. Discard results from stale
+requests, visits and edit generations.
+
+A working file fills an absent draft. During that visit, subsequent writes
+update it until a developer edit, including clearing the editor. An existing
+draft wins on reload. **Use File…** explicitly replaces an edited draft.
+Submitting preserves the editor contents as a separate immutable result
+and creates any absent working file. The working copy has no authority over
+submitted files, decisions, checks or Review.
+
+**Chat only** is available on intermediate stages with no approval requirement
+and no result text. The `chatDraft` state persists the selection and stops
+file instructions and loading for that stage. Continuing stores the prompt
+and a `chatOnly` decision without result text, file, approval or digest.
+Each dependent input points to
+the producer attempt with a nil digest. Validate this against the ordered
+predecessors and distinguish it from a missing file in Workflow and Review.
+The new prompt references the conversation. No CLI conversation is captured,
+identified or transferred. Reopening this step starts with empty results and
+retires downstream decisions just like a file-backed step.
+
 ### Decisions and recovery
 
 Each run has a UUID, an ordered accepted prefix, a current attempt and
 retained history. The final accepted attempt stays current on completion.
 Every attempt has its own UUID and references its inputs by producing
-attempt and SHA-256 digest. `WorkflowRun` implements these user actions:
+attempt and, for saved files, SHA-256 digest.
 
 | Action | Result |
 | --- | --- |
 | Submit for Review | Require a nonblank prompt and every named result. Seal the results as immutable Markdown. |
+| Continue in Same Chat | Record a chat-only decision and prepare the next prompt. |
 | Request Changes | Preserve the rejected version and feedback. Open a new attempt with that revision context. |
 | Approve | Bind the decision to a fingerprint of the reviewed attempt, including stage, prompt, input versions and output digests. Do not advance. |
 | Advance / Finish | Require intact results, no pending feedback and any required approval. Accept just that version. Prepare the next draft or complete the run. |
@@ -116,8 +153,9 @@ revision, validates the run's producer references and approval fingerprints
 and re-reads the accepted prefix and current attempt. Hash the bytes before
 decoding Markdown. Distinguish missing, differing and unsafe/unreadable files
 from matching files, empty outputs and unsubmitted drafts. Output names are
-unique across a definition. No new fields go into the M5 record or approval
-fingerprint.
+unique across a definition. Existing file-backed inputs retain their original
+encoding and approval fingerprints. A chat-only input binds an approval to
+the preceding attempt ID without claiming to verify chat content.
 
 `WorkflowCheck` is a time-stamped, in-memory report for one task, revision,
 run, stage and attempt. An edit, decision, reload or departure clears it.

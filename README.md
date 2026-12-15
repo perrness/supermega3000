@@ -262,27 +262,58 @@ terminal. Drag the divider to adjust its width, or click the active toolbar
 button again to hide it. The window stays the same size.
 
 **Start Run** creates a workflow for the selected task. **Start** launches
-a program.
+a program. A single workflow run can span several agent sessions.
+
+### Same chat or a fresh agent?
+
+For **Investigate, plan, implement and verify**, try keeping one conversation
+through implementation and starting a fresh agent in the same checkout for
+verification. Pick the same task and run when switching sessions.
+
+- **Already investigated in this conversation?** Choose **Chat only** on the
+  investigation stage, then **Continue in Same Chat**. You can skip copying
+  the investigation prompt entirely. The plan prompt asks the agent to use
+  the investigation above. The app records that choice without saving the
+  answer or requiring `investigation.md`. Stay in that conversation for
+  stages that need the investigation.
+- **Want to keep a file?** Leave **Save Markdown** selected. After review,
+  the next prompt includes the accepted text. If the same agent already has
+  it, turn off **Include investigation.md in prompt**. Turn it back on for
+  a fresh conversation. This leaves the saved investigation intact.
+- **Switching agents?** The new chat gets only the prompt you paste. Include
+  any task details missing from the saved results. If an earlier result was
+  chat only, you can add that context yourself or use **History → Reopen…**
+  to save it and redo the later stages.
+
+Chat only is available for intermediate stages without an approval requirement
+while their results are empty. The plan still needs explicit approval. The
+app keeps approved inputs in the next prompt and leaves your edits to quoted
+excerpts alone.
+
+### Run a stage
 
 1. Select a task, open **Workflow** and expand a filename to inspect its
    stages. Choose **Start Run** for investigation only, implement/verify,
    architecture and design review, or **Investigate, plan, implement and verify**.
-2. In **Prompt**, review the goal, required results, criteria and exact
-   draft. Edit it or add task context. Accepted inputs are quoted as
-   untrusted data. For a visible GitHub or Jira issue, **Add Link to Issue**
+2. In **Prompt**, review the goal, required results, criteria and draft.
+   Add the goal and constraints specific to your task. Expand **File
+   instructions included on copy** to see exactly where the agent is asked
+   to save each result. For a visible GitHub or Jira issue, **Add Link to Issue**
    previews the URL below the draft. **Copy Prompt** appends that line once.
    The title, description, criteria and comments stay out of the prompt.
    Use the × beside the link to remove it. Filtering the issue out also
    clears the link.
-3. Select an existing session or explicitly start one. Session, model and
-   effort preferences are advice, not CLI settings. **Copy Prompt** copies
-   the preview only. Paste and submit it yourself **in the intended CLI**,
-   not at a shell prompt where a paste could run commands. The CLI still
-   controls its own repository instructions and permissions.
-4. In **Results**, paste each actual Markdown result or use **Import .md...**.
-   Import reads a copy; it appends if you already wrote something. Edit the
-   drafts, then **Submit for Review** to preserve that version. The app
-   doesn't extract results from terminal output or discover files to submit.
+3. Choose a session. The app displays session, model and effort suggestions
+   and leaves your CLI settings alone. **Copy Prompt** copies the preview,
+   including the result instructions. Paste and submit it yourself **in the
+   intended CLI**. Pasting into a shell could run commands.
+4. For **Chat only**, read the response and choose **Continue in Same Chat**.
+   For **Save Markdown**, open **Results**. When the agent writes a file
+   such as `investigation.md`, its text appears here as a draft. Wait for the
+   agent to finish, review the text, then choose **Submit for Review**. If the
+   CLI needs permission to write outside the checkout, review the exact path
+   in its request. You can also paste Markdown or use **Import .md...**.
+   Import appends to an existing draft.
 5. To reject a plan, enter feedback and choose **Request Changes**. The new
    prompt includes the rejected text and feedback. Bring back the revised
    plan and use **History** to compare versions. **Approve** applies only to
@@ -292,6 +323,22 @@ a program.
    results. **History → Reopen...** returns to an earlier stage and retires
    all later decisions. Previous attempts remain readable. No copy, file,
    CLI response or process exit advances a run.
+
+### Find your Markdown
+
+**Results → Show Folder** opens the current attempt's working folder in
+Finder. Each stage, retry and revision gets its own folder under
+`~/Library/Application Support/Agent Workspace/Workflow Runs/<task-id>/<run-id>/`.
+The files stay outside your repository. You can leave the workflow and
+return to it after the CLI finishes.
+
+While editing a Markdown stage, the app checks the expected filenames every
+two seconds. **Check Results** reads them immediately. The app keeps drafts
+you edit or reopen. If the working file and draft differ, **Use File…**
+lets you replace your draft. **Submit for Review** always saves the text in
+the editor. For a manual result it creates the named file if absent. It
+preserves any existing working file and makes a separate checked copy for
+the workflow. Later edits to working files leave reviewed versions intact.
 
 ### Check workflow results
 

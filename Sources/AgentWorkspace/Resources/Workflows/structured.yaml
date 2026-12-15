@@ -2,7 +2,7 @@ id: structured
 title: Investigate, plan, implement and verify
 stages:
   - id: investigate
-    goal: Investigate the task without making changes.
+    goal: Investigate the task without changing the checkout.
     prompt: investigate.md
     inputs: []
     outputs: [investigation]

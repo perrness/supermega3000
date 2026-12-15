@@ -165,6 +165,43 @@ extension WorkspaceStore {
     }
 }
 
+// Only the current attempt's declared filenames can supply drafts. They never supply accepted inputs.
+struct WorkflowOutputFiles: Sendable, Equatable {
+    let path: String
+    let instructions: String
+    private(set) var contents: [String: String] = [:]
+    private(set) var problems: [String: String] = [:]
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.instructions.utf8.elementsEqual(rhs.instructions.utf8) && lhs.problems == rhs.problems
+            && lhs.contents.count == rhs.contents.count
+            && lhs.contents.allSatisfy { name, value in rhs.contents[name]?.utf8.elementsEqual(value.utf8) == true }
+    }
+
+    init(in folder: WorkflowDirectory, names: [String]) throws {
+        path = folder.path
+        guard !folder.path.contains(where: \.isNewline), !folder.path.contains("`") else {
+            throw WorkflowError("The result folder path cannot be included in a Markdown prompt.")
+        }
+        let destinations = names.map { "- `\(folder.path)/\($0).md`" }.joined(separator: "\n")
+        instructions = """
+            Save each finished result as UTF-8 Markdown at its exact path below (up to \(WorkflowText.resultLimit / 1024) KiB).
+            Any no-edit instruction for this stage applies to the checkout. These reports go outside it.
+            \(destinations)
+            If you cannot write there, explain why and return the Markdown in your reply.
+            """
+        for name in names {
+            let file = "\(name).md"
+            do {
+                guard let bytes = try folder.read(file, limit: WorkflowText.resultLimit) else { continue }
+                contents[name] = try WorkflowDirectory.decode(bytes, name: file, limit: WorkflowText.resultLimit)
+            } catch {
+                problems[name] = error.localizedDescription
+            }
+        }
+    }
+}
+
 struct WorkflowLibrary: Sendable {
     var folder: URL?
     var definitions: [WorkflowDefinition] = []

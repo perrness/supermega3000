@@ -18,10 +18,11 @@ struct WorkflowStageView: View {
     @ViewState private var selectedLink: IssueLink?
     @ViewState private var comparison: WorkflowAttempt?
     @ViewState private var reopening: WorkflowAttempt?
+    @ViewState private var replacing: String?
 
     private var stage: WorkflowStage { run.stage }
     private var attempt: WorkflowAttempt { run.current }
-    private var editing: Bool { attempt.state == .editing }
+    private var editing: Bool { attempt.editing }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -39,14 +40,26 @@ struct WorkflowStageView: View {
                         .font(.caption)
                         Text(verbatim: attempt.label).font(.headline)
                         Text(verbatim: stage.goal).fixedSize(horizontal: false, vertical: true)
-                        StageRequirements(stage: stage)
+                        StageRequirements(stage: stage, chatInputs: run.chatInputs, chatOnly: controller.chatOnly)
+                        if run.canContinueInChat {
+                            Picker("Result", selection: resultMode) {
+                                Text("Save Markdown").tag(false)
+                                Text("Chat only").tag(true)
+                            }
+                            .pickerStyle(.radioGroup).horizontalRadioGroupLayout().controlSize(.small)
+                        }
                         Picker("Stage", selection: $section) {
                             ForEach(Section.allCases, id: \.self) { item in Text(item.rawValue).tag(item) }
                         }
                         .labelsHidden().pickerStyle(.segmented)
                         switch section {
                         case .prompt: prompt
-                        case .results: results
+                        case .results:
+                            if controller.chatOnly {
+                                Text("Read the result in your chat. Choose Save Markdown above to keep a copy here.")
+                            } else {
+                                results
+                            }
                         case .history: history
                         }
                     }
@@ -61,6 +74,13 @@ struct WorkflowStageView: View {
             decisions
         }
         .onAppear { if !editing { section = .results } }
+        .task(id: controller.chatOnly) {
+            guard editing, !controller.chatOnly else { return }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                await controller.refreshOutputFiles(visit: visit)
+            }
+        }
         .onChange(of: availableLink) {
             if selectedLink != nil { controller.notice = nil }
             selectedLink = nil
@@ -70,21 +90,48 @@ struct WorkflowStageView: View {
                 earlier: earlier, current: (run.accepted + [attempt]).first { $0.stageID == earlier.stageID })
         }
         .confirmationDialog(
+            "Replace the draft with the working file?",
+            isPresented: Binding(get: { replacing != nil }, set: { if !$0 { replacing = nil } }),
+            titleVisibility: .visible, presenting: replacing
+        ) { name in
+            Button("Use \(name).md", role: .destructive) {
+                Task { await controller.refreshOutputFiles(visit: visit, replacing: name) }
+            }
+        } message: { name in
+            Text("This replaces your edits to \(name).md in Results. Submitted versions stay in History.")
+        }
+        .confirmationDialog(
             "Reopen this stage?", isPresented: Binding(get: { reopening != nil }, set: { if !$0 { reopening = nil } }),
             titleVisibility: .visible, presenting: reopening
         ) { earlier in
             Button("Reopen \(earlier.stageID)") { act(.reopen(earlier.id)) }
         } message: { earlier in
-            let effect = earlier.unavailable == nil ? "Start from the saved results." : "Start with empty results."
+            let effect =
+                earlier.unavailable == nil && earlier.state != .chatOnly
+                ? "Start from the saved results." : "Start with empty results."
             Text("\(effect) This and all later attempts move to History. Their approvals won't count.")
         }
     }
 
+    private var resultMode: Binding<Bool> {
+        Binding(
+            get: { controller.chatOnly },
+            set: { controller.setChatOnly($0, visit: visit) })
+    }
+
     @ViewBuilder private var prompt: some View {
         HStack {
-            Text(verbatim: stage.prompt).font(.callout)
-            Spacer()
             if editing {
+                Button("Copy Prompt", systemImage: "doc.on.doc") {
+                    Task { await controller.copyPrompt(visit: visit) { promptLink } }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(
+                    (!controller.chatOnly && controller.outputFiles?.problems.isEmpty != true) || run.unavailable != nil
+                        || attempt.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                )
+                .help("Copy the edited prompt from \(stage.prompt) with the instructions previewed below")
+                Spacer()
                 if terminal.task.isIssue {
                     if promptLink == nil {
                         Button("Add Link to Issue", systemImage: "link") {
@@ -100,14 +147,38 @@ struct WorkflowStageView: View {
                         controller.edit(.prompt, text: attempt.prompt + "\n\nTask: \(task.title)", visit: visit)
                     }
                 }
+            } else {
+                Text(verbatim: stage.prompt).font(.callout)
             }
         }
         .controlSize(.small)
-        Text("Template, goal, criteria and accepted inputs form the initial draft. Edits are saved locally.")
-            .font(.caption).foregroundStyle(.secondary)
+        if editing {
+            if let notice = controller.notice { Text(verbatim: notice).font(.callout) }
+            if !controller.chatOnly {
+                if let problem = controller.outputProblem {
+                    Text(verbatim: problem).font(.callout).foregroundStyle(.orange)
+                } else if let files = controller.outputFiles, !files.problems.isEmpty {
+                    Button("Check file problems in Results") { section = .results }
+                }
+            }
+            ForEach(stage.inputs, id: \.self) { inputChoice($0) }
+            if stage.inputs.isEmpty {
+                Text("Add your task and constraints. Prompt edits are saved locally.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
         VStack(alignment: .leading, spacing: 0) {
             WorkflowTextView(label: "Stage prompt", text: attempt.prompt, edit: editing ? edit(.prompt) : nil)
                 .frame(height: 210)
+            if editing, let instructions = controller.outputInstructions {
+                let kind = controller.chatOnly ? "Chat" : "File"
+                DisclosureGroup("\(kind) instructions included on copy") {
+                    Text(verbatim: instructions)
+                        .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true).padding(.top, 4)
+                }
+                .font(.callout).padding(8).background(.quaternary)
+            }
             if editing, let promptLink {
                 HStack(alignment: .firstTextBaseline) {
                     VStack(alignment: .leading, spacing: 4) {
@@ -128,18 +199,36 @@ struct WorkflowStageView: View {
             }
         }
         if editing {
-            if let notice = controller.notice { Text(verbatim: notice).font(.callout) }
-            Button("Copy Prompt", systemImage: "doc.on.doc") {
-                Task { await controller.copyPrompt(visit: visit) { promptLink } }
+            if !controller.chatOnly {
+                Text("The prompt asks the CLI to save each file. Results load automatically.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            .buttonStyle(.borderedProminent)
-            .disabled(run.unavailable != nil || attempt.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             Text(verbatim: target).font(.callout).id("promptTarget")
             Text("Paste and submit manually in your CLI, not at a shell prompt. Nothing is sent automatically.")
                 .font(.caption).foregroundStyle(.secondary)
         } else {
             Text("Saved draft only. Revise or retry to edit.")
                 .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private func inputChoice(_ name: String) -> some View {
+        if let choice = WorkflowPrompt.inputChoice(name, in: run) {
+            let selection = Binding(
+                get: { choice.included },
+                set: { include in
+                    guard let latest = controller.run, let update = WorkflowPrompt.inputChoice(name, in: latest),
+                        update.included != include
+                    else { return }
+                    controller.edit(.prompt, text: update.alternate, visit: visit)
+                })
+            Toggle("Include \(name).md in prompt", isOn: selection).controlSize(.small)
+            Text(
+                choice.included
+                    ? "Turn off to use the same chat without repeating the file."
+                    : "Turn on for a fresh chat. The saved file stays in History."
+            )
+            .font(.caption).foregroundStyle(.secondary)
         }
     }
 
@@ -176,10 +265,17 @@ struct WorkflowStageView: View {
     }
 
     @ViewBuilder private var results: some View {
-        Button("Check Results", systemImage: "doc.text.magnifyingglass") {
-            Task { await controller.checkResults(visit: visit) }
+        HStack {
+            Button("Check Results", systemImage: "doc.text.magnifyingglass") {
+                Task { await controller.checkResults(visit: visit) }
+            }
+            .help("Load working files and recheck submitted results, accepted inputs and approvals.")
+            Button("Show Folder", systemImage: "folder") {
+                Task { await controller.showOutputFolder(visit: visit) }
+            }
+            .help(controller.outputFiles?.path ?? "Show this attempt's working files in Finder")
         }
-        .help("Re-read saved results, accepted inputs and approvals for this attempt. No decision is made.")
+        .controlSize(.small)
         if let check = controller.resultCheck, check.task == terminal.task,
             check.revision == controller.document?.revision,
             check.run == run.id, check.stage == stage.id, check.attempt == attempt.id
@@ -187,8 +283,11 @@ struct WorkflowStageView: View {
             report(check)
         }
         if editing {
-            Text("Paste each CLI result below or import a UTF-8 Markdown file. Drafts are saved on this Mac.")
-                .font(.callout)
+            if let problem = controller.outputProblem {
+                Text(verbatim: problem).foregroundStyle(.orange)
+            }
+            Text("Working files load automatically until you edit a draft. You can also paste or import Markdown.")
+                .font(.callout).foregroundStyle(.secondary)
         }
         ForEach(stage.outputs, id: \.self) { name in
             let value = attempt.result(name)
@@ -198,6 +297,23 @@ struct WorkflowStageView: View {
                 if editing {
                     Button(value?.isEmpty == false ? "Append .md..." : "Import .md...") { chooseFile(name) }
                         .controlSize(.small)
+                }
+            }
+            if editing {
+                if let problem = controller.outputFiles?.problems[name] {
+                    Text(verbatim: problem).font(.callout).foregroundStyle(.orange)
+                } else if let text = controller.outputFiles?.contents[name] {
+                    if value?.utf8.elementsEqual(text.utf8) == true {
+                        Label("Matches working file", systemImage: "checkmark.circle")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        HStack {
+                            Text("Working file differs. Submit uses the draft below.").font(.caption)
+                            Button("Use File…") { replacing = name }.controlSize(.small)
+                        }
+                    }
+                } else if value == nil && controller.outputProblem == nil {
+                    Text("Waiting for \(name).md").font(.caption).foregroundStyle(.secondary)
                 }
             }
             if editing || value != nil {
@@ -227,15 +343,16 @@ struct WorkflowStageView: View {
                 ForEach(Array((run.accepted + [attempt]).enumerated()), id: \.element.id) { index, producer in
                     let step = run.definition.stages[index]
                     Divider()
-                    Text(verbatim: producer.id == attempt.id ? "Required results" : "Accepted: \(producer.label)")
+                    Text(verbatim: producer.id == attempt.id ? "Required results" : producer.label)
                         .fontWeight(.medium)
                     ForEach(step.outputs, id: \.self) { name in
                         if let status = check.files[name] {
                             let digest = producer.artifacts[name]?.digest
                             let suffix = digest.map { " (\($0.prefix(8)))" } ?? ""
                             let input = stage.inputs.contains(name) ? "Input: " : ""
-                            Text(verbatim: "\(input)\(name).md: \(status.rawValue)\(suffix)")
-                                .help(digest.map { "Expected SHA-256: \($0)" } ?? "Not submitted")
+                            let label = status == .chatOnly ? name : "\(name).md"
+                            Text(verbatim: "\(input)\(label): \(status.rawValue)\(suffix)")
+                                .help(digest.map { "Expected SHA-256: \($0)" } ?? "No saved file to verify")
                         }
                     }
                     if step.approval {
@@ -302,7 +419,13 @@ struct WorkflowStageView: View {
 
     private var decisions: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let needed = run.outstanding {
+            if controller.chatOnly && run.unavailable == nil {
+                Text("Already have the result in chat? Continue without saving a file or pasting the answer.")
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+            } else if editing && run.unavailable == nil && run.missingOutputs.isEmpty && section == .prompt {
+                Button("View drafts in Results", systemImage: "doc.text") { section = .results }
+                    .buttonStyle(.link)
+            } else if let needed = run.outstanding {
                 Text(verbatim: needed).font(.callout).fixedSize(horizontal: false, vertical: true)
             } else if run.finished {
                 Label("Workflow complete", systemImage: "checkmark.circle")
@@ -318,7 +441,10 @@ struct WorkflowStageView: View {
                             .help("Keep this version in History and edit a new, unapproved copy")
                     }
                     Spacer()
-                    if editing {
+                    if controller.chatOnly {
+                        Button("Continue in Same Chat") { act(.continueInChat) }
+                            .buttonStyle(.borderedProminent).disabled(!run.canContinueInChat || run.unavailable != nil)
+                    } else if editing {
                         Button("Submit for Review") { act(.submit) }
                             .disabled(
                                 !run.missingOutputs.isEmpty || run.unavailable != nil
