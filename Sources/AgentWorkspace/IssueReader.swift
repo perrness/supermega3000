@@ -11,7 +11,9 @@ struct IssueReader<Content: View>: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 16) {
+            // Nested lazy stacks can repeatedly invalidate each other's height estimates
+            // when the worktree or agent controls resize the reader on macOS.
+            VStack(alignment: .leading, spacing: 16) {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 8) {
                         Text(verbatim: key).font(.callout.weight(.semibold)).monospacedDigit()
@@ -77,12 +79,13 @@ struct IssueStatus: View {
 struct IssueBody: View {
     let blocks: [IssueBlock]
     var placeholder = "No description available."
+    var inLazyList = false
 
     var body: some View {
         if blocks.isEmpty {
             Text(verbatim: placeholder).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         } else {
-            LazyVStack(alignment: .leading, spacing: 0) {
+            blockStack {
                 ForEach(blocks.indices, id: \.self) { index in
                     let block = blocks[index]
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -99,6 +102,16 @@ struct IssueBody: View {
             }
             .font(.system(size: 14)).lineSpacing(3)
             .textSelection(.enabled)
+        }
+    }
+
+    // Measure ordinary issues in full. For long documents, avoid creating hundreds
+    // of native text selection views up front. Jira already loads comments by row.
+    @ViewBuilder private func blockStack<Rows: View>(@ViewBuilder rows: () -> Rows) -> some View {
+        if blocks.count > 64 && !inLazyList {
+            LazyVStack(alignment: .leading, spacing: 0, content: rows)
+        } else {
+            VStack(alignment: .leading, spacing: 0, content: rows)
         }
     }
 

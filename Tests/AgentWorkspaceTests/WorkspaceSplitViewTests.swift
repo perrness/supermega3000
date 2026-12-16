@@ -18,6 +18,55 @@ struct WorkspaceSplitViewTests {
         func updateNSView(_ view: NSView, context: Context) {}
     }
 
+    @Test func issueHeightStaysStableWhenWorktreeAndAgentControlsAppear() throws {
+        _ = NSApplication.shared
+        let repository = try #require(GitHubRepository(remote: "https://github.com/team/app"))
+        let task = WorkspaceTask(github: repository, number: 42)
+        let text = "Check that the account stays selected when opening another workspace. "
+        let steps = [4, 5, 5, 5, 4, 6].map { "- [ ] " + String(repeating: text, count: $0) }
+        let blocks = IssueBlock.markdown("""
+            ## Overview
+
+            \(String(repeating: text, count: 7))
+
+            ## Acceptance criteria
+
+            \(steps.joined(separator: "\n"))
+
+            ## Further reading
+
+            See the [workspace notes](https://example.org/notes) for more information about this task.
+            """)
+        var bodyProbe: NSView?
+        let reader = IssueReader(
+            issue: task, key: "#42",
+            title: "Keep the selected account when switching workspaces and reopening a previous task",
+            status: "Open", project: repository.slug, url: nil
+        ) {
+            IssueBody(blocks: blocks).background { Pane { bodyProbe = $0 } }
+        }
+        let host = NSHostingView(rootView: reader)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 832, height: 788),
+            styleMask: [.borderless], backing: .buffered, defer: true)
+        window.contentView = host
+        defer { window.contentView = nil }
+
+        // Each launch row takes space from the reader without changing the text width.
+        func measure(_ height: CGFloat) throws -> CGFloat {
+            window.setContentSize(NSSize(width: 832, height: height))
+            window.layoutIfNeeded()
+            host.layoutSubtreeIfNeeded()
+            return try #require(bodyProbe).frame.height
+        }
+        let height = try measure(788)
+        #expect(height > 0)
+        for available: CGFloat in [759, 730, 759, 788] {
+            let measured = try measure(available)
+            #expect(measured == height, "Reader height \(available)")
+        }
+    }
+
     @Test func gitOptionsUseAtMostOneExtraRowWithTheInspectorOpen() async throws {
         _ = NSApplication.shared
         let fixture = try GitFixture()

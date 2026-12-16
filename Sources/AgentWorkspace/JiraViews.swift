@@ -146,7 +146,7 @@ struct JiraIssueView: View {
                         blocks: details.criteria?.blocks ?? [],
                         placeholder: "\(jira.criteria.explanation) Check the description for inline criteria.")
                     Divider()
-                    comments
+                    LazyVStack(alignment: .leading, spacing: 16) { comments }
                 } else if let error = jira.detailError {
                     Text(error.message)
                     Button("Refresh Issues") { jira.refresh() }
@@ -175,7 +175,7 @@ struct JiraIssueView: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                IssueBody(blocks: comment.body?.blocks ?? [], placeholder: "Comment text unavailable.")
+                IssueBody(blocks: comment.body?.blocks ?? [], placeholder: "Comment text unavailable.", inLazyList: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(12)
