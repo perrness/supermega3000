@@ -682,17 +682,13 @@ accessibility scripting, `attach -d` or provider-specific commands.
   notify the client with `SIGWINCH`. The outer PTY need not be the client's
   controlling terminal. Use `xterm-256color` outside, `tmux-256color` inside,
   UTF-8 and tmux history/mouse support.
-- `TerminalLaunch` uses `SHELL`, falling back to the account shell and then
-  zsh. Finder does not necessarily inherit an interactive shell's PATH. Try
-  inherited absolute PATH entries first. If a tool is missing, run a bounded
-  five-second login probe off the main thread, with null stdin, to read PATH
-  after a NUL marker. No other environment variables need to be dumped.
-  Run the real interactive login shell in the pane. For an agent, the fixed
-  command changes back to `"$AGENT_WORKSPACE_DIRECTORY"` after shell
-  startup, then runs `exec "$AGENT_WORKSPACE_CLI"` with its resolved path
-  from the environment, with no prompt or permission overrides. Shell startup
-  is user code; it may run twice, depend on a TTY or change directories.
-  Shell aliases are not standalone executables.
+- `TerminalLaunch` searches absolute entries on the inherited PATH, then
+  `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin` for Finder launches.
+  Discovery and preflight never run shell profiles, which can make network
+  requests attributed to the app. Only **Shell** starts an interactive login
+  shell (`SHELL`, then the account shell, then zsh). Agents use a fixed,
+  noninteractive `/bin/sh -c` command to enter `"$AGENT_WORKSPACE_DIRECTORY"`
+  and `exec "$AGENT_WORKSPACE_CLI"` without changing CLI permissions.
 - Pass the chosen working directory through the process API, not shell text or
   a tmux format. Use argument arrays, fixed commands and data values, never
   interpolated titles, prompts, paths or issue text. Do not read CLI credential

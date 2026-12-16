@@ -19,7 +19,6 @@ enum LaunchError: LocalizedError, Equatable {
     case directory(String)
     case shell(String)
     case missing(String)
-    case loginPath
     case resources
     case start
     case unavailable
@@ -34,9 +33,7 @@ enum LaunchError: LocalizedError, Equatable {
         case .shell(let path):
             "Cannot run the login shell at \(path). Check your SHELL setting."
         case .missing(let name):
-            "Could not find an executable named \(name). Install \(name) and make sure it is on your login shell's PATH."
-        case .loginPath:
-            "Could not read the login shell's PATH. Check that shell startup works without a prompt."
+            "Could not find \(name). Install it on the app's PATH, in ~/.local/bin or with Homebrew."
         case .resources:
             "Terminal resources are missing. Rebuild Agent Workspace."
         case .start:
@@ -62,8 +59,7 @@ struct TerminalLaunch: Sendable {
     init(
         task: WorkspaceTask, program: Program, directory: URL, worktreeID: UUID? = nil,
         observer: AgentActivityStore? = nil,
-        environment inherited: [String: String] = ProcessInfo.processInfo.environment,
-        loginPath: (String) throws -> String = TerminalLaunch.loginPath
+        environment inherited: [String: String] = TerminalLaunch.appEnvironment()
     ) throws {
         let files = FileManager.default
         var isDirectory: ObjCBool = false
@@ -72,12 +68,12 @@ struct TerminalLaunch: Sendable {
         else { throw LaunchError.directory(directory.path) }
         let id = UUID()
         var observation = ObservationMode.off
-        let (shell, path, executable) = try Self.tools(inherited, program: program, loginPath: loginPath)
-        tmux = executable
+        let shell = inherited["SHELL"] ?? getpwuid(getuid()).map { String(cString: $0.pointee.pw_shell) } ?? "/bin/zsh"
+        guard Self.isExecutable(shell) else { throw LaunchError.shell(shell) }
+        tmux = try Self.tmux(in: inherited)
 
         var env = Self.clientEnvironment(inherited)
         env["SHELL"] = shell
-        env["PATH"] = path
         env["PWD"] = directory.path
         // A parent Git command can redirect even a main-checkout launch to a different index or checkout.
         for key in [
@@ -86,8 +82,7 @@ struct TerminalLaunch: Sendable {
             "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
         ] { env[key] = nil }
         if let name = program.executable {
-            guard let executable = Self.find(name, in: path) else { throw LaunchError.missing(name) }
-            // Login startup scripts can change directories before the CLI runs.
+            guard let executable = Self.find(name, in: env["PATH"] ?? "") else { throw LaunchError.missing(name) }
             env["AGENT_WORKSPACE_DIRECTORY"] = directory.path
             var command = #"cd "$AGENT_WORKSPACE_DIRECTORY" && exec "$AGENT_WORKSPACE_CLI""#
             if let observer {
@@ -105,7 +100,8 @@ struct TerminalLaunch: Sendable {
                 }
             }
             env["AGENT_WORKSPACE_CLI"] = executable
-            paneArguments = [shell, "-ilc", command]
+            // User shell startup scripts can make network requests attributed to the app.
+            paneArguments = ["/bin/sh", "-c", command]
         } else {
             paneArguments = [shell, "-il"]
         }
@@ -128,6 +124,19 @@ struct TerminalLaunch: Sendable {
         return process
     }
 
+    // Finder's PATH often omits installed tools. Never run a login shell just to locate them.
+    static func appEnvironment(_ inherited: [String: String] = ProcessInfo.processInfo.environment) -> [String: String]
+    {
+        var env = inherited
+        var paths = [inherited["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"]
+        if let home = inherited["HOME"], home.hasPrefix("/"), !home.contains(":") {
+            paths.append(home + "/.local/bin")
+        }
+        paths += ["/opt/homebrew/bin", "/usr/local/bin"]
+        env["PATH"] = paths.filter { !$0.isEmpty }.joined(separator: ":")
+        return env
+    }
+
     static func clientEnvironment(_ inherited: [String: String]) -> [String: String] {
         var env = inherited
         env["TERM"] = "xterm-256color"
@@ -144,20 +153,9 @@ struct TerminalLaunch: Sendable {
         return env
     }
 
-    static func tools(
-        _ inherited: [String: String], program: Program? = nil,
-        loginPath: (String) throws -> String = TerminalLaunch.loginPath
-    ) throws -> (shell: String, path: String, tmux: URL) {
-        let shell = inherited["SHELL"] ?? getpwuid(getuid()).map { String(cString: $0.pointee.pw_shell) } ?? "/bin/zsh"
-        var path = inherited["PATH"] ?? ""
-        let tools = ["tmux", program?.executable].compactMap { $0 }
-        let needsLogin = tools.contains { find($0, in: path) == nil }
-        if (program != nil || needsLogin) && !isExecutable(shell) { throw LaunchError.shell(shell) }
-        if needsLogin {
-            path = try [loginPath(shell), path].filter { !$0.isEmpty }.joined(separator: ":")
-        }
-        guard let tmux = find("tmux", in: path) else { throw LaunchError.missing("tmux") }
-        return (shell, path, URL(fileURLWithPath: tmux))
+    static func tmux(in environment: [String: String]) throws -> URL {
+        guard let path = find("tmux", in: environment["PATH"] ?? "") else { throw LaunchError.missing("tmux") }
+        return URL(fileURLWithPath: path)
     }
 
     private static func isExecutable(_ path: String) -> Bool {
@@ -168,35 +166,5 @@ struct TerminalLaunch: Sendable {
 
     static func find(_ tool: String, in path: String) -> String? {
         path.split(separator: ":").lazy.map { "\($0)/\(tool)" }.first(where: isExecutable)
-    }
-
-    private static func loginPath(_ shell: String) throws -> String {
-        let process = Process()
-        let output = Pipe()
-        process.executableURL = URL(fileURLWithPath: shell)
-        // Separate arbitrary startup messages from PATH, without dumping other environment variables.
-        process.arguments = ["-ilc", #"/usr/bin/printf '\000'; exec /usr/bin/printenv PATH"#]
-        process.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
-        process.standardInput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        process.standardOutput = output
-        try process.run()
-
-        let reader = output.fileHandleForReading
-        var pollFD = pollfd(fd: reader.fileDescriptor, events: Int16(POLLIN), revents: 0)
-        let deadline = ProcessInfo.processInfo.systemUptime + 5
-        var data = Data()
-        while data.count < 256 * 1024 {
-            let remaining = deadline - ProcessInfo.processInfo.systemUptime
-            guard remaining > 0, poll(&pollFD, 1, Int32(remaining * 1000)) > 0 else { break }
-            let chunk = reader.availableData
-            guard !chunk.isEmpty else { break }
-            data.append(chunk)
-            if let marker = data.lastIndex(of: 0), data.last == 10 {
-                return String(decoding: data[(marker + 1)...].dropLast(), as: UTF8.self)
-            }
-        }
-        if process.isRunning { process.terminate() }
-        throw LaunchError.loginPath
     }
 }

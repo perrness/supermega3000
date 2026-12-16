@@ -10,7 +10,7 @@ actor SessionManager {
     let git: GitClient
 
     init(
-        environment: [String: String] = ProcessInfo.processInfo.environment,
+        environment: [String: String] = TerminalLaunch.appEnvironment(),
         store: WorkspaceStore = WorkspaceStore(), git: GitClient = GitClient()
     ) {
         self.environment = environment
@@ -143,7 +143,7 @@ actor SessionManager {
         defer { if !attempted { activityStore.retire(launch.session) } }
         tmux = launch.tmux
         func create(_ attempted: inout Bool) throws -> WorkspaceSession {
-            // Tool and login shell probes can take seconds. Don't replace a pane if the checkout changed.
+            // Hook probes can take seconds. Don't replace a pane if the checkout changed.
             try main?.verify()
             if let expected, let main {
                 let head = try git.trees(in: main).first
@@ -255,7 +255,7 @@ actor SessionManager {
 
     private func executable() throws -> URL {
         if let tmux, FileManager.default.isExecutableFile(atPath: tmux.path) { return tmux }
-        let resolved = try TerminalLaunch.tools(environment).tmux
+        let resolved = try TerminalLaunch.tmux(in: environment)
         tmux = resolved
         return resolved
     }

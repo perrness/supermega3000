@@ -15,8 +15,8 @@ are optional. You can work without an issue tracker or remote.
 
 Use macOS 14 or later, Swift 6 with Apple's Command Line Tools or Xcode, and a
 recent tmux (3.3 or later recommended). If needed, install the developer tools
-with `xcode-select --install` and tmux with `brew install tmux`. Use a login
-shell that accepts `-il` and `-ilc`, such as zsh, bash or fish.
+with `xcode-select --install` and tmux with `brew install tmux`. **Shell**
+sessions use an interactive login shell (`-il`), such as zsh, bash or fish.
 
 From the directory containing `Package.swift`:
 
@@ -37,9 +37,11 @@ needed for the app itself.
 Use your existing [Codex](https://developers.openai.com/codex/cli/) and
 [Copilot](https://github.com/github/copilot-cli) installations. Each CLI has
 its own prerequisites and sign-in. Check `codex --version` or `copilot --version`
-in your normal shell. Neither CLI is required for **Shell**. If a tool is
-missing, put its executable on the login shell's PATH, not just behind an
-alias. Finder's PATH can differ from your terminal's.
+in your normal shell. Neither CLI is required for **Shell**. The app looks
+for tmux and the agents on its inherited PATH, then in `~/.local/bin`,
+`/opt/homebrew/bin` and `/usr/local/bin`. It doesn't run your shell startup
+files to find tools or launch agents. If a CLI needs your shell setup,
+run it from a **Shell** session instead.
 
 ## Choose a repository
 
@@ -232,6 +234,10 @@ session and starts a fresh process with a new ID. It does not resume a CLI
 conversation. Both actions require confirmation. If a folder or CLI has gone
 away you can still attach to a running session with tmux. Detached processes
 use resources until they exit or are stopped. Sessions do not survive reboot.
+
+Local tmux sessions don't need **Local Network** access. macOS can show
+the prompt under Agent Workspace's name if a shell script, CLI or one of
+its tools contacts a device on your network. You can deny it for local work.
 
 Scroll with the wheel or trackpad; press `q` to leave tmux copy mode.
 Option-drag selects text for Command-C. Command-V uses xterm's paste handling.
