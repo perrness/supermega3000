@@ -46,6 +46,34 @@ extension WorkflowStore {
         return try directory("Workflow Runs", create: create)?.child(task.id, create: create)
     }
 
+    struct Deletion: Sendable {
+        let task: WorkspaceTask
+        let workflow: String
+        let runCount: Int
+        fileprivate let directory: DirectoryID
+        fileprivate let revision: String
+    }
+
+    func prepareDeletion(of task: WorkspaceTask) throws -> Deletion {
+        guard let folder = try runs(for: task, create: false) else { throw WorkflowError.changed }
+        let directory = try DirectoryID(folder.path)
+        let document = try open(task, readArtifacts: false)
+        guard let run = document.run, let revision = document.revision else { throw WorkflowError.changed }
+        return Deletion(
+            task: task, workflow: run.definition.title, runCount: 1 + document.otherRuns.count,
+            directory: directory, revision: revision)
+    }
+
+    func delete(_ deletion: Deletion) throws {
+        guard let folder = try runs(for: deletion.task, create: false) else { throw WorkflowError.changed }
+        try folder.locked {
+            // The confirmation belongs to this exact local folder and revision.
+            try compare(deletion.revision, in: folder)
+            guard try DirectoryID(folder.path) == deletion.directory else { throw WorkflowError.changed }
+            try moveToTrash(URL(fileURLWithPath: folder.path, isDirectory: true))
+        }
+    }
+
     func open(_ task: WorkspaceTask, readArtifacts: Bool = true) throws -> WorkflowDocument {
         guard let folder = try runs(for: task, create: false) else { return WorkflowDocument(task: task) }
         guard let data = try folder.read(Self.record, limit: Self.recordLimit),

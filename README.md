@@ -76,6 +76,25 @@ never starts an agent or changes a branch.
   A legacy pane can restart only if its original folder identifies a main
   checkout or a saved worktree. Otherwise start a new session separately.
 
+## Hide issues and tasks
+
+Right-click an issue or task and choose **Hide from Sidebar**. You can
+also hover over the row and use the crossed-out eye or the **…** menu.
+To bring it back, click **Hidden items** at the bottom of the sidebar
+and choose **Restore**. This list includes hidden items from the current
+checkout and loaded issues, even during a search. For older GitHub issues
+you may need to **Load More Issues** first.
+
+The app remembers hidden items on this Mac across refreshes and restarts.
+An issue stays hidden across checkouts. A local task stays hidden only
+in the current checkout. Running sessions stay accessible.
+
+To delete a saved task, right-click it, choose **Delete Saved Task...**
+and confirm **Move to Trash**. This moves only that task's local workflow
+folder, including its runs, drafts and results. The same action is available
+on an issue or worktree row when it has a saved workflow. Your issues stay
+open and visible, and your worktrees and sessions stay intact.
+
 ## GitHub issues (optional)
 
 For a standard GitHub.com HTTPS or SSH `origin`, the app calls
@@ -367,8 +386,8 @@ not links) in `~/Library/Application Support/Agent Workspace/Workflows/`:
 `investigate.md`, `architecture.md`, `plan.md`, `implement.md`, `verify.md`
 or `code-review.md`. Reopen **Workflow** to reload. No YAML is needed.
 
-Earlier runs are left intact in `Workflow Runs/<task-id>/` under the same
-support directory. Open saved Markdown files with **Open Markdown...**.
+Earlier runs are stored in `Workflow Runs/<task-id>/` under the same support
+directory. Open saved Markdown files with **Open Markdown...**.
 
 ## Review local changes
 

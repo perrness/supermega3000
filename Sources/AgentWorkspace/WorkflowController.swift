@@ -137,6 +137,31 @@ final class WorkflowController {
         }
     }
 
+    func prepareDeletion(of task: WorkspaceTask) async throws -> WorkflowStore.Deletion {
+        guard savedTasks.contains(task) else { throw WorkflowError.changed }
+        if document?.task == task, !(await flush()) {
+            throw WorkflowError(saveProblem ?? "Save the pending workflow edits before deleting this task.")
+        }
+        return try await Task.detached { [store] in try store.prepareDeletion(of: task) }.value
+    }
+
+    func delete(_ deletion: WorkflowStore.Deletion) async throws {
+        guard savedTasks.contains(deletion.task), !busy, document?.task != deletion.task || !pending else {
+            throw WorkflowError.changed
+        }
+        deciding = true
+        defer { deciding = false }
+        try await Task.detached { [store] in try store.delete(deletion) }.value
+        // A read started before the move must not put the row back.
+        indexRequest = nil
+        savedTasks.removeAll { $0 == deletion.task }
+        if document?.task == deletion.task {
+            document = nil
+            resultCheck = nil
+            visit = UUID()
+        }
+    }
+
     func leave() {
         resultCheck = nil
         visit = UUID()

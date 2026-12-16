@@ -33,6 +33,9 @@ struct WorkspaceView: View {
     @ViewState private var github = GitHubIssues()
     @ViewState private var allJira = false
     @ViewState private var allGitHub = false
+    @ViewState var hiddenTasks = HiddenTasks()
+    @ViewState private var restoredTask: WorkspaceTask?
+    @ViewState private var deletion: WorkflowStore.Deletion?
 
     private var issue: JiraIssue? {
         jira.issue?.id == terminal.task.source ? jira.issue : nil
@@ -242,19 +245,60 @@ struct WorkspaceView: View {
         }
     }
 
+    private var sidebarTasks: SidebarTasks {
+        SidebarTasks(
+            terminal: terminal, jira: jira, github: github, savedTasks: workflows.savedTasks,
+            hiddenTasks: hiddenTasks, allJira: allJira, allGitHub: allGitHub)
+    }
+
     private var sessionSidebar: some View {
-        VStack(spacing: 0) {
+        let queue = sidebarTasks
+        return VStack(spacing: 0) {
             RepositorySelector(terminal: terminal, project: issue?.project)
             Divider()
             ScrollViewReader { sidebar in
-                tasks
+                tasks(queue)
                     .disabled(terminal.operation != nil)
+                    .onChange(of: restoredTask) {
+                        if let restoredTask { sidebar.scrollTo(restoredTask) }
+                        restoredTask = nil
+                    }
                     .onChange(of: terminal.sessions.map(\.id)) { previous, current in
                         guard let id = terminal.selectedID ?? current.first, !previous.contains(id) else { return }
                         // Reveal the new session and as much of the section above it as fits.
                         sidebar.scrollTo(id, anchor: .bottom)
                     }
             }
+            if !queue.hidden.isEmpty {
+                Divider()
+                HiddenTasksButton(rows: queue.hidden, restore: restore)
+                    .disabled(terminal.operation != nil)
+            }
+        }
+        .confirmationDialog(
+            "Delete saved task for \(deletion.map { taskLabel($0.task) } ?? "")?",
+            isPresented: Binding(get: { deletion != nil }, set: { if !$0 { deletion = nil } }),
+            titleVisibility: .visible, presenting: deletion
+        ) { target in
+            Button("Move to Trash", role: .destructive) {
+                Task {
+                    do {
+                        try await workflows.delete(target)
+                        if terminal.selectedID == nil, terminal.task == target.task,
+                            queue.saved.contains(where: { $0.task == target.task })
+                        {
+                            terminal.newSession()
+                        }
+                    } catch {
+                        terminal.errorMessage = error.localizedDescription
+                    }
+                }
+            }
+        } message: { target in
+            let runs = target.runCount == 1 ? "1 saved run" : "\(target.runCount) saved runs"
+            Text(
+                "This moves the local workflow folder (\(target.workflow), \(runs)) to the Trash, including drafts and results. Jira and GitHub issues, worktrees and sessions stay unchanged."
+            )
         }
     }
 
@@ -393,65 +437,47 @@ struct WorkspaceView: View {
 
     private var taskTitle: String {
         if terminal.task == terminal.repositoryTask, let repository = terminal.repository { return repository.name }
-        if terminal.repository == nil && terminal.task == .explore && !localTasks.contains(.explore) {
+        if terminal.repository == nil, terminal.task == .explore, terminal.selectedID == nil,
+            !sidebarTasks.local.contains(where: { $0.id == .explore })
+        {
             return "Agent Workspace"
         }
         return terminal.task.title
     }
 
-    private var localTasks: [WorkspaceTask] {
-        // Keep legacy work accessible without preselecting a placeholder on first launch.
-        guard terminal.repository == nil else { return WorkspaceTask.local }
-        return WorkspaceTask.local.filter { task in
-            terminal.sessions.contains { $0.task == task }
-                || workflows.savedTasks.contains(task)
-        }
-    }
-
     private func taskLabel(_ task: WorkspaceTask) -> String {
-        if task.isRepository { return "Repository" }
-        if task.isJira, let issue = jira.visibleIssues.first(where: { $0.id == task.source }) { return issue.key }
-        if task.isGitHub, let issue = githubIssues.first(where: { $0.id == task.source }) {
-            return "GitHub \(issue.key)"
-        }
-        return task.shortLabel
+        task.sidebarLabel(jira: jira.visibleIssues, github: githubIssues)
     }
 
-    private func issueRows<I: Identifiable>(_ issues: [I], showAll: Bool) -> [I] where I.ID == WorkspaceTask {
-        if showAll || issues.count <= 3 { return issues }
-        let pinned = issues.prefix(3)
-        if let current = issues.dropFirst(3).first(where: { $0.id == terminal.task.source }) {
-            return Array(pinned) + [current]
-        }
-        return Array(pinned)
+    private func hide(_ task: WorkspaceTask) {
+        hiddenTasks.hide(task)
+        if terminal.selectedID == nil, terminal.task == task { terminal.newSession() }
     }
 
-    private var tasks: some View {
-        let matches = githubIssues
-        let issues = issueRows(matches, showAll: allGitHub || !github.query.isEmpty)
-        let assignments = issueRows(jira.visibleIssues, showAll: allJira || !jira.query.isEmpty)
-        let local = localTasks
-        let sources = assignments.map(\.id) + issues.map(\.id) + local
-        var visible = Set(sources.map(terminal.contextualTask))
-        if let task = terminal.repositoryTask { visible.insert(task) }
-        let saved = terminal.catalog.worktrees.filter { tree in
-            guard tree.repository == terminal.repository else { return false }
-            return !visible.contains(terminal.contextualTask(tree.task))
+    private func restore(_ task: WorkspaceTask) {
+        hiddenTasks.restore(task)
+        let source = task.source
+        if let assignment = jira.assignedIssues.first(where: { $0.id == source }) {
+            if let status = jira.status, status != assignment.status { jira.status = nil }
+            if !jira.visibleIssues.contains(where: { $0.id == assignment.id }) { jira.query = "" }
+            if !sidebarTasks.assignments.rows.contains(where: { $0.id == source }) { allJira = true }
+        } else if github.repository == terminal.repository,
+            github.page?.issues.contains(where: { $0.id == source }) == true
+        {
+            if !githubIssues.contains(where: { $0.id == source }) { github.query = "" }
+            if !sidebarTasks.issues.rows.contains(where: { $0.id == source }) { allGitHub = true }
         }
-        let savedTasks = Set(saved.map { terminal.contextualTask($0.task) })
-        let runs = workflows.savedTasks.filter {
-            $0.repositoryID == terminal.repositoryTask?.id && !visible.contains($0) && !savedTasks.contains($0)
-        }
-        return List(selection: selection) {
+        restoredTask = source
+    }
+
+    private func tasks(_ queue: SidebarTasks) -> some View {
+        List(selection: selection) {
             if !terminal.sessions.isEmpty { runningSessions }
             Section(jira.connection == .connected ? "Jira · Assigned to me" : "Jira") {
-                JiraSidebar(jira: jira).selectionDisabled()
-                ForEach(assignments) { issue in
-                    taskRow(
-                        terminal.contextualTask(issue.id), key: issue.key, title: issue.summary, status: issue.status)
-                }
-                if jira.query.isEmpty && jira.visibleIssues.count > 3 {
-                    Button(allJira ? "Show Fewer" : "Show All \(jira.visibleIssues.count) Assignments") {
+                JiraSidebar(jira: jira, queueEmpty: queue.assignments.count == 0).selectionDisabled()
+                ForEach(queue.assignments.rows, content: taskRow)
+                if jira.query.isEmpty && queue.assignments.count > 3 {
+                    Button(allJira ? "Show Fewer" : "Show All \(queue.assignments.count) Assignments") {
                         allJira.toggle()
                     }
                     .buttonStyle(.borderless)
@@ -459,72 +485,46 @@ struct WorkspaceView: View {
             }
             if let repository = terminal.repository, github.repository == repository {
                 Section("GitHub issues") {
-                    GitHubIssueControls(github: github, repository: repository)
-                    ForEach(issues) { issue in
-                        taskRow(terminal.contextualTask(issue.id), key: issue.key, title: issue.title, status: "Open")
-                    }
-                    if github.query.isEmpty && matches.count > 3 {
-                        Button(allGitHub ? "Show Fewer" : "Show \(matches.count) Issues") { allGitHub.toggle() }
+                    GitHubIssueControls(github: github, repository: repository, queueEmpty: queue.issues.count == 0)
+                    ForEach(queue.issues.rows, content: taskRow)
+                    if github.query.isEmpty && queue.issues.count > 3 {
+                        Button(allGitHub ? "Show Fewer" : "Show \(queue.issues.count) Issues") { allGitHub.toggle() }
                             .buttonStyle(.borderless)
                     }
-                    if github.page?.more == true && issues.count == matches.count {
+                    if github.page?.more == true && queue.issues.rows.count == queue.issues.count {
                         Button("Load More Issues") { Task { await github.refresh(repository, more: true) } }
                             .disabled(github.loading)
                     }
                 }
             }
-            if !local.isEmpty {
-                Section("Local tasks") {
-                    if let task = terminal.repositoryTask, let repository = terminal.repository,
-                        terminal.sessions.contains(where: { $0.task == task })
-                            || terminal.catalog.workspace(for: task, in: repository) != nil
-                    {
-                        taskRow(task, key: "Repository", title: repository.name)
-                    }
-                    ForEach(local) { source in
-                        taskRow(terminal.contextualTask(source), key: source.id, title: source.title)
-                    }
-                }
+            if !queue.local.isEmpty {
+                Section("Local tasks") { ForEach(queue.local, content: taskRow) }
             }
-            if !saved.isEmpty {
-                Section("Other worktrees") {
-                    ForEach(saved) { tree in
-                        taskRow(
-                            terminal.contextualTask(tree.task), key: taskLabel(tree.task),
-                            title: tree.url.lastPathComponent)
-                    }
-                }
+            if !queue.worktrees.isEmpty {
+                Section("Other worktrees") { ForEach(queue.worktrees, content: taskRow) }
             }
-            if !runs.isEmpty {
-                Section("Saved tasks") {
-                    ForEach(runs) { task in
-                        taskRow(task, key: taskLabel(task), title: "Saved workflow")
-                    }
-                }
+            if !queue.saved.isEmpty {
+                Section("Saved tasks") { ForEach(queue.saved, content: taskRow) }
             }
         }
     }
 
-    private func taskRow(
-        _ task: WorkspaceTask, key: String, title: String, status: String? = nil
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(verbatim: key).monospacedDigit().fontWeight(.semibold).layoutPriority(1)
-                if let repository = terminal.repository,
-                    let tree = terminal.catalog.workspace(for: task, in: repository)
-                {
-                    Image(systemName: "arrow.triangle.branch").help(tree.path)
-                }
-                if let status {
-                    Spacer()
-                    IssueStatus(status: status, github: task.isGitHub)
+    private func taskRow(_ row: SidebarTasks.Row) -> some View {
+        let task = row.task
+        let delete: () -> Void = {
+            Task {
+                do {
+                    deletion = try await workflows.prepareDeletion(of: task)
+                } catch {
+                    terminal.errorMessage = error.localizedDescription
                 }
             }
-            .lineLimit(1).font(.caption).foregroundStyle(.secondary)
-            Text(verbatim: title).lineLimit(2).help(title)
         }
-        .padding(.vertical, 5)
+        let tree = terminal.repository.flatMap { terminal.catalog.workspace(for: task, in: $0) }
+        return SidebarTaskRow(
+            row: row, worktree: tree, hide: { hide(task) },
+            deleteSavedTask: workflows.savedTasks.contains(task) ? delete : nil
+        )
         .tag(Selection.task(task))
         .help(terminal.repository == nil ? "Open this task" : "Select this task to start a new session")
     }

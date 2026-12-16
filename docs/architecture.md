@@ -73,6 +73,12 @@ The sidebar indexes saved workflow task IDs without loading prompts.
 The Markdown reader can display earlier artifacts. No prompt or pin
 changes the stored run records. See the [original run format](../.agent/m5-design.md).
 
+**Delete Saved Task** verifies the workflow record and captures the task
+folder identity and record revision for confirmation. The store rechecks
+both under the workflow lock before moving that folder to the macOS Trash.
+The controller retires stale index reads after the move. Neither issue
+provider, the worktree catalog nor tmux participates in deletion.
+
 ## Review and local handoff
 
 `WorkspaceView` swaps the task sidebar for `ReviewFileSidebar`.
@@ -209,6 +215,13 @@ Resuming resolves the saved checkout identity from the catalog when possible.
 Attachment is independent of Git, provider access and checkout availability.
 **Other worktrees** and **Saved tasks** show unlisted work in this repo.
 **No Repository** also exposes legacy runs without guessing their checkout.
+
+**Hide from Sidebar** stores only task IDs in local preferences. Issues
+use their provider identity across checkouts and local tasks use their
+full ID. The sidebar excludes hidden items before counting and truncating
+results and suppresses duplicate worktree and workflow rows. **Hidden
+items** gets labels from current provider snapshots and local work. Running
+sessions are listed independently.
 
 ## GitHub issues
 

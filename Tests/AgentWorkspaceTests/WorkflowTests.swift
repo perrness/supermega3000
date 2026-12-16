@@ -238,6 +238,28 @@ struct WorkflowRunTests {
 }
 
 struct WorkflowStoreTests {
+    @Test func deletionRefusesChangedRecordsReplacedFoldersAndLinks() throws {
+        let fixture = try WorkflowFixture()
+        let store = WorkflowStore(support: fixture.store.support) { _ in Issue.record("Unexpected Trash operation") }
+        let task = WorkspaceTask.investigate
+        let saved = try store.save(store.open(task), change: .start(fixture.definition()))
+        let stale = try store.prepareDeletion(of: task)
+        _ = try store.save(saved, change: .stage(.retry))
+        #expect(throws: WorkflowError.changed) { try store.delete(stale) }
+        let request = try store.prepareDeletion(of: task)
+        let folder = fixture.saved(task)
+        let moved = fixture.root.appendingPathComponent("moved")
+        let files = FileManager.default
+        try files.moveItem(at: folder, to: moved)
+        try files.createSymbolicLink(at: folder, withDestinationURL: moved)
+        #expect(throws: WorkflowError.self) { try store.prepareDeletion(of: task) }
+        #expect(throws: WorkflowError.self) { try store.delete(request) }
+        try files.removeItem(at: folder)
+        try files.copyItem(at: moved, to: folder)
+        #expect(throws: WorkflowError.changed) { try store.delete(request) }
+        #expect(try store.open(task).run?.id == saved.run?.id)
+    }
+
     @Test func upgradesOnlyLegacyDraftHeadingsAndKeepsApprovedPromptsIntact() throws {
         let fixture = try WorkflowFixture()
         let store = fixture.store
@@ -366,6 +388,57 @@ struct WorkflowStoreTests {
 
 @MainActor
 struct WorkflowControllerTests {
+    @Test func trashMovesOnlyTheConfirmedWorkflowFolderIncludingItsDraftsAndRuns() async throws {
+        let fixture = try WorkflowFixture()
+        let trash = fixture.root.appendingPathComponent("Trash")
+        let store = WorkflowStore(support: fixture.store.support) { folder in
+            try FileManager.default.moveItem(at: folder, to: trash)
+        }
+        let issue = WorkspaceTask(cloudID: UUID(), issueID: 101)
+        let first = try #require(WorkspaceTask(metadata: "repo-v1-" + String(repeating: "a", count: 64)))
+        let second = try #require(WorkspaceTask(metadata: "repo-v1-" + String(repeating: "b", count: 64)))
+        let task = issue.scoped(to: first)
+        let sibling = issue.scoped(to: second)
+        let definition = try fixture.definition()
+        let other = try store.save(store.open(sibling), change: .start(definition))
+        _ = try store.save(store.open(task), change: .start(definition))
+        let flows = WorkflowController(store: store)
+        await flows.refreshTasks()
+        await flows.load(task)
+        await flows.perform(.start(definition), visit: flows.visit)
+        let visit = flows.visit
+        try #require(flows.edit(.prompt, text: "Pending draft", visit: visit))
+        let target = try await flows.prepareDeletion(of: task)
+        #expect(target.task == task && target.runCount == 2)
+        #expect(try store.open(task).run?.current.prompt == "Pending draft")
+        let record = try Data(contentsOf: fixture.saved(task).appendingPathComponent("runs-v1.json"))
+        try await flows.delete(target)
+        #expect(flows.document == nil && flows.run == nil && !flows.pending)
+        #expect(flows.savedTasks == [sibling] && flows.visit != visit)
+        #expect(try Data(contentsOf: trash.appendingPathComponent("runs-v1.json")) == record)
+        #expect(try store.open(sibling).revision == other.revision)
+        #expect(try store.savedTasks() == [sibling])
+        await flows.refreshTasks()
+        await flows.load(task)
+        #expect(flows.error == nil && flows.run == nil && flows.savedTasks == [sibling])
+    }
+
+    @Test func failedTrashAndNewEditsKeepTheSavedTaskAvailable() async throws {
+        let fixture = try WorkflowFixture()
+        let failure = WorkflowError("Trash unavailable")
+        let store = WorkflowStore(support: fixture.store.support) { _ in throw failure }
+        let flows = WorkflowController(store: store)
+        await flows.load(.explore)
+        await flows.perform(.start(try fixture.definition()), visit: flows.visit)
+        let target = try await flows.prepareDeletion(of: .explore)
+        await #expect(throws: failure) { try await flows.delete(target) }
+        #expect(flows.savedTasks == [.explore] && flows.run != nil && !flows.busy)
+        try #require(flows.edit(.prompt, text: "New work", visit: flows.visit))
+        await #expect(throws: WorkflowError.changed) { try await flows.delete(target) }
+        #expect(await flows.flush())
+        #expect(try store.open(.explore).run?.current.prompt == "New work")
+    }
+
     @Test func canContinueInTheSameConversationWithoutSavingOrCopyingAnInvestigation() async throws {
         let fixture = try WorkflowFixture()
         let board = NSPasteboard.withUniqueName()

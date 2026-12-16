@@ -84,6 +84,7 @@ struct RepositorySelector: View {
 struct GitHubIssueControls: View {
     @Bindable var github: GitHubIssues
     let repository: LocalRepository
+    let queueEmpty: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -110,6 +111,8 @@ struct GitHubIssueControls: View {
                 }
                 if github.visible.isEmpty {
                     Text(page.issues.isEmpty ? "No open issues" : "No matching issues").foregroundStyle(.secondary)
+                } else if queueEmpty {
+                    Text("All matching issues are hidden").foregroundStyle(.secondary)
                 }
             }
         }

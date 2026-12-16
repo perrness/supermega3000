@@ -40,7 +40,8 @@ final class JiraController {
         guard let issue, let site else { return nil }
         return IssueLink(jira: issue, site: site)
     }
-    var hasAssignments: Bool { assignments?.issues.isEmpty == false }
+    var assignedIssues: [JiraIssue] { assignments?.issues ?? [] }
+    var hasAssignments: Bool { !assignedIssues.isEmpty }
     var criteria: CriteriaField { assignments?.criteria ?? .unmapped }
 
     init(client: JiraClient = JiraClient(), store: any JiraCredentialStore = JiraKeychain()) {

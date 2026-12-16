@@ -76,6 +76,59 @@ private final class Gate {
 }
 
 struct JiraTests {
+    @MainActor @Test func hidingIsLocalAndDeletingTheSavedTaskKeepsTheAssignment() async throws {
+        let fixture = try GitFixture()
+        let defaults = try #require(UserDefaults(suiteName: fixture.root.lastPathComponent))
+        defer { defaults.removePersistentDomain(forName: fixture.root.lastPathComponent) }
+        let hidden = HiddenTasks(defaults: defaults)
+        let terminal = TerminalController(manager: fixture.manager())
+        let github = GitHubIssues()
+        let jira = JiraController(
+            client: JiraClient { request in
+                switch request.url?.lastPathComponent {
+                case "myself": try reply(request, user)
+                case "jql": try reply(request, assigned)
+                case "field": try reply(request, "[]")
+                default: throw URLError(.badURL)
+                }
+            }, store: TestStore())
+        await jira.restore()
+        try await waitUntil { jira.visibleIssues.count == 2 }
+        let task = try #require(jira.visibleIssues.first?.id)
+        let trash = fixture.root.appendingPathComponent("Trash")
+        let store = WorkflowStore(support: WorkspaceStore(location: fixture.support)) {
+            try FileManager.default.moveItem(at: $0, to: trash)
+        }
+        let flows = WorkflowController(store: store, defaults: defaults)
+        await flows.load(task)
+        await flows.perform(.start(try #require(flows.library.definitions.first)), visit: flows.visit)
+        func queue() -> SidebarTasks {
+            SidebarTasks(
+                terminal: terminal, jira: jira, github: github, savedTasks: flows.savedTasks, hiddenTasks: hidden)
+        }
+        hidden.hide(task)
+        jira.status = "In Progress"
+        jira.refresh()
+        try await waitUntil { !jira.loading }
+        #expect(queue().assignments.rows.map(\.key) == ["NEW-2"])
+        #expect(queue().hidden.map(\.key) == ["DEV-8"] && queue().saved.isEmpty)
+        jira.status = nil
+        jira.query = "First"
+        #expect(queue().assignments.count == 0 && jira.visibleIssues.map(\.id) == [task])
+        hidden.restore(task)
+        #expect(queue().assignments.rows.map(\.id) == [task])
+        jira.query = "Second"
+        #expect(queue().saved.map(\.id) == [task])
+        let target = try await flows.prepareDeletion(of: task)
+        try await flows.delete(target)
+        #expect(queue().saved.isEmpty && queue().hidden.isEmpty)
+        jira.query = ""
+        #expect(queue().assignments.rows.map(\.key) == ["DEV-8", "NEW-2"])
+        hidden.hide(task)
+        await jira.disconnect()
+        #expect(queue().hidden.isEmpty && queue().assignments.rows.isEmpty)
+    }
+
     @Test(.enabled(if: PrivateTmux.available))
     @MainActor func sameAssignmentKeepsItsDetailsButSessionsAndSavedWorkFollowThePhysicalRepo() async throws {
         let a = try GitFixture()

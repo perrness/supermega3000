@@ -224,9 +224,16 @@ struct WorkflowLibrary: Sendable {
 
 struct WorkflowStore: Sendable {
     let support: WorkspaceStore
+    let moveToTrash: @Sendable (URL) throws -> Void
 
-    init(support: WorkspaceStore = WorkspaceStore()) {
+    init(
+        support: WorkspaceStore = WorkspaceStore(),
+        moveToTrash: @escaping @Sendable (URL) throws -> Void = {
+            try FileManager.default.trashItem(at: $0, resultingItemURL: nil)
+        }
+    ) {
         self.support = support
+        self.moveToTrash = moveToTrash
     }
 
     func directory(_ name: String, create: Bool) throws -> WorkflowDirectory? {

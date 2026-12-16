@@ -2,6 +2,7 @@ import SwiftUI
 
 struct JiraSidebar: View {
     @Bindable var jira: JiraController
+    let queueEmpty: Bool
     @ViewState private var setup = false
 
     var body: some View {
@@ -56,6 +57,8 @@ struct JiraSidebar: View {
                 } else if jira.visibleIssues.isEmpty {
                     Text(jira.hasAssignments ? "No matching issues" : "No active assignments")
                         .foregroundStyle(.secondary)
+                } else if queueEmpty {
+                    Text("All matching assignments are hidden").foregroundStyle(.secondary)
                 }
             }
         }
