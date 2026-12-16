@@ -553,8 +553,10 @@ struct WorkspaceView: View {
                     Spacer(minLength: 0)
                     Label("\(attention)", systemImage: "exclamationmark.bubble.fill")
                         .labelStyle(.titleAndIcon).foregroundStyle(.orange)
-                        .accessibilityLabel("Requests for attention: \(attention)")
-                        .help("Check the highlighted sessions for input or permissions")
+                        .padding(.trailing, 16)
+                        .accessibilityLabel("Sessions needing attention")
+                        .accessibilityValue("\(attention)")
+                        .help("Check the highlighted sessions for questions, permissions or problems")
                 }
             }
         }

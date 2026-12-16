@@ -13,13 +13,20 @@ extension Program {
 }
 
 extension AgentReading.Indicator {
+    var badge: (title: String, symbol: String)? {
+        switch self {
+        case .working: ("Working", "waveform")
+        case .attention: ("Needs attention", "exclamationmark.bubble.fill")
+        case .done: ("Done", "checkmark.circle.fill")
+        case .quiet: nil
+        }
+    }
+
     var tint: Color {
         switch self {
         case .working: .blue
         case .attention: .orange
         case .done: .teal
-        case .failed: .red
-        case .paused: .purple
         case .quiet: .secondary
         }
     }
@@ -38,59 +45,34 @@ struct AgentActivityView: View {
 
     private typealias Message = (title: String, symbol: String, detail: String)
 
-    private func signal(_ kind: AgentEvent.Kind) -> Message {
+    private func report(_ kind: AgentEvent.Kind) -> String {
         switch kind {
-        case .start: ("Started", "power", "SessionStart: the CLI started. No work has been reported yet.")
-        case .submitted:
-            ("Prompt sent", "paperplane.fill", "The CLI received a prompt. It may still be queued.")
-        case .processing:
-            ("Processing", "waveform", "userPromptTransformed: Copilot prepared a prompt for the model.")
-        case .working: ("Working", "waveform", "PreModelRequest: Codex started a model request.")
-        case .toolUse: ("Using tool", "hammer.fill", "PreToolUse: Codex is starting a tool call.")
-        case .toolResult:
-            ("Tool activity", "hammer.fill", "PostToolUse: a tool returned a result. The turn may continue.")
-        case .toolFailed:
-            ("Tool failed", "exclamationmark.triangle.fill", "postToolUseFailure: a tool failed. Copilot may retry.")
-        case .permissionCheck:
-            ("Access check", "lock.fill", "PermissionRequest: Codex checked access. It may not need an answer.")
-        case .permissionPrompt:
-            ("Needs approval", "hand.raised.fill", "Copilot reported a permission prompt. Check the terminal.")
+        case .start: "SessionStart reported that the CLI started. No work has been reported yet."
+        case .submitted: "The CLI received a prompt. It may still be queued."
+        case .processing: "Copilot prepared the prompt for the model (userPromptTransformed)."
+        case .working: "Codex started a model request (PreModelRequest)."
+        case .toolUse: "Codex started a tool call (PreToolUse)."
+        case .toolResult: "A tool returned a result (PostToolUse)."
+        case .toolFailed: "A tool failed (postToolUseFailure). Copilot may retry."
+        case .permissionCheck: "Codex checked access (PermissionRequest). It may not need an answer."
+        case .permissionPrompt: "Copilot reported a permission prompt. Check the terminal."
         case .question:
-            (
-                "Needs input", "questionmark.bubble.fill",
-                (session.program == .codex ? "PreToolUse" : "Notification") + ": check the terminal for a question."
-            )
-        case .inputReturned:
-            ("Input returned", "bubble.left", "postToolUse: Copilot's input dialog returned a result.")
-        case .requestEnded:
-            ("Model replied", "text.bubble", "PostModelRequest: one request completed, not necessarily the turn.")
-        case .requestFailed:
-            ("Request failed", "exclamationmark.triangle.fill", "PostModelRequest: a request failed. Codex may retry.")
-        case .requestCancelled:
-            ("Call cancelled", "xmark.circle", "PostModelRequest: one request was cancelled, not the task.")
-        case .interrupted: ("Interrupted", "pause.circle.fill", "Interrupt: the active Codex turn was interrupted.")
-        case .error:
-            (
-                "Error reported", "exclamationmark.triangle.fill",
-                "errorOccurred: Copilot reported an error. It may recover."
-            )
+            "Check the terminal for a question (\(session.program == .codex ? "PreToolUse" : "Notification"))."
+        case .inputReturned: "Copilot's input dialog returned a result (postToolUse)."
+        case .requestEnded: "Codex finished one model request (PostModelRequest). A turn can include several requests."
+        case .requestFailed: "A model request failed (PostModelRequest). Codex may retry."
+        case .requestCancelled: "Codex cancelled a model request (PostModelRequest). Check the turn in the terminal."
+        case .interrupted: "The Codex turn was interrupted (Interrupt)."
+        case .error: "Copilot reported an error (errorOccurred). It may recover."
         case .stop:
-            (
-                "Turn done", "checkmark.circle.fill",
-                (session.program == .codex ? "Stop" : "agentStop")
-                    + ": the CLI reported a turn ending. Other hooks may continue it. Inspect the work in the terminal."
-            )
-        case .end: ("Session ended", "stop.circle", "The provider session ended. The terminal can still be running.")
+            "The CLI reported the end of a turn (\(session.program == .codex ? "Stop" : "agentStop")). "
+                + "Check the result in the terminal. Other hooks may continue the turn."
+        case .end: "The provider session ended. The terminal can still be running."
         }
     }
 
     private var message: Message {
-        if let history = reading.history {
-            let report = signal(history)
-            let reason = reading.state == .stale ? "Over 90 seconds old." : "From an earlier observation."
-            return ("Last: \(report.title)", report.symbol, "\(reason) Not a live status. \(report.detail)")
-        }
-        return switch reading.state {
+        switch reading.state {
         case .off:
             ("Hooks off", "eye.slash", "Choose Observe activity on a new session to see reports.")
         case .unsupported:
@@ -117,8 +99,14 @@ struct AgentActivityView: View {
                 "Listening", "antenna.radiowaves.left.and.right",
                 "No events yet. Check hook trust, policy and CLI settings."
             )
-        case .previous, .stale:
-            ("No fresh signal", "clock", "Check the clock and wait for another hook report.")
+        case .previous:
+            (
+                "Waiting for update", "clock",
+                "Waiting for a new report after observation resumed."
+                    + (reading.history.map { "\n\nPrevious report\n" + report($0) } ?? "")
+            )
+        case .future:
+            ("Check clock", "clock", "The report is dated in the future. Check the clock and wait for a new report.")
         case .problem(let problem):
             switch problem {
             case .invalid:
@@ -128,24 +116,31 @@ struct AgentActivityView: View {
             case .sequence:
                 ("Out of sync", "arrow.triangle.2.circlepath", "Missing or conflicting events. Check the CLI.")
             case .conflict: ("Session changed", "bolt.slash", "The provider session changed. Observation stopped.")
-            case .ended: signal(.end)
+            case .ended: ("Session ended", "stop.circle", report(.end))
             case .limit:
                 ("Limit reached", "bolt.slash", "Reached the tracking limit. Observation stopped for this pane.")
             }
-        case .signal(let kind): signal(kind)
+        case .signal(let kind):
+            if let badge = reading.indicator.badge {
+                (badge.title, badge.symbol, report(kind))
+            } else if kind == .submitted {
+                ("Prompt sent", "paperplane.fill", report(kind))
+            } else {
+                ("Listening", "antenna.radiowaves.left.and.right", report(kind))
+            }
         }
     }
 
     private func detail(_ message: Message) -> String {
         let provider = session.program.rawValue
         guard session.observation == .hooks else {
-            return "\(provider): \(message.detail) \(session.program.hookSetup)"
+            return "\(provider) · \(message.detail) \(session.program.hookSetup)"
         }
         let scope = session.program == .codex ? "Turn hooks, local receipt time." : "Session hooks, no turn ID."
         let time =
-            reading.observed.map { " Last accepted: \($0.formatted(date: .abbreviated, time: .standard))." } ?? ""
-        return "\(provider): \(message.detail)\n\n\(scope)\(time) Partial reports become history after 90 seconds. "
-            + "Requests may already be answered. No workflow link or proof of success.\n\n"
+            reading.observed.map { " Last report at \($0.formatted(date: .abbreviated, time: .standard))." } ?? ""
+        return "\(provider) · \(message.detail)\n\n\(scope)\(time) "
+            + "Status follows hook reports. A missed report can leave it out of date.\n\n"
             + "\(session.program.hookSetup) Start a new session without hooks to opt out."
     }
 
@@ -156,7 +151,7 @@ struct AgentActivityView: View {
         HStack(spacing: 8) {
             HStack(spacing: 4) {
                 Image(systemName: message.symbol).foregroundStyle(color)
-                Text(message.title)
+                if !compact || reading.indicator != .quiet { Text(message.title) }
             }
             .font(.caption.weight(.semibold))
             .padding(.horizontal, 7).padding(.vertical, 3)

@@ -306,26 +306,31 @@ unchanged. The sidebar shows connection and activity separately. A detached
 agent can still be working. Hover over a report or open **Activity Details**
 in the selected workspace for the source, time and limitations.
 
-In **Running sessions**, a blue light moves along the edge of a card on
-recent processing, model or tool activity. With **Reduce Motion** it stays
-still. Orange marks a question or permission request to check; the section
-header counts those sessions. Teal **Turn done** means the CLI reported a
-turn ending, not that the task succeeded. Red marks errors and purple marks
-interruptions or cancellations. Shells and sessions without hooks don't
-infer activity from the terminal connection.
+**Running sessions** shows the status of the current turn.
+
+- **Working** means the agent has reported model or tool activity. The
+  blue light slides up and down through individual model replies and
+  long pauses between reports. With **Reduce Motion** it stays still.
+- **Needs attention** means there's a question, permission check, error,
+  cancellation or interruption to check in the terminal. The orange count
+  in the section header includes these sessions.
+- **Done** means the CLI reported the end of the turn. Check the result
+  before relying on it. Other hooks can continue the turn.
+
+A gray icon means the app can't confirm a turn status. Hover over it for
+details. A queued prompt or a live terminal alone won't start the light.
 
 | CLI | What to expect |
 | --- | --- |
-| Codex | Adds background command hooks for this invocation and runs without the shared daemon. Review the commands in `/hooks` under your normal trust policy. **Working** means a model request started. **Model replied** is just one step, not the end of the turn. **Needs input** marks a question tool. **Access check** may not require an answer. |
-| GitHub Copilot | Loads a local hook plugin for this invocation only. **Prompt sent** can mean queued. **Processing** and **Tool activity** report progress. **Needs approval** and **Needs input** are notifications, not proof a prompt is still open. Reports are session-wide; these hooks don't identify a turn. |
+| Codex | Adds background command hooks for this invocation and runs without the shared daemon. Review the commands in `/hooks` under your normal trust policy. An access check may resolve automatically. |
+| GitHub Copilot | Loads a local hook plugin for this invocation only. Reports cover the whole session. A permission or input notification may already have been answered. |
 
-If the start hook was missed, a new prompt or a Codex model request can
-start observation. After 90 seconds, reopening the app or losing observation,
-**Last:** shows the earlier report without a live indicator. It doesn't
-mean the agent stopped. Check the terminal before acting: hooks can continue
-a turn and the app never answers a prompt. Resume only reconnects tmux;
-it doesn't replay events or resume a provider conversation. New hooks apply
-only to new observed launches.
+Status follows the reports the app receives. A missed report can leave
+the status out of date. After reopening the app or losing observation,
+the app waits for a new report before showing a live status. If the start
+hook was missed, a new prompt or Codex model request can start observation.
+Resume reconnects tmux without replaying events or resuming a provider
+conversation. The app never answers a prompt.
 
 The app checks version and help for Codex 0.177.4 or later in 0.x and
 Copilot 1.0.126 or later in 1.x. These are candidate versions, not a

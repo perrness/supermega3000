@@ -503,7 +503,7 @@ opted-in interactive CLI -> command hook stdin -> short-lived native helper
                                                   |
                                        private reduced signal per UUID
                                                   |
-        live tmux identity + fresh signal -> native labels, even detached
+    live tmux identity + observed activity -> native labels, even detached
 ```
 
 ### Launch and trust
@@ -548,8 +548,9 @@ identity. A different provider session closes the route.
 - Codex tracks root turns, requests and attempts, rejecting retired turns
   and stale retries. A new root prompt or request can start another turn
   even when the previous stop was missed. `PreToolUse` and `PostToolUse`
-  track up to 128 hashed tool IDs per turn. A delayed model completion or
-  unrelated tool result cannot clear a `request_user_input` question.
+  track up to 128 hashed tool IDs per turn. A delayed model completion,
+  access check or unrelated tool result cannot clear a `request_user_input`
+  question.
   A completed model request isn't a turn end. An access check precedes the
   actual permission decision.
 - Copilot has no hook turn ID. Compare source milliseconds only within the
@@ -576,12 +577,19 @@ signals are advisory, not authenticated against other same-user processes.
 While observed sessions exist, `TerminalController` polls about every two
 seconds. `SessionManager` revalidates each live tmux identity before reading
 its snapshot. Check request and session identity again when returning to
-the UI. Require fresh evidence after an interruption or relaunch. Earlier
-reports and reports older than 90 seconds are labeled as history, never
-idle or current. Only fresh activity animates; Reduce Motion keeps the
-indicator static. Future-dated reports aren't presented as history. Use
-local receipt time for Codex; delayed or lost hooks cannot be reconstructed.
-No change of selection, focus, terminal input or clipboard follows a report.
+the UI. Require a new report after an observation gap or relaunch. Keep
+earlier reports in Activity Details and reject future-dated signals.
+
+`AgentReading.indicator` drives the badge, card light, section count and
+split-pane attention icon. During continuous observation, silence leaves
+the status unchanged. Model and tool progress, including a completed Codex
+request, keep **Working** visible. Questions, permissions, errors and
+interruptions show **Needs attention**. Only a paired turn stop shows
+**Done**. Startup, submission alone and uncertain evidence leave the
+indicator neutral. The light moves only while working and respects Reduce
+Motion. Codex uses local receipt time. A missed hook can leave the status
+out of date until another report arrives. No change of selection, focus,
+terminal input or clipboard follows a report.
 
 ## External terminals
 

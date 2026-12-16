@@ -119,6 +119,9 @@ struct ObservedSessionTests {
         store.receive(id: session.id, hook: "codex", data: try codex("PreModelRequest"), now: Date())
         await terminal.refreshActivity()
         #expect(terminal.reading(session).state == .signal(.working))
+        store.receive(id: session.id, hook: "codex", data: try codex("PostModelRequest"), now: Date())
+        await terminal.refreshActivity()
+        #expect(terminal.reading(session).indicator == .working)
 
         let path = try support.root + "/Activity-v1/\(session.id)/signal.json"
         let backup = tmux.folder.appendingPathComponent("backup").path
@@ -129,6 +132,8 @@ struct ObservedSessionTests {
         try FileManager.default.moveItem(atPath: backup, toPath: path)
         await terminal.refreshActivity()
         #expect(terminal.reading(session).state == .previous)
+        #expect(terminal.reading(session).history == .requestEnded)
+        #expect(terminal.reading(session).indicator == .quiet)
         store.receive(id: session.id, hook: "codex", data: try codex("PermissionRequest"), now: Date())
         await terminal.refreshActivity()
         #expect(terminal.reading(session).state == .signal(.permissionCheck))
@@ -220,6 +225,57 @@ struct ObservedSessionTests {
 }
 
 struct AgentActivityTests {
+    @Test func runningSessionBadgesDescribeTheTurnInsteadOfIndividualHookEvents() {
+        func title(_ kind: AgentEvent.Kind) -> String? {
+            AgentReading(.signal(kind)).indicator.badge?.title
+        }
+        for kind in [AgentEvent.Kind.working, .requestEnded, .processing, .toolUse, .toolResult, .inputReturned] {
+            #expect(title(kind) == "Working")
+        }
+        for kind in [
+            AgentEvent.Kind.permissionCheck, .permissionPrompt, .question, .requestFailed, .requestCancelled,
+            .toolFailed, .interrupted, .error,
+        ] {
+            #expect(title(kind) == "Needs attention")
+        }
+        #expect(title(.stop) == "Done")
+        for state in [
+            AgentReading.State.signal(.start), .signal(.submitted), .listening, .unsupported, .off,
+            .unavailable, .previous, .future, .problem(.sequence), .problem(.ended),
+        ] {
+            #expect(AgentReading(state).indicator.badge == nil)
+        }
+    }
+
+    @Test func longCodexTurnKeepsItsStatusThroughSilenceAndFinishesOnlyOnStop() throws {
+        var state = AgentActivity(id: UUID(), program: .codex, now: epoch)
+        func deliver(_ data: Data, at seconds: TimeInterval) {
+            state.receive(data, hook: "codex", now: epoch.addingTimeInterval(seconds))
+        }
+        func reading(at seconds: TimeInterval) -> AgentReading {
+            state.reading(since: epoch, now: epoch.addingTimeInterval(seconds))
+        }
+
+        deliver(try codex("PreModelRequest"), at: 1)
+        deliver(try codex("PostModelRequest"), at: 5)
+        let reply = reading(at: 5)
+        #expect(reply.indicator == .working)
+        #expect(reading(at: 600) == reply)
+        deliver(try codex("PreToolUse"), at: 601)
+        #expect(reading(at: 1200).indicator == .working)
+        deliver(try codex("PostToolUse"), at: 1201)
+        let question = ["tool_name": "request_user_input", "tool_use_id": "prompt"]
+        deliver(try codex("PreToolUse", extra: question), at: 1202)
+        #expect(reading(at: 2400).indicator == .attention)
+        deliver(try codex("PostToolUse", extra: question), at: 2401)
+        #expect(reading(at: 2402).indicator == .working)
+        deliver(try codex("Stop"), at: 2403)
+        #expect(reading(at: 3600).indicator == .done)
+        deliver(try codex("PreModelRequest", turn: "next"), at: 3601)
+        deliver(try codex("Stop"), at: 3602)
+        #expect(reading(at: 3602).indicator == .working)
+    }
+
     @Test func codexCanJoinAtAPromptAndTracksAnInputRequestAcrossParallelToolResults() throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -243,6 +299,7 @@ struct AgentActivityTests {
         let waiting = try report(codex("PreToolUse", extra: question), hook: "codex-tool", at: 5)
         #expect(waiting.state == .signal(.question) && waiting.indicator == .attention)
         #expect(try report(Data(), hook: "codex-tool", at: 6) == waiting)
+        #expect(try report(codex("PermissionRequest"), at: 6) == waiting)
         #expect(try report(codex("PostModelRequest"), at: 6) == waiting)
         #expect(try report(codex("PostToolUse"), at: 7) == waiting)
         let resumed = try report(codex("PostToolUse", extra: question), hook: "codex-tool", at: 8)
@@ -265,8 +322,8 @@ struct AgentActivityTests {
         state.receive(try codex("PreModelRequest", turn: "C"), hook: "codex", now: epoch)
         state.receive(try codex("Stop", turn: "B"), hook: "codex", now: epoch)
         #expect(state.reading(since: epoch, now: epoch).indicator == .working)
-        let old = state.reading(since: epoch, now: epoch.addingTimeInterval(91))
-        #expect(old.history == .working && old.indicator == .quiet)
+        let reopened = state.reading(since: epoch.addingTimeInterval(1), now: epoch.addingTimeInterval(91))
+        #expect(reopened.history == .working && reopened.indicator == .quiet)
         let future = state.reading(since: epoch, now: epoch.addingTimeInterval(-1))
         #expect(future.history == nil && future.indicator == .quiet)
     }
@@ -293,7 +350,7 @@ struct AgentActivityTests {
         let completed = try codex("PostModelRequest", attempt: 2)
         deliver(completed, after: 7)
         let reply = state.reading(since: epoch, now: epoch.addingTimeInterval(7))
-        #expect(reply.state == .signal(.requestEnded) && reply.indicator == .quiet)
+        #expect(reply.state == .signal(.requestEnded) && reply.indicator == .working)
         deliver(try codex("PermissionRequest"), after: 8)
         deliver(completed, after: 9)
         #expect(state.last?.kind == .permissionCheck)
@@ -302,7 +359,7 @@ struct AgentActivityTests {
         #expect(state.reading(since: epoch, now: epoch.addingTimeInterval(10)).state == .signal(.stop))
         deliver(stop, after: 90)
         let old = state.reading(since: epoch, now: epoch.addingTimeInterval(100))
-        #expect(old.state == .stale && old.history == .stop && old.indicator == .quiet)
+        #expect(old.observed == epoch.addingTimeInterval(9) && old.indicator == .done)
         deliver(try codex("PreModelRequest", turn: "turn-B"), after: 101)
         let other = state
         deliver(stop, after: 102)
@@ -349,13 +406,14 @@ struct AgentActivityTests {
         let child = tool.merging(["agentId": "child"]) { _, value in value }
         #expect(try report("postToolUse", child, at: 4) == waiting)
         let failed = ["toolName": "bash", "toolArgs": "private", "error": "sensitive"]
-        #expect(try report("postToolUseFailure", failed, at: 5).indicator == .failed)
+        #expect(try report("postToolUseFailure", failed, at: 5).indicator == .attention)
         let question = permission.merging(["notification_type": "elicitation_dialog"]) { _, type in type }
         let asking = try report("notification", question, at: 6)
         #expect(asking.indicator == .attention)
         #expect(try report("postToolUse", tool, at: 7) == asking)
         let answer = tool.merging(["toolName": "ask_user"]) { _, name in name }
         #expect(try report("postToolUse", answer, at: 8).indicator == .working)
+        #expect(state.reading(since: epoch, now: epoch.addingTimeInterval(99)).indicator == .working)
         let progress = try report("postToolUse", tool, at: 100)
         #expect(progress.indicator == .working && progress.observed == epoch.addingTimeInterval(100))
         let saved = String(decoding: try WorkflowText.encode(state), as: UTF8.self)

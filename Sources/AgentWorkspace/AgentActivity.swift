@@ -191,7 +191,6 @@ struct AgentActivity: Codable, Equatable, Sendable {
         created = now
     }
 
-    static let lifetime: TimeInterval = 90
     private static let toolLimit = 128
 
     var valid: Bool {
@@ -345,6 +344,9 @@ struct AgentActivity: Codable, Equatable, Sendable {
                     problem = .sequence
                 }
                 return
+            } else if last?.kind == .question && (event.kind == .permissionCheck || event.request != nil) {
+                // Keep the tool ID so the answer can resume the turn after a parallel access check or late reply.
+                return
             } else if event.request != nil {
                 if event.kind == .requestEnded && (last?.kind == .permissionCheck || last?.tool != nil) { return }
                 if last?.request != nil && last?.kind != .working {
@@ -366,10 +368,9 @@ struct AgentActivity: Codable, Equatable, Sendable {
     func reading(since: Date, now: Date) -> AgentReading {
         if let problem { return AgentReading(.problem(problem), observed) }
         guard let last, let observed else { return AgentReading(.listening) }
-        guard observed <= now else { return AgentReading(.stale, observed) }
-        guard now.timeIntervalSince(observed) <= Self.lifetime else {
-            return AgentReading(.stale, observed, history: last.kind)
-        }
+        guard observed <= now else { return AgentReading(.future, observed) }
+        // Hooks report transitions, not heartbeats. A long model call, tool or question can be silent
+        // until the next transition. Only trust reports from this uninterrupted observation.
         guard observed >= since else { return AgentReading(.previous, observed, history: last.kind) }
         return AgentReading(.signal(last.kind), observed)
     }
@@ -377,26 +378,27 @@ struct AgentActivity: Codable, Equatable, Sendable {
 
 struct AgentReading: Equatable, Sendable {
     enum State: Equatable, Sendable {
-        case off, unsupported, unavailable, listening, previous, stale
+        case off, unsupported, unavailable, listening, previous, future
         case problem(AgentActivity.Problem)
         case signal(AgentEvent.Kind)
     }
 
-    enum Indicator { case working, attention, done, failed, paused, quiet }
+    enum Indicator { case working, attention, done, quiet }
 
     let state: State
     let observed: Date?
     let history: AgentEvent.Kind?
 
     var indicator: Indicator {
-        switch state {
-        case .signal(.working), .signal(.processing), .signal(.toolUse), .signal(.toolResult), .signal(.inputReturned):
+        guard case .signal(let kind) = state else { return .quiet }
+        return switch kind {
+        case .working, .processing, .requestEnded, .toolUse, .toolResult, .inputReturned:
             .working
-        case .signal(.permissionCheck), .signal(.permissionPrompt), .signal(.question): .attention
-        case .signal(.stop): .done
-        case .signal(.requestFailed), .signal(.toolFailed), .signal(.error): .failed
-        case .signal(.requestCancelled), .signal(.interrupted), .problem(.ended): .paused
-        default: .quiet
+        case .permissionCheck, .permissionPrompt, .question, .requestFailed, .requestCancelled,
+            .interrupted, .toolFailed, .error:
+            .attention
+        case .stop: .done
+        case .start, .submitted, .end: .quiet
         }
     }
 

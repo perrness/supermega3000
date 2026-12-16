@@ -166,7 +166,7 @@ struct RunningSessionRow: View {
         )
         .overlay(alignment: .leading) {
             SessionRail(tint: tint, working: reading.indicator == .working)
-                .frame(width: 3).padding(.vertical, 7)
+                .padding(.vertical, 7)
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
@@ -187,15 +187,16 @@ private struct SessionRail: View {
     var body: some View {
         let moving = working && !reduceMotion && scenePhase != .background
         Capsule()
-            .fill(tint.opacity(moving ? 0.3 : 0.8))
+            .fill(tint.opacity(moving ? 0.24 : 0.8))
+            .frame(width: working ? 4 : 3)
             .overlay {
                 if moving {
                     GeometryReader { bounds in
-                        let length = bounds.size.height * 0.4
+                        let length = bounds.size.height * 0.36
                         Capsule()
                             .fill(
                                 LinearGradient(
-                                    colors: [tint.opacity(0), tint, .white, tint, tint.opacity(0)],
+                                    colors: [tint.opacity(0), tint, tint, .white, tint, tint, tint.opacity(0)],
                                     startPoint: .top, endPoint: .bottom)
                             )
                             .frame(height: length)

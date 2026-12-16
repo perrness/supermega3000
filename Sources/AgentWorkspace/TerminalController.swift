@@ -395,7 +395,7 @@ final class TerminalController {
             case .success(let state?):
                 let since = observedSince[session.id] ?? opened
                 reading = state.reading(since: since, now: now)
-                if reading.state == .stale, let date = state.observed {
+                if reading.state == .future, let date = state.observed {
                     // A future-dated signal must not become fresh when the clock catches up.
                     let after = Date(timeIntervalSinceReferenceDate: date.timeIntervalSinceReferenceDate.nextUp)
                     observedSince[session.id] = max(since, now, after)
