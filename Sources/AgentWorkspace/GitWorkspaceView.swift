@@ -174,7 +174,7 @@ struct GitWorkspaceBar: View {
         .fixedSize()
         .accessibilityLabel(title)
         .keyboardShortcut("n", modifiers: [.command, .shift])
-        .help("Fetch origin/main on Start and create a new branch without moving local main (⌘⇧N)")
+        .help("Fetch origin/main when opening the terminal and create a new branch without moving local main (⌘⇧N)")
         .disabled(creating && terminal.selectedBase == checkout.main && terminal.latestFromOrigin)
     }
 
@@ -257,7 +257,7 @@ struct GitWorkspaceBar: View {
                     .toggleStyle(.checkbox).fixedSize()
                     .accessibilityLabel("Latest from origin")
                     .help(switching ? "Fetch origin/\(base.name) and fast-forward only"
-                        : "Fetch origin/\(base.name) on Start without moving the local branch")
+                        : "Fetch origin/\(base.name) when opening the terminal without moving the local branch")
             }
             if switching, case .success(.branch(let change)) = plan {
                 Button("Switch now") { Task { await terminal.switchNow(change) } }
@@ -287,11 +287,11 @@ struct GitWorkspaceBar: View {
             action = preview(
                 "create and switch to \(change.branch)", from: change.base, fetch: change.fetchOrigin != nil)
         } else if change.base.remote != nil {
-            action = "On Start: fetch and track \(change.base.label) as \(change.branch)"
+            action = "Open Terminal will fetch and track \(change.base.label) as \(change.branch)"
         } else if change.fetchOrigin != nil {
-            action = "On Start: switch to \(change.branch) and get the latest from origin (fast-forward only)"
+            action = "Open Terminal will switch to \(change.branch) and get the latest from origin (fast-forward only)"
         } else {
-            action = "On Start: switch to \(change.branch) at \(change.base.tip.prefix(8))"
+            action = "Open Terminal will switch to \(change.branch) at \(change.base.tip.prefix(8))"
         }
         let impact = change.base == change.current && change.fetchOrigin == nil
             ? "All sessions in this checkout switch branches. Local edits stay here."
@@ -317,8 +317,8 @@ struct GitWorkspaceBar: View {
     }
 
     private func preview(_ action: String, from base: LocalBranch, fetch: Bool) -> String {
-        fetch ? "On Start: fetch origin/\(base.name), then \(action)"
-            : "On Start: \(action) from \(base.name) at \(base.tip.prefix(8))"
+        fetch ? "Open Terminal will fetch origin/\(base.name), then \(action)"
+            : "Open Terminal will \(action) from \(base.name) at \(base.tip.prefix(8))"
     }
 }
 

@@ -2,24 +2,21 @@
 
 ## Decision
 
-Use a SwiftPM macOS executable, SwiftUI `NavigationSplitView`, AppKit repository
-selection and up to four `WKWebView` instances hosted by `NSViewRepresentable`.
-Swift owns launch decisions, PTYs, errors and controls. Only the terminal surface is
-web-rendered. No local server, runtime asset downloads, Node runtime for the
-app, or JavaScript application framework.
-
-I found no documented public AppKit or SwiftUI control for embedding Terminal.app
-or a VT emulator. A PTY transports bytes; it does not draw a screen. Scripting
-Terminal.app would control another window, not embed it. SwiftTerm offers an
-AppKit terminal and local process support, but is excluded by the product
-constraints. No private frameworks, custom emulator or external terminal
-installation are used for rendering.
+The SwiftPM macOS app uses a SwiftUI `NavigationSplitView` and up to four
+AppKit Ghostty views hosted by `NSViewRepresentable`. Each display uses
+an in-memory Ghostty session connected to a local tmux client through
+`PTYClient`. Swift owns the task, checkout, layout and attachment. Ghostty
+handles terminal emulation, rendering and input.
 
 ```
-SwiftUI window -> one terminal controller -> 1–4 independent terminal panes
-                     |                          local machine
-    WKWebView        |       Darwin PTY         isolated tmux server
-    xterm.js  <->  Swift  <->  tmux client  <->  pane PTY  <->  shell or CLI
+SwiftUI workspace → TerminalController → 1–4 TerminalPane attachments
+                                              |
+    embedded Ghostty ↔ in-memory transport ↔ Darwin PTY ↔ tmux client
+                                                           |
+                                        isolated workspace session
+                                            ├─ window 1 → shell → codex
+                                            ├─ window 2 → shell → tests
+                                            └─ window 3 → shell → copilot
 ```
 
 ## Manual workflows
@@ -27,7 +24,7 @@ SwiftUI window -> one terminal controller -> 1–4 independent terminal panes
 `WorkflowInspector` lists independent `WorkflowStep` prompts beside the
 terminal. The expanded step and edits belong to the open inspector, keyed by
 the selected task or session. Opening another prompt never marks it. Hiding
-the inspector doesn't replace the WebKit view. See
+the inspector keeps the terminal view attached. See
 [usage](../README.md#use-a-workflow-optional).
 
 `WorkflowStore.examples()` reads only the named Markdown templates from
@@ -83,7 +80,7 @@ provider, the worktree catalog nor tmux participates in deletion.
 
 `WorkspaceView` swaps the task sidebar for `ReviewFileSidebar`.
 `ReviewSplitView` puts a continuous diff beside the existing terminal.
-The same WebKit view, connection ID and PTY survive opening, resizing and
+The same Ghostty view, connection ID and PTY survive opening, resizing and
 closing Review. The workflow inspector stays mounted so its unsaved edits
 survive the switch. Without a session, the diff fills the detail column.
 See [Review usage](../README.md#review-local-changes).
@@ -187,12 +184,13 @@ checkout and branch when multiple repositories are visible and use full
 paths for duplicate checkout names.
 
 **Copy** writes references and fenced source to the pasteboard. **Add to
-Chat** inserts only printable, single-line references through xterm's
-paste API using structured JavaScript arguments. Check the captured
-session, checkout, connection ID, live attachment and agent program at
-insertion. Focus the existing visible terminal and leave Return to the
-user. This action is unavailable for shells. The CLI controls its own
-input state. The app never interprets the terminal to detect a prompt.
+Chat** uses Ghostty’s paste API for a single printable reference. Capture
+the checkout, session, connection, tab, pane and invocation. For agents
+started at a shell prompt, query tmux again on insertion and check the
+helper is still in its terminal’s foreground process group. Recheck the
+selection and attachment after the asynchronous query. The user controls
+submission. A plain shell has only Copy. The app cannot see whether a CLI
+is accepting a prompt.
 
 Review leaves any earlier `Reviews-v1` records on disk untouched and
 does not depend on workflow, Jira, XML or draft storage.
@@ -255,7 +253,7 @@ description with Foundation's Markdown parser off the main actor. Use block
 and inline presentation intents to populate the native issue reader. Build
 the issue link from the validated slug and positive issue number.
 Neither provider supplies terminal input. Suggested Git names may include
-issue text and are visible before Start.
+issue text and are visible before opening the terminal.
 
 ## Jira Cloud boundary
 
@@ -284,7 +282,7 @@ credential are together in one local generic-password item under service
 `local.agentworkspace.app.jira-cloud.v1`, scoped by Cloud ID and Jira account
 ID. Use the default macOS login keychain for this SwiftPM build; rebuilding
 can cause macOS to ask for access again. No defaults, token files, command
-arguments, environment, WebKit storage or issue database. Restore independently
+arguments, environment or an issue database. Restore independently
 of tmux and check the account ID before loading assignments again. Disconnect
 cancels outstanding reads and discards the snapshot and filters before deleting
 that item. A deletion failure retains the scope for retry, not an active account.
@@ -356,7 +354,7 @@ Git state on demand.
   non-main registration and expected branch. No implicit adoption, repair
   or recreation. A move or filesystem identity change can require manual
   recovery even when the contents look familiar.
-- The launcher binds the displayed plan, program and task together. **Current**
+- The launcher binds the displayed plan and task together. **Current**
   leaves the checkout as it is. **Switch branch** and **New branch** recheck
   the current and selected tips, other worktrees and the intended branch name.
   Only branching from the current local branch can carry local edits. Otherwise
@@ -371,7 +369,7 @@ Git state on demand.
   commit without switching to or moving the base.
 - **Use worktree** reuses a saved association for this task and repo or
   previews a sibling directory named `<repo>-<key>-<task>`. Edit the name
-  or choose a local or freshly fetched origin base before Start. Fold names into bounded
+  or choose a local or freshly fetched origin base before opening the terminal. Fold names into bounded
   lowercase ASCII components separated by hyphens. Prefix branches with
   `aw/` and show numbered alternatives for retained names. Refuse occupied
   directories and overlapping checkouts. Older associations under the app's
@@ -401,7 +399,7 @@ assume success with warnings means complete information. Background status
 reads don't queue an attach behind Git; only publish results for the same
 request and workspace. `SessionManager` serializes mutations with tmux
 starts. New panes exclude inherited Git directory and index overrides.
-Start and Restart revalidate the saved target before launching or ending an
+Open Terminal and Restart revalidate the saved target before launching or ending an
 old process. Restart upgrades legacy tasks only for a verified main checkout
 or the original registered worktree. Otherwise the original pane keeps running.
 Resume, Detach, Stop, quit, remapping and Jira changes never clean a tree.
@@ -461,6 +459,23 @@ Missing or invalid names fall back to the program. Names aren't part of
 session identity, attach commands or provider conversations, and a fresh
 launch or restart has no custom name.
 
+### Terminal tabs
+
+Each shell session starts with one tmux window. **New Tab** creates
+another login shell in the session’s original folder (`#{session_path}`)
+after revalidating the repository or managed worktree. No Git switch,
+new task, separate workflow, extra client or additional Ghostty view is
+required. Tab selection is shared by attached clients. The app shows
+the active pane of each window, including windows created outside the UI.
+
+`TerminalTab` uses a server-assigned window ID for selection and closure.
+Indices can be reused and are for display only. A single query reads live
+session metadata and lists the windows. Check the exact owner, membership
+and active pane. Use fixed tmux commands and numeric IDs, then verify the
+result. Closing a tab requires confirmation and ends that window’s commands.
+A server-side guard reserves the final window for the session Stop action.
+Exiting a shell also closes its window.
+
 On launch, activation, manual refresh and client exit, enumerate canonical
 labels in the current user's private `tmux-UID` directory. Check socket type
 and owner, then query tmux with `-N` (no server creation). Only an exact
@@ -491,11 +506,11 @@ Single and Review hide the other displays and suspend their resize observers
 until the grid returns. Removing a pane disconnects only its client.
 
 Mouse-down selects the pane and moves the native keyboard responder before
-WebKit handles the event. Only the active pane can request keyboard focus
+Ghostty handles the event. Only the active pane can request keyboard focus
 when loading. Session actions and checkout context follow that selection.
 Input, automatic terminal replies, output, geometry, failure and exit
 callbacks use the originating connection ID independently of focus. Replacing
-or reattaching a session creates a fresh ID and xterm instance so queued
+or reattaching a session creates a fresh ID and Ghostty view so queued
 work cannot reach a replacement. Discovery reconciles all panes, including
 hidden ones, without restarting a missing process.
 
@@ -503,32 +518,46 @@ hidden ones, without restarting a missing process.
 pane cleanup also applies to nonzero exits; retaining failed panes can leave a
 dead interactive shell attached indefinitely. When the client exits, tmux may
 clear its alternate screen and leave a socket file. To diagnose a CLI that
-exits immediately, run it from Shell so the parent shell stays open.
+exits immediately, start it in a terminal tab to keep the parent shell open.
 
 ## Optional agent activity
 
-`WorkspaceSession.id` identifies one launch, **not** a conversation,
-attachment, task or workflow attempt. A session-local `@aw-activity-v1`
-option records only the observation mode. Missing means off; an unknown
-mode does not prevent attach. Shell has no provider status. See the
-[evidence, alternatives and probes](../.agent/m6-design.md).
+A session ID follows a workspace across attachments. A separate invocation
+UUID follows one interactive agent command in one tab. The session option
+`@aw-activity-v1` is `terminal` for new shells with tracking. Missing or
+unknown metadata never prevents attach. Earlier direct CLI sessions retain
+their existing hook mode and session UUID. See the
+[original provider probes](../.agent/m6-design.md).
 
 ```
-opted-in interactive CLI -> command hook stdin -> short-lived native helper
-                                                  |
-                                       private reduced signal per UUID
-                                                  |
-    live tmux identity + observed activity -> native labels, even detached
+shell command → foreground helper → installed CLI → provider hook stdin
+                        |                                  |
+             pane marker with UUID               reduced signal per UUID
+                        |                                  |
+                        └──────→ per-tab and sidebar status ←──────┘
 ```
 
 ### Launch and trust
 
-- At explicit opt-in `TerminalLaunch` probes the resolved tool's version
-  and help off the main actor with null input, bounded output and timeouts.
-  Require the investigated version family and advertised options. This
-  cannot confirm policy, trust or delivery. Failed preflight falls back to
-  plain Start with an explanation. An observed Restart fails **before**
-  stopping the old pane if setup is unavailable.
+- Tracking is enabled by default for new sessions. The Terminal menu
+  controls future launches. The server retains the setting for its tabs.
+  `Resources/Shell` uses zsh startup and a first-prompt callback, Bash
+  `PROMPT_COMMAND`, macOS sh `ENV` or fish `-C` to define temporary
+  functions after the user’s profile runs. Leave existing functions
+  intact. Unsupported shells, explicit `command` invocations, absolute
+  paths and custom launchers can bypass tracking.
+- `WorkspaceMain` routes `--agent-workspace-run` to a headless helper.
+  Resolve the installed CLI on the current shell PATH. Require the
+  original terminal ID, pane ID and foreground TTY. Skip known utility
+  commands, redirected input and explicit hook options. Probe version
+  and help with null input, bounded output and timeouts. Failed probes
+  leave the CLI available without app hooks.
+- Publish `@aw-agent-v1` on the originating tmux pane only after checking
+  the server’s owner and observation mode. Its fields are the program,
+  invocation UUID, helper PID and hook mode. Spawn the CLI in the same
+  process group on the original TTY. Preserve the arguments and exit
+  status. Remove only the matching marker and retire that invocation’s
+  hook files on return. The shell stays open.
 - Codex uses `--no-daemon` and one invocation-scoped `-c` TOML value.
   Background commands use a restricted, quoted app path. The command stays
   stable across launches; a separate environment value supplies the app
@@ -580,7 +609,7 @@ turn pairing. Requests may already be answered, and a reported stop is a
 boundary, not quiescence. Neither provider proves success.
 
 `AgentActivityStore` keeps one bounded snapshot in
-`Activity-v1/<session-uuid>/` in app support, not an event log. Reuse the
+`Activity-v1/<invocation-uuid>/` in app support. Reuse the
 owned, no-link file primitives, verify identity and canonical encoding,
 serialize updates with a short bounded lock and atomically replace the
 record. A detectable write gap disables readings. A hook can't create a
@@ -589,9 +618,11 @@ only; uncertain ownership, interrupted writes or exits while the app is
 away can leave unused directories. Discovery never adopts them. These
 signals are advisory, not authenticated against other same-user processes.
 
-While observed sessions exist, `TerminalController` polls about every two
-seconds. `SessionManager` revalidates each live tmux identity before reading
-its snapshot. Check request and session identity again when returning to
+`TerminalController` polls shell tabs and observed legacy agents about
+every two seconds. `SessionManager` revalidates the live session before
+reading the signal for each registered foreground job. A suspended job
+does not receive Review actions. For the sidebar, attention takes
+precedence over working, then done, then a neutral reading. Check request and session identity again when returning to
 the UI. Require a new report after an observation gap or relaunch. Keep
 earlier reports in Activity Details and reject future-dated signals.
 
@@ -609,7 +640,7 @@ terminal input or clipboard follows a report.
 ## External terminals
 
 Copy Attach Command uses only a generated label and fixed, quoted tmux
-syntax. It assumes the same tmux socket root. Open in Ghostty resolves
+syntax. It assumes the same tmux socket root. Open in Ghostty.app resolves
 `com.mitchellh.ghostty` via `NSWorkspace` and requests a new application
 instance with `-e`, the resolved tmux executable and separate arguments.
 Use the absolute socket path so Ghostty need not inherit `TMUX_TMPDIR`.
@@ -625,20 +656,17 @@ accessibility scripting, `attach -d` or provider-specific commands.
   all three standard streams to the slave and use nonblocking I/O on the
   master. Keep the parent's slave open until detach or until the client
   exits and the master drains. Darwin can drop queued output when the last
-  slave closes while WebKit is still rendering a prior frame. Foundation
+  slave closes while Ghostty is still rendering a prior frame. Foundation
   manages the direct child and tmux owns the independent pane process.
-- Set the starting size before spawning. Fit to WebKit layout with the xterm fit
-  add-on; propagate positive cell dimensions with `TIOCSWINSZ` and explicitly
-  notify the client with `SIGWINCH`. The outer PTY need not be the client's
-  controlling terminal. Use `xterm-256color` outside, `tmux-256color` inside,
-  UTF-8 and tmux history/mouse support.
-- `TerminalLaunch` searches absolute entries on the inherited PATH, then
-  `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin` for Finder launches.
-  Discovery and preflight never run shell profiles, which can make network
-  requests attributed to the app. Only **Shell** starts an interactive login
-  shell (`SHELL`, then the account shell, then zsh). Agents use a fixed,
-  noninteractive `/bin/sh -c` command to enter `"$AGENT_WORKSPACE_DIRECTORY"`
-  and `exec "$AGENT_WORKSPACE_CLI"` without changing CLI permissions.
+- Set the starting size before spawning. Propagate Ghostty’s positive
+  cell dimensions with `TIOCSWINSZ` and notify the client with `SIGWINCH`.
+  Use `xterm-256color` outside, `tmux-256color` inside, UTF-8 and tmux
+  history and mouse support.
+- `TerminalLaunch` searches absolute PATH entries, then `~/.local/bin`,
+  `/opt/homebrew/bin` and `/usr/local/bin` for tmux. Discovery and
+  preflight never run shell profiles. A new terminal uses the interactive
+  login shell (`SHELL`, then the account shell, then zsh). Only restarting
+  an older direct agent session launches a CLI directly.
 - Pass the chosen working directory through the process API, not shell text or
   a tmux format. Use argument arrays, fixed commands and data values, never
   interpolated titles, prompts, paths or issue text. Do not read CLI credential
@@ -646,36 +674,20 @@ accessibility scripting, `attach -d` or provider-specific commands.
 
 ## Renderer and trust
 
-Bundle the MIT-licensed `@xterm/xterm` **6.0.0** (JS and CSS) and
-`@xterm/addon-fit` **0.11.0** (JS) with their upstream licenses. Only these
-browser artifacts are needed. Review upstream releases, verify npm package
-integrity, update the pair together and repeat keyboard, resize and agent
-checks before upgrading. They are dependencies with access to sensitive
-terminal input; pinning avoids drift, not maintenance. WebKit is updated by
-macOS. tmux and each CLI are separately maintained user installations.
+SwiftPM pins [libghostty-spm](https://github.com/Lakr233/libghostty-spm),
+a third-party wrapper with a checksummed prebuilt GhosttyKit XCFramework.
+`make app` copies its runtime bundle and licenses alongside the app’s shell
+integration and tmux configuration. Ghostty.app is optional. The embedded
+view uses its own theme, configuration and resources. Review both the
+Swift package and binary source when upgrading.
 
-The npm archives were verified against registry integrity values before
-extracting `lib/xterm.js`, `css/xterm.css`, `lib/addon-fit.js` and the two
-`LICENSE` files into `Sources/AgentWorkspace/Resources/Terminal/{xterm,fit}`.
-
-| npm archive | SHA-256 |
-| --- | --- |
-| `xterm-xterm-6.0.0.tgz` | `908e66e04af6c8dc6b00dd3b54de088e2e81e5ed866284fd6c2fb3c2d1c7a3f6` |
-| `xterm-addon-fit-0.11.0.tgz` | `26003b4517a132b64e4ff228fd88a5fda3fff5e606c76093f6dcff772e9ecec0` |
-
-Load the local page with read access limited to its asset directory, a
-nonpersistent web data store, restrictive CSP and navigation policy. Only the
-main terminal frame can deliver input and geometry. Pass output as bytes via
-base64 and structured `callAsyncJavaScript` arguments, never as executable
-source or HTML. xterm decodes the byte stream across chunk boundaries. Bound
-outstanding output using its write callback. Pass keystrokes, paste and
-terminal responses back to the PTY, including binary mouse reports. Only
-user-initiated copy/paste accesses the system pasteboard. tmux's clipboard
-integration is off. `TerminalDisplay` sends the selected theme to the page
-on load and updates xterm's palette in place, including during Review.
-For System it resolves AppKit's effective appearance explicitly; WebKit
-media queries alone did not follow a window's dark appearance override
-during testing.
+`TerminalDisplay` hosts an `AppTerminalView` with `InMemoryTerminalSession`.
+Wait for parsing of each PTY chunk before requesting the next one. Return
+input, terminal replies and resize requests through the originating
+connection ID. Update the theme in place. The app owns menu shortcuts,
+uses Ghostty’s paste protection for Command-V and disables terminal escape
+sequence clipboard access. tmux clipboard integration is off. Shift-drag
+selects text even while tmux mouse mode is active.
 
 This local developer app is not App Sandbox isolation. Commands have the
 user's normal permissions and macOS privacy controls still apply. Select
@@ -688,12 +700,12 @@ network, runtime, account and permissions.
 
 tmux mediates escape sequences, alternate buffers, prefix keys and mouse
 selection. Terminal features, IME/dead keys, font widths and modified Return
-depend on WebKit, tmux and the CLI versions; test the actual combination.
+depend on Ghostty, tmux and the CLI versions. Test the actual combination.
 Renderer failure is separate from session exit. Neither provides a provider
 turn outcome. Hook delivery in signed-in interactive sessions remains a
 [manual check](../README.md#verification).
 
-- Apple: [openpty](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/openpty.3.html), [NSViewRepresentable](https://developer.apple.com/documentation/swiftui/nsviewrepresentable), [WKWebView](https://developer.apple.com/documentation/webkit/wkwebview), [message handlers](https://developer.apple.com/documentation/webkit/wkscriptmessagehandler)
+- Apple: [openpty](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/openpty.3.html), [NSViewRepresentable](https://developer.apple.com/documentation/swiftui/nsviewrepresentable)
 - External launch: [NSWorkspace.OpenConfiguration](https://developer.apple.com/documentation/appkit/nsworkspace/openconfiguration), [Ghostty initial command](https://ghostty.org/docs/config/reference#initial-command)
-- xterm.js: [API](https://xtermjs.org/docs/api/terminal/classes/terminal/), [security](https://xtermjs.org/docs/guides/security/), [flow control](https://xtermjs.org/docs/guides/flowcontrol/)
+- [Ghostty source](https://github.com/ghostty-org/ghostty) and [Swift package](https://github.com/Lakr233/libghostty-spm)
 - tmux: [manual](https://man.openbsd.org/tmux), [TERM guidance](https://github.com/tmux/tmux/wiki/FAQ)

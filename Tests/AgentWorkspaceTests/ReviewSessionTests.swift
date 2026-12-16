@@ -1,6 +1,5 @@
 import SwiftUI
 import Testing
-import WebKit
 
 @testable import AgentWorkspace
 
@@ -25,7 +24,6 @@ struct ReviewSessionTests {
         let terminal = TerminalController(manager: fixture.manager(environment: environment))
         defer { terminal.detachAll() }
         await terminal.selectRepository(at: fixture.repository)
-        terminal.program = program
         let reference = "Sources/Editor.swift:2-4 (working tree)"
         let prefix = Data("Question about ".utf8)
         func detail(reviewing: Bool, panel: Bool = true) -> some View {
@@ -62,7 +60,7 @@ struct ReviewSessionTests {
         terminal.resize(to: tmux.size, for: terminal.connectionID)
         try #require(terminal.canStart)
         #expect(terminal.reviewChat == nil)
-        await terminal.start(terminal.launchRequest())
+        await terminal.start(terminal.launchRequest(program: program))
         try await wait { terminal.phase == .attached && FileManager.default.fileExists(atPath: input.path) }
         let session = try #require(terminal.selected)
         let connection = terminal.connectionID

@@ -24,9 +24,11 @@ final class TerminalController {
         case stopping = "Stopping"
         case restarting = "Restarting"
         case marking = "Updating session"
+        case tab = "Updating tabs"
     }
 
-    var program: Program = .shell
+    var observeAgentCommands = true
+    private(set) var tabs: [UUID: [TerminalTab]] = [:]
     private(set) var catalog = WorkspaceCatalog()
     private(set) var catalogLoaded = false
     private(set) var catalogError: String?
@@ -158,12 +160,13 @@ final class TerminalController {
     }
     var canStart: Bool {
         canLaunch && selectedID == nil && catalogLoaded && repository != nil
-            && task.repositoryID == repositoryTask?.id && checkoutError == nil
+            && task.repositoryID == repositoryTask?.id
+            && (checkoutError == nil || launchMode == .current || launchWorkspace != nil)
     }
 
     init(manager: SessionManager = SessionManager()) {
         self.manager = manager
-        if Assets.page == nil || Assets.tmux == nil {
+        if Assets.tmux == nil {
             errorMessage = LaunchError.resources.localizedDescription
         }
     }
@@ -348,22 +351,17 @@ final class TerminalController {
                     replacePane(at: index, with: TerminalPane())
                 }
             }
-            for old in sessions
-            where old.observation == .hooks
-                && !live.contains(where: { old.matches($0) && $0.observation == .hooks })
-            {
-                activity[old.id] = nil
-                observedSince[old.id] = Date()
+            for old in sessions where !live.contains(where: { old.matches($0) && old.observation == $0.observation }) {
+                forgetActivity(old)
+                // A timed-out server can reappear. Don't treat its old report as new.
+                if old.observation == .hooks || old.observation == .terminal { observedSince[old.id] = Date() }
             }
             sessions = live
             refreshSessionBranches()
         } catch {
             if request == refreshID {
                 errorMessage = error.localizedDescription
-                for session in sessions where session.observation == .hooks {
-                    activity[session.id] = AgentReading(.unavailable)
-                    observedSince[session.id] = Date()
-                }
+                for session in sessions { lostActivity(session) }
             }
         }
     }
@@ -380,7 +378,27 @@ final class TerminalController {
         }
     }
 
-    var observedSessions: [UUID] { sessions.filter { $0.observation == .hooks }.map(\.id) }
+    var observedSessions: [UUID] {
+        sessions.filter { $0.program == .shell || $0.observation == .hooks }.map(\.id)
+    }
+
+    func activeTab(in session: WorkspaceSession) -> TerminalTab? {
+        tabs[session.id]?.first(where: \.active)
+    }
+
+    func reading(_ tab: TerminalTab) -> AgentReading {
+        guard let agent = tab.agent else { return AgentReading(.off) }
+        return activity[agent.id] ?? AgentReading(.listening)
+    }
+
+    // A background tab asking a question takes precedence over a busy or completed one.
+    func reportingTab(in session: WorkspaceSession) -> TerminalTab? {
+        let agents = (tabs[session.id] ?? []).filter { $0.agent != nil }
+        for state in [AgentReading.Indicator.attention, .working, .done] {
+            if let tab = agents.first(where: { reading($0).indicator == state }) { return tab }
+        }
+        return agents.first(where: \.active) ?? agents.first
+    }
 
     func reading(_ session: WorkspaceSession) -> AgentReading {
         switch session.observation {
@@ -388,45 +406,119 @@ final class TerminalController {
         case .unsupported: AgentReading(.unsupported)
         case .unavailable: AgentReading(.unavailable)
         case .hooks: activity[session.id] ?? AgentReading(.listening)
+        case .terminal: reportingTab(in: session).map(reading) ?? activity[session.id] ?? AgentReading(.off)
+        }
+    }
+
+    private func updateActivity(_ id: UUID, state: AgentActivity?, sinceSession: Date? = nil) {
+        let now = Date()
+        guard let state else {
+            observedSince[id] = now
+            activity[id] = AgentReading(.unavailable)
+            return
+        }
+        let since = max(observedSince[id] ?? opened, sinceSession ?? opened)
+        let reading = state.reading(since: since, now: now)
+        if reading.state == .future, let date = state.observed {
+            // A future-dated signal must not become fresh when the clock catches up.
+            let after = Date(timeIntervalSinceReferenceDate: date.timeIntervalSinceReferenceDate.nextUp)
+            observedSince[id] = max(since, now, after)
+        } else if let date = state.observed, date > since {
+            observedSince[id] = date
+        }
+        if activity[id] != reading { activity[id] = reading }
+    }
+
+    private func forgetActivity(_ session: WorkspaceSession) {
+        for id in [session.id] + (tabs[session.id] ?? []).compactMap({ $0.agent?.id }) {
+            activity[id] = nil
+            observedSince[id] = nil
+        }
+        tabs[session.id] = nil
+    }
+
+    private func lostActivity(_ session: WorkspaceSession) {
+        for agent in (tabs[session.id] ?? []).compactMap(\.agent) {
+            updateActivity(agent.id, state: nil)
+        }
+        if session.observation == .hooks || session.observation == .terminal {
+            updateActivity(session.id, state: nil)
+        }
+    }
+
+    private func apply(_ snapshot: TerminalSnapshot, to session: WorkspaceSession) {
+        let agents = snapshot.tabs.compactMap(\.agent)
+        let previous = tabs[session.id] ?? []
+        for old in previous.compactMap(\.agent) where !agents.contains(old) {
+            activity[old.id] = nil
+            observedSince[old.id] = nil
+        }
+        if previous != snapshot.tabs { tabs[session.id] = snapshot.tabs }
+        if activity[session.id] != nil { activity[session.id] = nil }
+        for agent in agents {
+            switch agent.observation {
+            case .hooks:
+                updateActivity(agent.id, state: snapshot.signals[agent.id], sinceSession: observedSince[session.id])
+            case .unsupported: activity[agent.id] = AgentReading(.unsupported)
+            default: activity[agent.id] = AgentReading(.unavailable)
+            }
         }
     }
 
     func refreshActivity() async {
         let request = UUID()
         activityRequest = request
-        for session in sessions where session.observation == .hooks {
-            let result: Result<AgentActivity?, Error>
+        var missingSession = false
+        for session in sessions where session.program == .shell || session.observation == .hooks {
+            func current() -> Bool {
+                !Task.isCancelled && request == activityRequest
+                    && sessions.contains(where: { $0.observation == session.observation && session.matches($0) })
+            }
             do {
-                result = .success(try await manager.activity(session))
-            } catch {
-                result = .failure(error)
-            }
-            guard !Task.isCancelled, request == activityRequest,
-                sessions.contains(where: { $0.observation == .hooks && session.matches($0) })
-            else { return }
-            let now = Date()
-            let reading: AgentReading
-            switch result {
-            case .success(let state?):
-                let since = observedSince[session.id] ?? opened
-                reading = state.reading(since: since, now: now)
-                if reading.state == .future, let date = state.observed {
-                    // A future-dated signal must not become fresh when the clock catches up.
-                    let after = Date(timeIntervalSinceReferenceDate: date.timeIntervalSinceReferenceDate.nextUp)
-                    observedSince[session.id] = max(since, now, after)
-                } else if let date = state.observed, date > since {
-                    observedSince[session.id] = date
+                if session.program == .shell {
+                    let snapshot = try await manager.terminalSnapshot(session)
+                    guard current() else { return }
+                    if let snapshot {
+                        apply(snapshot, to: session)
+                        continue
+                    }
+                } else {
+                    let state = try await manager.activity(session)
+                    guard current() else { return }
+                    if let state {
+                        updateActivity(session.id, state: state)
+                        continue
+                    }
                 }
-            case .success(nil):
-                activity[session.id] = nil
-                observedSince[session.id] = now
-                if !refreshing { await refresh() }
-                return
-            case .failure:
-                observedSince[session.id] = now
-                reading = AgentReading(.unavailable)
+                lostActivity(session)
+                missingSession = true
+            } catch {
+                guard current() else { return }
+                lostActivity(session)
             }
-            if activity[session.id] != reading { activity[session.id] = reading }
+        }
+        if missingSession && !refreshing { await refresh() }
+    }
+
+    func changeTab(_ action: TabAction, in session: WorkspaceSession) async {
+        guard operation == nil, session.program == .shell, let pane = pane(showing: session),
+            pane.phase == .attached, sessions.contains(where: session.matches)
+        else { return }
+        focus(pane, keyboard: false)
+        operation = .tab
+        refreshID = nil
+        activityRequest = nil
+        errorMessage = nil
+        defer { operation = nil }
+        do {
+            let snapshot = try await manager.changeTab(action, in: session)
+            guard pane.sessionID == session.id && sessions.contains(where: session.matches) else { return }
+            activityRequest = nil
+            apply(snapshot, to: session)
+            if pane === activePane { pane.display?.focusTerminal() }
+        } catch {
+            errorMessage = error.localizedDescription
+            refreshPending = true
         }
     }
 
@@ -504,6 +596,14 @@ final class TerminalController {
         let source = pane.flatMap { session(in: $0) }.flatMap { catalog.repository(for: $0.task) }
         select(source.map(WorkspaceTask.init(repository:)) ?? repositoryTask ?? .explore, in: pane)
         launchMode = .current
+    }
+
+    func startRepository(in pane: TerminalPane? = nil) async {
+        guard operation == nil, !refreshing, catalogLoaded else { return }
+        let initialSize = (pane ?? openPane).size ?? size ?? TerminalSize(columns: 100, rows: 30)
+        newSession(in: pane)
+        if let initialSize, size == nil { activePane.resize(to: initialSize) }
+        await start(launchRequest())
     }
 
     func select(_ task: WorkspaceTask, in target: TerminalPane? = nil) {
@@ -584,17 +684,19 @@ final class TerminalController {
         }
     }
 
-    func launchRequest(suggestedName: String? = nil) -> LaunchRequest? {
+    func launchRequest(suggestedName: String? = nil, program: Program = .shell) -> LaunchRequest? {
         guard let plan = try? plan(suggestedName: suggestedName) else { return nil }
         return LaunchRequest(
             paneID: connectionID, task: task, program: program, suggestedName: suggestedName,
             plan: plan, workflowStep: nextWorkflowStep)
     }
 
-    func start(_ request: LaunchRequest?, observe: Bool = false) async {
+    func start(_ request: LaunchRequest?, observe: Bool? = nil) async {
         // A queued click belongs to the exact task, checkout and options shown when Start was pressed.
-        guard canStart, let request, request == launchRequest(suggestedName: request.suggestedName) else { return }
-        await launch(.start(request), observe: observe)
+        guard canStart, let request,
+            request == launchRequest(suggestedName: request.suggestedName, program: request.program)
+        else { return }
+        await launch(.start(request), observe: observe ?? (request.program == .shell && observeAgentCommands))
     }
 
     func restart(_ session: WorkspaceSession, observe: Bool = false) async {
@@ -604,8 +706,7 @@ final class TerminalController {
 
     private func remove(_ session: WorkspaceSession) {
         sessions.removeAll { $0.id == session.id }
-        activity[session.id] = nil
-        observedSince[session.id] = nil
+        forgetActivity(session)
     }
 
     private enum Launch {

@@ -6,6 +6,9 @@ enum Program: String, CaseIterable, Codable, Sendable {
     case codex = "Codex"
     case copilot = "GitHub Copilot"
 
+    // The raw value also identifies older sessions in tmux.
+    var title: String { self == .shell ? "Terminal" : rawValue }
+
     var executable: String? {
         switch self {
         case .shell: nil
@@ -103,7 +106,12 @@ struct TerminalLaunch: Sendable {
             // User shell startup scripts can make network requests attributed to the app.
             paneArguments = ["/bin/sh", "-c", command]
         } else {
-            paneArguments = [shell, "-il"]
+            if let helper = observer?.helper,
+                ShellAgent.configure(shell: shell, id: id, tmuxPath: tmux.path, helper: helper, environment: &env)
+            {
+                observation = .terminal
+            }
+            paneArguments = observation == .terminal ? ["/bin/sh", "-c", ShellAgent.login] : [shell, "-il"]
         }
         session = WorkspaceSession(
             id: id, task: task, program: program, directory: directory, worktreeID: worktreeID,
@@ -148,8 +156,7 @@ struct TerminalLaunch: Sendable {
         env["TERM_PROGRAM_VERSION"] = nil
         env["AGENT_WORKSPACE_CLI"] = nil
         env["AGENT_WORKSPACE_DIRECTORY"] = nil
-        env[AgentActivityStore.route] = nil
-        env[AgentActivityStore.configuration] = nil
+        ShellAgent.clearRouting(in: &env)
         return env
     }
 

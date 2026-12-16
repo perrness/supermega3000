@@ -11,10 +11,11 @@ struct RepositorySelector: View {
                 Spacer()
                 if terminal.repositoryTask != nil {
                     Button("New Session", systemImage: "plus") {
-                        terminal.newSession()
+                        Task { await terminal.startRepository() }
                     }
                     .controlSize(.small).buttonStyle(.borderless).keyboardShortcut("n")
-                    .help("Open launch controls for the main checkout (⌘N)")
+                    .disabled(terminal.refreshing)
+                    .help("Open a new terminal in the main checkout (⌘N)")
                 }
             }
             HStack {

@@ -39,6 +39,8 @@ struct AgentActivityView: View {
 
     let session: WorkspaceSession
     let reading: AgentReading
+    let reportingTab: TerminalTab?
+    private var program: Program { reportingTab?.agent?.program ?? session.program }
     @Environment(\.backgroundProminence) private var prominence
     @ViewState private var showingDetails = false
 
@@ -56,7 +58,7 @@ struct AgentActivityView: View {
         case .permissionCheck: "Codex checked access (PermissionRequest). It may not need an answer."
         case .permissionPrompt: "Copilot reported a permission prompt. Check the terminal."
         case .question:
-            "Check the terminal for a question (\(session.program == .codex ? "PreToolUse" : "Notification"))."
+            "Check the terminal for a question (\(program == .codex ? "PreToolUse" : "Notification"))."
         case .inputReturned: "Copilot's input dialog returned a result (postToolUse)."
         case .requestEnded: "Codex finished one model request (PostModelRequest). A turn can include several requests."
         case .requestFailed: "A model request failed (PostModelRequest). Codex may retry."
@@ -64,7 +66,7 @@ struct AgentActivityView: View {
         case .interrupted: "The Codex turn was interrupted (Interrupt)."
         case .error: "Copilot reported an error (errorOccurred). It may recover."
         case .stop:
-            "The CLI reported the end of a turn (\(session.program == .codex ? "Stop" : "agentStop")). "
+            "The CLI reported the end of a turn (\(program == .codex ? "Stop" : "agentStop")). "
                 + "Check the result in the terminal. Other hooks may continue the turn."
         case .end: "The provider session ended. The terminal can still be running."
         }
@@ -73,15 +75,15 @@ struct AgentActivityView: View {
     private var message: Message {
         switch reading.state {
         case .off:
-            ("Hooks off", "eye.slash", "Choose Observe activity on a new session to see reports.")
+            ("Hooks off", "eye.slash", "Enable tracking in the Terminal menu before starting a new session.")
         case .unsupported:
             (
                 "Unsupported", "bolt.slash",
                 "Could not confirm CLI version and options. Started without app hooks. "
-                    + (session.program == .codex ? "Check Codex 0.177.4+ (0.x)." : "Check Copilot 1.0.126+ (1.x).")
+                    + (program == .codex ? "Check Codex 0.177.4+ (0.x)." : "Check Copilot 1.0.126+ (1.x).")
             )
         case .unavailable:
-            if session.observation == .hooks {
+            if session.observation == .hooks || session.observation == .terminal {
                 (
                     "Signal lost", "antenna.radiowaves.left.and.right.slash",
                     "Cannot confirm the session or read a continuous hook record. "
@@ -131,16 +133,16 @@ struct AgentActivityView: View {
     }
 
     private func detail(_ message: Message) -> String {
-        let provider = session.program.rawValue
-        guard session.observation == .hooks else {
-            return "\(provider) · \(message.detail) \(session.program.hookSetup)"
+        let provider = reportingTab.map { "\(program.title) · Tab \(UInt64($0.index) + 1)" } ?? program.title
+        guard (reportingTab?.agent?.observation ?? session.observation) == .hooks else {
+            return "\(provider) · \(message.detail) \(program.hookSetup)"
         }
-        let scope = session.program == .codex ? "Turn hooks, local receipt time." : "Session hooks, no turn ID."
+        let scope = program == .codex ? "Turn hooks, local receipt time." : "Session hooks, no turn ID."
         let time =
             reading.observed.map { " Last report at \($0.formatted(date: .abbreviated, time: .standard))." } ?? ""
         return "\(provider) · \(message.detail)\n\n\(scope)\(time) "
             + "Status follows hook reports. A missed report can leave it out of date.\n\n"
-            + "\(session.program.hookSetup) Start a new session without hooks to opt out."
+            + "\(program.hookSetup) Change tracking for new sessions in the Terminal menu."
     }
 
     var body: some View {

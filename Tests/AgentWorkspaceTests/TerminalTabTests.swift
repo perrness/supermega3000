@@ -1,0 +1,414 @@
+import SwiftUI
+import Testing
+
+@testable import AgentWorkspace
+
+@MainActor
+@Suite(.enabled(if: PrivateTmux.available, "Requires tmux on PATH"))
+struct TerminalTabTests {
+    @Test func newTabKeepsTheTaskCheckoutAndOriginalShellAliveAcrossRediscovery() async throws {
+        let tmux = try PrivateTmux()
+        defer { tmux.cleanup() }
+        let fixture = try GitFixture()
+        let manager = fixture.manager(environment: tmux.environment)
+        let terminal = TerminalController(manager: manager)
+        defer { terminal.detachAll() }
+        await terminal.selectRepository(at: fixture.repository)
+        let issue = WorkspaceTask(cloudID: UUID(), issueID: 10)
+        terminal.select(issue)
+        terminal.resize(to: tmux.size, for: terminal.connectionID)
+        await terminal.markWorkflowStep(.verify, task: terminal.task, sessionID: nil)
+        await terminal.start(terminal.launchRequest())
+        let session = try #require(terminal.selected)
+        #expect(session.program == .shell && session.observation == .terminal)
+        #expect(session.task.source == issue)
+        let connection = terminal.connectionID
+        await terminal.connect(connection, size: tmux.size) { _ in }
+        await terminal.refreshActivity()
+        let first = try #require(terminal.activeTab(in: session))
+        let pid = try tmux.pid(session)
+        try tmux.command(session.socket, ["send-keys", "cd /; kept=alive", "Enter"])
+        try await waitUntil {
+            (try? tmux.command(session.socket, ["display-message", "-p", "#{pane_current_path}"])) == "/"
+        }
+        await terminal.changeTab(.create, in: session)
+        try #require(terminal.errorMessage == nil, "\(terminal.errorMessage ?? "")")
+        let second = try #require(terminal.activeTab(in: session))
+        #expect(second.id != first.id && second.pane != first.pane)
+        #expect(terminal.sessions.count == 1 && terminal.connectionID == connection)
+        #expect(terminal.workflowStep == .verify && terminal.task == session.task)
+        #expect(try tmux.pid(session) != pid)
+        #expect(
+            try tmux.command(session.socket, ["display-message", "-p", "#{pane_current_path}"])
+                == fixture.repository.path)
+        terminal.detach()
+        let reopened = TerminalController(manager: manager)
+        defer { reopened.detachAll() }
+        await reopened.refresh()
+        await reopened.refreshActivity()
+        #expect(reopened.tabs[session.id]?.count == 2)
+        #expect(reopened.activeTab(in: session) == second)
+        reopened.resume(session)
+        await reopened.connect(reopened.connectionID, size: tmux.size) { _ in }
+        await reopened.changeTab(.select(first.id), in: session)
+        #expect(reopened.activeTab(in: session)?.id == first.id)
+        #expect(try tmux.pid(session) == pid)
+        try tmux.command(session.socket, ["send-keys", "echo $$-$kept", "Enter"])
+        try await waitUntil {
+            (try? tmux.command(session.socket, ["capture-pane", "-p"]))?.contains("\(pid)-alive") == true
+        }
+        await reopened.changeTab(.close(second.id), in: session)
+        #expect(reopened.tabs[session.id]?.count == 1)
+        await #expect(throws: LaunchError.unavailable) { try await manager.changeTab(.close(first.id), in: session) }
+        #expect(try tmux.pid(session) == pid)
+        let third = try await manager.changeTab(.create, in: session)
+        #expect(!third.tabs.contains(where: { $0.id == second.id }))
+        await #expect(throws: LaunchError.unavailable) { try await manager.changeTab(.close(second.id), in: session) }
+        #expect(try await manager.terminalSnapshot(session)?.tabs.count == 2)
+        #expect(try fixture.git("branch", "--show-current") == "main")
+        #expect(try fixture.git("status", "--porcelain").isEmpty)
+    }
+
+    @Test func newSessionShortcutOpensARepoTerminalEvenWithNoInitialDisplaySize() async throws {
+        let tmux = try PrivateTmux()
+        defer { tmux.cleanup() }
+        let fixture = try GitFixture()
+        let terminal = TerminalController(manager: fixture.manager(environment: tmux.environment))
+        defer { terminal.detachAll() }
+        await terminal.selectRepository(at: fixture.repository)
+        terminal.select(.change)
+        terminal.useLatestMain()
+        terminal.observeAgentCommands = false
+        await terminal.startRepository()
+        let session = try #require(terminal.selected)
+        #expect(session.task.isRepository && session.program == .shell)
+        #expect(session.observation == .off)
+        #expect(session.directory.path == fixture.repository.path)
+        #expect(try fixture.git("branch", "--show-current") == "main")
+        let snapshot = try await terminal.manager.changeTab(.create, in: session)
+        #expect(snapshot.tabs.count == 2 && snapshot.signals.isEmpty)
+        #expect(try tmux.command(session.socket, ["display-message", "-p", "#{AGENT_WORKSPACE_APP}"]).isEmpty)
+    }
+}
+
+struct ShellAgentTests {
+    @Test func leavesHelpJobsAndExplicitHookConfigurationAlone() {
+        #expect(ShellAgent.interactive([], program: .codex))
+        #expect(ShellAgent.interactive(["resume", "--last"], program: .codex))
+        #expect(ShellAgent.interactive(["--resume"], program: .copilot))
+        for args in [
+            ["exec", "check"], ["-p", "local", "exec", "job"], ["--version"], ["-c", "hooks={}"],
+            ["--config=hooks.foo=[]"], ["-chooks = {}"], ["--remote", "example"],
+        ] {
+            #expect(!ShellAgent.interactive(args, program: .codex))
+        }
+        for args in [["--help"], ["--plugin-dir", "/elsewhere"], ["-p", "check"]] {
+            #expect(!ShellAgent.interactive(args, program: .copilot))
+        }
+        let agent = ShellAgent(id: UUID(), program: .codex, pid: getpid(), observation: .hooks)
+        #expect(ShellAgent.parse(agent.marker) == agent)
+        for invalid in [agent.marker.lowercased(), agent.marker + ":more", "copilot:../:1:hooks", "shell:1:2:hooks"] {
+            #expect(ShellAgent.parse(invalid) == nil)
+        }
+    }
+}
+
+@MainActor
+@Suite(.enabled(if: PrivateTmux.available, "Requires tmux on PATH"))
+struct ShellCommandTests {
+    nonisolated static let shells =
+        ["/bin/zsh", "/bin/bash", "/bin/sh"]
+        + [TerminalLaunch.find("fish", in: ProcessInfo.processInfo.environment["PATH"] ?? "")].compactMap { $0 }
+
+    private func makeController(
+        _ fixture: GitFixture, _ tmux: PrivateTmux, shell: String = "/bin/zsh", customProfile: Bool = false
+    ) async throws -> TerminalController {
+        let helper = Assets.bundle.bundleURL.deletingLastPathComponent().appendingPathComponent("AgentWorkspace")
+        try #require(FileManager.default.isExecutableFile(atPath: helper.path), "\(helper.path)")
+        let home = tmux.folder.resolvingSymlinksInPath()
+        let library = home.appendingPathComponent("Library/Application Support")
+        try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
+        let support = WorkspaceStore(location: library.appendingPathComponent("Agent Workspace"))
+        var env = tmux.environment
+        env["CFFIXED_USER_HOME"] = home.path
+        env["FIXTURE_APP"] = helper.path
+        env["HOME"] = home.path
+        env["SHELL"] = shell
+        env["PATH"] = home.path + ":/bin:/usr/bin:/usr/sbin:/sbin"
+        let tmuxPath = try TerminalLaunch.tmux(in: tmux.environment)
+        try FileManager.default.createSymbolicLink(
+            at: home.appendingPathComponent("tmux"), withDestinationURL: tmuxPath)
+        let profile = "export PATH=\"$HOME:/usr/bin:/bin:/usr/sbin:/sbin\"\nexport PROFILE_LOADED=yes\n"
+        for file in [".zshrc", ".bash_profile", ".profile"] {
+            try Data(profile.utf8).write(to: home.appendingPathComponent(file))
+        }
+        if customProfile {
+            let config = home.appendingPathComponent("Zsh Config")
+            try FileManager.default.createDirectory(at: config, withIntermediateDirectories: false)
+            env["ZDOTDIR"] = config.path
+            try Data("export MY_SETUP=started\n".utf8).write(to: config.appendingPathComponent(".zshenv"))
+            let rc = profile + #"function copilot { echo "$MY_SETUP-$PROFILE_LOADED" > "$HOME/custom"; }"#
+            try Data(rc.utf8).write(to: config.appendingPathComponent(".zshrc"))
+        }
+        try fixture.script(
+            home.appendingPathComponent("codex"),
+            #"""
+            case "$1" in
+              --version) echo 'codex-cli 0.178.0'; exit 0 ;;
+              --help) echo '--no-daemon --config'; exit 0 ;;
+              --no-daemon)
+                 test "$2" = -c && test -n "$AGENT_WORKSPACE_SESSION" || exit 11
+                 case "$3" in *PreModelRequest*Stop*) ;; *) exit 12 ;; esac
+                 shift 3 ;;
+              *) echo untracked > "$HOME/bypass"; exit 0 ;;
+            esac
+            test -t 0 && test -t 1 || exit 13
+            test -z "$AGENT_WORKSPACE_TERMINAL$AGENT_WORKSPACE_APP$AGENT_WORKSPACE_SHELL" || exit 14
+            printf '%s\n' "$@" > "$HOME/arguments"
+            printf '%s\n' '{"cwd":"/","hook_event_name":"PreModelRequest","kind":"sampling","session_id":"thread","thread_id":"thread","turn_id":"turn","request_id":"sample","attempt_number":1}' |
+              "$FIXTURE_APP" --agent-workspace-hook codex
+            echo "$AGENT_WORKSPACE_SESSION" > "$HOME/codex-ready"
+            while IFS= read -r input; do
+                printf '%s\n' "$input" > "$HOME/entered"
+                case "$input" in
+                  done)
+                    printf '%s\n' '{"cwd":"/","hook_event_name":"Stop","session_id":"thread","turn_id":"turn","stop_hook_active":false}' |
+                      "$FIXTURE_APP" --agent-workspace-hook codex
+                    echo stopped > "$HOME/stopped" ;;
+                  leave) exit 19 ;;
+                esac
+            done
+            """#)
+        try fixture.script(
+            home.appendingPathComponent("copilot"),
+            #"""
+            case "$1" in
+              --version) echo 'GitHub Copilot CLI 1.0.126.'; exit 0 ;;
+              --help) echo '--plugin-dir'; exit 0 ;;
+              --plugin-dir)
+                test -f "$2/plugin.json" && test -f "$2/hooks.json" || exit 5
+                /usr/bin/plutil -extract hooks.notification.0.env.AGENT_WORKSPACE_SESSION raw -o - "$2/hooks.json" > "$HOME/copilot-ready" ;;
+              *) exit 6 ;;
+            esac
+            read -r input
+            """#)
+        let terminal = TerminalController(
+            manager: SessionManager(environment: env, store: support, agentHelper: helper))
+        await terminal.selectRepository(at: fixture.repository)
+        await terminal.startRepository()
+        return terminal
+    }
+
+    private func send(_ text: String, to session: WorkspaceSession, via tmux: PrivateTmux) throws {
+        try tmux.command(session.socket, ["send-keys", "-l", text])
+        try tmux.command(session.socket, ["send-keys", "Enter"])
+    }
+
+    private func waitFor(_ name: String, in tmux: PrivateTmux, session: WorkspaceSession) async throws -> String {
+        let url = tmux.folder.appendingPathComponent(name)
+        for _ in 0..<100 {
+            if let text = try? String(contentsOf: url, encoding: .utf8), !text.isEmpty {
+                return text.trimmingCharacters(in: .newlines)
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let pane = try tmux.command(session.socket, ["capture-pane", "-p"])
+        throw WorkspaceError("Missing \(name) from the isolated test shell. \(pane)")
+    }
+
+    @Test func customStartupFilesFunctionsAndPlainJobsKeepTheirBehavior() async throws {
+        let tmux = try PrivateTmux()
+        defer { tmux.cleanup() }
+        let fixture = try GitFixture()
+        let terminal = try await makeController(fixture, tmux, customProfile: true)
+        defer { terminal.detachAll() }
+        let session = try #require(terminal.selected)
+        try send(#"copilot; codex --version > "$HOME/version"; codex exec check"#, to: session, via: tmux)
+        #expect(try await waitFor("custom", in: tmux, session: session) == "started-yes")
+        #expect(try await waitFor("version", in: tmux, session: session) == "codex-cli 0.178.0")
+        #expect(try await waitFor("bypass", in: tmux, session: session) == "untracked")
+        let support = await terminal.manager.store
+        #expect(try support.directory("Activity-v1", create: false) == nil)
+        try send("codex", to: session, via: tmux)
+        _ = try await waitFor("codex-ready", in: tmux, session: session)
+        await terminal.refreshActivity()
+        #expect(terminal.reading(session).indicator == .working)
+        try tmux.command(session.socket, ["send-keys", "C-c"])
+        try await waitUntil {
+            (try? tmux.command(session.socket, ["display-message", "-p", "#{@aw-agent-v1}"])) == ""
+        }
+        try send(#"echo shell > "$HOME/after-interrupt""#, to: session, via: tmux)
+        #expect(try await waitFor("after-interrupt", in: tmux, session: session) == "shell")
+    }
+
+    @Test(arguments: ShellCommandTests.shells)
+    func commandsWorkInTheOriginalAndNewLoginShell(_ shell: String) async throws {
+        let tmux = try PrivateTmux()
+        defer { tmux.cleanup() }
+        let fixture = try GitFixture()
+        let terminal = try await makeController(fixture, tmux, shell: shell)
+        defer { terminal.detachAll() }
+        let session = try #require(terminal.selected)
+        let manager = terminal.manager
+        var ids = Set<UUID>()
+        for index in 0...1 {
+            if index > 0 {
+                _ = try await manager.changeTab(.create, in: session)
+                try FileManager.default.removeItem(at: tmux.folder.appendingPathComponent("codex-ready"))
+            }
+            try send("codex", to: session, via: tmux)
+            let value = try await waitFor("codex-ready", in: tmux, session: session)
+            await terminal.refreshActivity()
+            let agent = try #require(terminal.activeTab(in: session)?.agent, "\(shell), tab \(index)")
+            #expect(ids.insert(agent.id).inserted)
+            #expect(agent.id.uuidString == value && terminal.reading(session).indicator == .working)
+        }
+        let tab = try #require(terminal.activeTab(in: session))
+        let remaining = try await manager.changeTab(.close(tab.id), in: session)
+        #expect(remaining.tabs.count == 1 && remaining.tabs.first?.agent?.isForeground == true)
+        try await manager.stop(session)
+        let support = await manager.store
+        try await waitUntil {
+            (try? support.directory("Activity-v1", create: false)?.names(limit: 6)) == []
+        }
+    }
+
+    @Test func reviewFollowsTheForegroundCommandEvenBetweenPolls() async throws {
+        _ = NSApplication.shared
+        let tmux = try PrivateTmux()
+        defer { tmux.cleanup() }
+        let fixture = try GitFixture()
+        let terminal = try await makeController(fixture, tmux)
+        defer { terminal.detachAll() }
+        let host = NSHostingView(
+            rootView: TerminalGrid(terminal: terminal, reviewing: true, hidden: false) { EmptyView() })
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 650, height: 420),
+            styleMask: [.titled], backing: .buffered, defer: true)
+        window.contentView = host
+        defer { window.contentView = nil }
+        window.layoutIfNeeded()
+        host.layoutSubtreeIfNeeded()
+        try await waitUntil { terminal.phase == .attached }
+        let session = try #require(terminal.selected)
+        #expect(terminal.reviewChat == nil)
+        try send("codex", to: session, via: tmux)
+        _ = try await waitFor("codex-ready", in: tmux, session: session)
+        await terminal.refreshActivity()
+        let chat = try #require(terminal.reviewChat)
+        let tab = try #require(terminal.activeTab(in: session))
+        let agent = try #require(tab.agent)
+        let reference = "Source.swift:12"
+        #expect(try await chat.insert(reference))
+        try await waitUntil {
+            (try? tmux.command(session.socket, ["capture-pane", "-p"]))?.contains("[\(reference)]") == true
+        }
+        #expect(!FileManager.default.fileExists(atPath: tmux.folder.appendingPathComponent("entered").path))
+        try tmux.command(session.socket, ["send-keys", "Enter"])
+        #expect(try await waitFor("entered", in: tmux, session: session) == "[\(reference)] ")
+        _ = try await terminal.manager.changeTab(.create, in: session)
+        #expect(try await !chat.insert(reference))
+        _ = try await terminal.manager.changeTab(.select(tab.id), in: session)
+        try tmux.command(session.socket, ["send-keys", "C-z"])
+        try await waitUntil { !agent.isForeground }
+        #expect(try await !chat.insert(reference))
+        await terminal.refreshActivity()
+        #expect(terminal.reviewChat == nil)
+        try send("fg", to: session, via: tmux)
+        try await waitUntil { agent.isForeground }
+        await terminal.refreshActivity()
+        let resumed = try #require(terminal.reviewChat)
+        try send("leave", to: session, via: tmux)
+        try await waitUntil { !agent.isForeground }
+        #expect(try await !resumed.insert(reference))
+        await terminal.refreshActivity()
+        #expect(terminal.reviewChat == nil)
+    }
+
+    @Test func plainCommandsTrackTwoAgentsAndDiscardReportsAfterExitOrRelaunch() async throws {
+        let tmux = try PrivateTmux()
+        defer { tmux.cleanup() }
+        let fixture = try GitFixture()
+        let terminal = try await makeController(fixture, tmux)
+        defer { terminal.detachAll() }
+        let session = try #require(terminal.selected)
+        let manager = terminal.manager
+        let support = await manager.store
+        let store = AgentActivityStore(support: support)
+        let shellPID = try tmux.pid(session)
+        try send(
+            #"codex 'argument with spaces' '$(touch forbidden)' ; echo "$?-$PROFILE_LOADED" > "$HOME/exit""#,
+            to: session, via: tmux)
+        let firstID = try await waitFor("codex-ready", in: tmux, session: session)
+        #expect(
+            try await waitFor("arguments", in: tmux, session: session) == "argument with spaces\n$(touch forbidden)")
+        #expect(!FileManager.default.fileExists(atPath: fixture.repository.appendingPathComponent("forbidden").path))
+        await terminal.refreshActivity()
+        let first = try #require(terminal.activeTab(in: session))
+        let codex = try #require(first.agent)
+        #expect(codex.id.uuidString == firstID && codex.program == .codex)
+        #expect(firstID != session.id.uuidString && codex.observation == .hooks)
+        #expect(terminal.reading(session).indicator == .working)
+        let other = try await manager.changeTab(.create, in: session)
+        let second = try #require(other.tabs.first { $0.active })
+        try send("copilot", to: session, via: tmux)
+        let secondID = try await waitFor("copilot-ready", in: tmux, session: session)
+        await terminal.refreshActivity()
+        let copilot = try #require(terminal.activeTab(in: session)?.agent)
+        #expect(copilot.program == .copilot && copilot.id.uuidString == secondID && firstID != secondID)
+        #expect(terminal.reading(session).indicator == .working)
+        let now = Date().addingTimeInterval(-0.002)
+        let payload = try JSONSerialization.data(withJSONObject: [
+            "cwd": "/", "sessionId": "pilot", "timestamp": Int64(now.timeIntervalSince1970 * 1000), "source": "new",
+        ])
+        store.receive(id: copilot.id, hook: "sessionStart", data: payload, now: now)
+        let later = Date()
+        let prompt = try JSONSerialization.data(withJSONObject: [
+            "cwd": "/", "sessionId": "pilot", "timestamp": Int64(later.timeIntervalSince1970 * 1000),
+            "hook_event_name": "Notification", "notification_type": "permission_prompt", "message": "sensitive",
+        ])
+        store.receive(id: copilot.id, hook: "notification", data: prompt, now: later)
+        _ = try await manager.changeTab(.select(first.id), in: session)
+        await terminal.refreshActivity()
+        #expect(terminal.activeTab(in: session)?.id == first.id)
+        #expect(terminal.reportingTab(in: session)?.id == second.id)
+        #expect(terminal.reading(session).indicator == .attention)
+        #expect(terminal.reading(first).indicator == .working)
+        try send("done", to: session, via: tmux)
+        _ = try await waitFor("stopped", in: tmux, session: session)
+        await terminal.refreshActivity()
+        #expect(terminal.reading(first).indicator == .done)
+        #expect(terminal.reading(session).indicator == .attention)
+        _ = try await manager.changeTab(.select(second.id), in: session)
+        try send("leave", to: session, via: tmux)
+        try await waitUntil {
+            (try? tmux.command(session.socket, ["display-message", "-p", "#{@aw-agent-v1}"])) == ""
+        }
+        _ = try await manager.changeTab(.select(first.id), in: session)
+        await terminal.refreshActivity()
+        #expect(terminal.reading(session).indicator == .done)
+        try send("leave", to: session, via: tmux)
+        #expect(try await waitFor("exit", in: tmux, session: session) == "19-yes")
+        await terminal.refreshActivity()
+        #expect(terminal.reading(session).state == .off)
+        #expect(try tmux.pid(session) == shellPID)
+        try FileManager.default.removeItem(at: tmux.folder.appendingPathComponent("codex-ready"))
+        try send("codex", to: session, via: tmux)
+        let nextID = try await waitFor("codex-ready", in: tmux, session: session)
+        #expect(nextID != firstID)
+        store.receive(id: codex.id, hook: "codex", data: Data("invalid late report".utf8), now: Date())
+        await terminal.refreshActivity()
+        #expect(terminal.reading(session).indicator == .working)
+        #expect(throws: LaunchError.observation) { try store.read(id: codex.id, program: .codex) }
+        let reopened = TerminalController(manager: manager)
+        await reopened.refresh()
+        await reopened.refreshActivity()
+        #expect(reopened.reading(session).state == .previous)
+        try send("leave", to: session, via: tmux)
+        try await waitUntil {
+            (try? support.directory("Activity-v1", create: false)?.names(limit: 6)) == []
+        }
+        try send("command codex", to: session, via: tmux)
+        #expect(try await waitFor("bypass", in: tmux, session: session) == "untracked")
+    }
+}

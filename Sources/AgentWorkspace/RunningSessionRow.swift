@@ -3,6 +3,8 @@ import SwiftUI
 struct RunningSessionRow<Actions: View>: View {
     let session: WorkspaceSession
     let reading: AgentReading
+    let reportingTab: TerminalTab?
+    private var program: Program { reportingTab?.agent?.program ?? session.program }
     let folder: String
     let issueKey: String?
     let branch: String?
@@ -17,7 +19,7 @@ struct RunningSessionRow<Actions: View>: View {
     @FocusState private var naming: Bool
 
     private var symbol: String {
-        switch session.program {
+        switch program {
         case .shell: "terminal"
         case .codex: "chevron.left.forwardslash.chevron.right"
         case .copilot: "sparkles"
@@ -25,8 +27,8 @@ struct RunningSessionRow<Actions: View>: View {
     }
 
     @ViewBuilder private var activity: some View {
-        if session.program != .shell {
-            AgentActivityView(session: session, reading: reading)
+        if program != .shell || reading.state == .unavailable {
+            AgentActivityView(session: session, reading: reading, reportingTab: reportingTab)
         }
     }
 
@@ -36,8 +38,8 @@ struct RunningSessionRow<Actions: View>: View {
                 if icon { Label(name, systemImage: symbol) } else { Text(verbatim: name) }
             }
             .truncationMode(.middle)
-            .accessibilityLabel(session.nameAndProgram)
-            .help(session.nameAndProgram)
+            .accessibilityLabel(session.customName.map { "\($0) (\(program.title))" } ?? program.title)
+            .help(session.customName.map { "\($0) (\(program.title))" } ?? program.title)
             Button("Rename Session", systemImage: "pencil", action: editName)
                 .labelStyle(.iconOnly).buttonStyle(.borderless).help("Rename Session")
                 .opacity(hovering || prominence == .increased ? 1 : 0)
@@ -53,8 +55,8 @@ struct RunningSessionRow<Actions: View>: View {
     }
 
     private var heading: some View {
-        let name = session.displayName
-        let short = session.customName == nil && session.program == .copilot ? "Copilot" : name
+        let name = session.customName ?? program.title
+        let short = session.customName == nil && program == .copilot ? "Copilot" : name
         return ViewThatFits(in: .horizontal) {
             heading(name)
             if short != name { heading(short) }
@@ -83,10 +85,10 @@ struct RunningSessionRow<Actions: View>: View {
             HStack {
                 Text("Session name").font(.headline)
                 Spacer()
-                Text("\(session.program.rawValue) · \(session.id.uuidString.prefix(6))")
+                Text("\(session.program.title) · \(session.id.uuidString.prefix(6))")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            TextField("Session name", text: $draft, prompt: Text(session.program.rawValue))
+            TextField("Session name", text: $draft, prompt: Text(session.program.title))
                 .textFieldStyle(.roundedBorder).disableAutocorrection(true)
                 .focused($naming).onAppear { naming = true }
                 .onSubmit { saveName(draft) }

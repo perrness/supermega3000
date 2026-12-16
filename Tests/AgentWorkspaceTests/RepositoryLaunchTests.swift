@@ -34,10 +34,9 @@ struct RepositoryLaunchTests {
         let terminal = TerminalController(manager: fixture.manager(environment: env))
         defer { terminal.detach() }
         await terminal.selectRepository(at: fixture.repository)
-        terminal.program = .copilot
         terminal.useLatestMain()
         terminal.resize(to: tmux.size, for: terminal.connectionID)
-        let request = try #require(terminal.launchRequest(suggestedName: "fix-login"))
+        let request = try #require(terminal.launchRequest(suggestedName: "fix-login", program: .copilot))
         #expect(try fixture.git("branch", "--show-current") == "other")
         #expect(try fixture.git("branch", "-r").isEmpty)
         try fixture.git("commit", "--allow-empty", "-qm", "last minute", at: origin)
@@ -367,9 +366,8 @@ struct RepositoryLaunchTests {
         let name = task.suggestedName(key: "#42", title: "Fix login")
         await terminal.selectRepository(at: fixture.repository)
         terminal.select(task)
-        terminal.program = .codex
         terminal.resize(to: tmux.size, for: terminal.connectionID)
-        await terminal.start(terminal.launchRequest(suggestedName: name))
+        await terminal.start(terminal.launchRequest(suggestedName: name, program: .codex))
         let main = try #require(terminal.selected, "\(terminal.errorMessage ?? "")")
         let pid = try tmux.pid(main)
         #expect(main.directory.path == repo.path && main.worktreeID == nil)
@@ -383,7 +381,7 @@ struct RepositoryLaunchTests {
         try fixture.git("add", "tracked")
         try Data("unstaged edit\n".utf8).write(to: tracked)
         terminal.resize(to: tmux.size, for: terminal.connectionID)
-        await terminal.start(terminal.launchRequest(suggestedName: name))
+        await terminal.start(terminal.launchRequest(suggestedName: name, program: .codex))
         let branch = try #require(terminal.selected, "\(terminal.errorMessage ?? "")")
         #expect(branch.directory.path == repo.path && branch.worktreeID == nil)
         #expect(try fixture.git("branch", "--show-current") == "aw/42-fix-login")
@@ -392,10 +390,9 @@ struct RepositoryLaunchTests {
         #expect(try fixture.git("worktree", "list", "--porcelain").components(separatedBy: "worktree ").count == 2)
         terminal.select(task)
         terminal.launchMode = .worktree
-        terminal.program = .copilot
         terminal.launchBase = try #require(terminal.checkout?.branches.first { $0.name == "main" })
         terminal.resize(to: tmux.size, for: terminal.connectionID)
-        await terminal.start(terminal.launchRequest(suggestedName: name))
+        await terminal.start(terminal.launchRequest(suggestedName: name, program: .copilot))
         let linked = try #require(terminal.selected, "\(terminal.errorMessage ?? "")")
         let tree = try #require(terminal.workspace)
         #expect(linked.directory.path == fixture.root.path + "/original-repo-42-fix-login")
@@ -408,7 +405,7 @@ struct RepositoryLaunchTests {
         terminal.select(task)
         #expect(terminal.launchMode == .worktree && terminal.launchWorkspace == tree)
         terminal.resize(to: tmux.size, for: terminal.connectionID)
-        await terminal.start(terminal.launchRequest(suggestedName: "42-new-title"))
+        await terminal.start(terminal.launchRequest(suggestedName: "42-new-title", program: .copilot))
         #expect(terminal.selected?.worktreeID == tree.id)
         #expect(try await manager.catalog().worktrees == [tree])
         await terminal.selectRepository(at: other.repository)

@@ -6,9 +6,10 @@ together without becoming another agent, LLM client or cloud service.
 
 ## What the developer controls
 
-- Choose a local repo and work directly in a shell, OpenAI Codex CLI or
-  GitHub Copilot CLI. Keep the installed tools, subscriptions, sign-in, permission
-  prompts, repository instructions and shell setup.
+- Open a Ghostty terminal in the workspace for a repository or issue.
+  Run `codex` or `copilot` in the shell, add tabs for other commands and
+  see agent activity across tabs. Keep the installed tools, sign-in,
+  permissions, repository instructions and shell setup.
 - Keep Jira assignments alongside the selected repo's open GitHub issues.
   Work with or without an issue. Keep sessions and saved work separate for
   each local checkout, even when the same issue spans several repos.

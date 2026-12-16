@@ -121,7 +121,7 @@ final class PTYClient {
             return
         }
 
-        // Acknowledge one chunk at a time so a fast producer cannot outrun WebKit.
+        // Acknowledge one chunk at a time so a fast producer cannot outrun Ghostty.
         rendering = true
         reader.suspend()
         let bytes = Data(buffer.prefix(count))

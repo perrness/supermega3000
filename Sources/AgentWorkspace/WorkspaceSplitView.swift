@@ -14,7 +14,7 @@ struct WorkspaceSplitView<Selection, Terminal: View, Inspector: View>: View {
             let available = max(0, space.size.width - inspectorMinimum - 1)
             let terminalMinimum = selection == nil ? space.size.width : min(400, available)
             HSplitView {
-                // Keep the same WebKit view alive through panel and size changes.
+                // Keep the same Ghostty view alive through panel and size changes.
                 GeometryReader { pane in
                     terminal(pane.size.width)
                 }
@@ -35,7 +35,7 @@ struct WorkspaceSplitView<Selection, Terminal: View, Inspector: View>: View {
     }
 }
 
-// Move the existing terminal, including its WebKit and PTY state, into the right pane.
+// Move the existing terminal, including its Ghostty and PTY state, into the right pane.
 // The optional pane never adds to the minimum width of the detail column.
 struct ReviewSplitView<Terminal: View, Review: View>: View {
     let reviewing: Bool

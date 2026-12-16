@@ -1,10 +1,12 @@
 # Agent Workspace
 
-A native macOS workspace for an interactive shell, OpenAI Codex CLI or
-GitHub Copilot CLI. Pick a repository once, then start a session on its
-current branch, switch branches, create a branch, or use a sibling worktree. Active Jira assignments
-and the repository’s open GitHub issues share the sidebar. Run independent
-sessions in tmux and [view up to four terminals together](#split-the-terminal).
+Open a native, Ghostty-powered terminal for a repository or issue. Type
+`codex`, `copilot` or any other command at the shell prompt. Add tabs for
+tests, builds or another agent without leaving the issue or Review. Your
+shells stay alive in tmux when you close the app.
+
+Jira assignments and open GitHub issues share the sidebar. You can
+[view up to four sessions together](#split-the-terminal).
 
 [Agent activity](#observe-an-agent-optional),
 [workflows](#use-a-workflow-optional) and
@@ -13,10 +15,10 @@ are optional. You can work without an issue tracker or remote.
 
 ## Build and run
 
-Use macOS 14 or later, Swift 6 with Apple's Command Line Tools or Xcode, and a
-recent tmux (3.3 or later recommended). If needed, install the developer tools
-with `xcode-select --install` and tmux with `brew install tmux`. **Shell**
-sessions use an interactive login shell (`-il`), such as zsh, bash or fish.
+Use macOS 14 or later, Swift 6.2 or later with Apple’s Command Line Tools or
+Xcode, and recent tmux (3.3 or later recommended). If needed, install the
+developer tools with `xcode-select --install` and tmux with `brew install tmux`.
+Each tab runs an interactive login shell (`-il`).
 
 From the directory containing `Package.swift`:
 
@@ -30,19 +32,18 @@ make run
 builds it. Both use a local ad hoc signature and require no signing
 certificate. Quit the previous instance before rebuilding.
 `swift run AgentWorkspace` is also available for development without an app bundle.
-SwiftPM fetches the pinned [Yams](https://github.com/jpsim/Yams) YAML parser
-on the first build. The app includes its terminal assets and workflow examples;
-no npm setup, Node runtime, server, API key or full Xcode installation is
-needed for the app itself.
+The first build fetches the pinned [Yams](https://github.com/jpsim/Yams)
+parser and [libghostty-spm](https://github.com/Lakr233/libghostty-spm),
+a third-party Swift package that supplies a prebuilt Ghostty engine and its
+Swift bindings. The app bundles the runtime resources. Ghostty.app is
+optional and has separate preferences.
 
 Use your existing [Codex](https://developers.openai.com/codex/cli/) and
-[Copilot](https://github.com/github/copilot-cli) installations. Each CLI has
-its own prerequisites and sign-in. Check `codex --version` or `copilot --version`
-in your normal shell. Neither CLI is required for **Shell**. The app looks
-for tmux and the agents on its inherited PATH, then in `~/.local/bin`,
-`/opt/homebrew/bin` and `/usr/local/bin`. It doesn't run your shell startup
-files to find tools or launch agents. If a CLI needs your shell setup,
-run it from a **Shell** session instead.
+[Copilot](https://github.com/github/copilot-cli) installations and sign-in.
+Both are optional. Check `codex --version` or `copilot --version` in a
+workspace tab. Your login shell sets up the path for agent commands.
+For tmux, the app searches its inherited PATH, `~/.local/bin`,
+`/opt/homebrew/bin` and `/usr/local/bin`.
 
 ## Choose a theme
 
@@ -59,9 +60,13 @@ Use the **Repository** menu to switch between checkouts. The app remembers
 your last explicit selection across launches. Selecting a repo or issue
 never starts an agent or changes a branch.
 
-- **New Session** (Command-N) opens launch controls for the main checkout
-  without an issue. You can also select a Jira assignment, GitHub issue or
-  local task. Choose a program and press **Command-Return** to start.
+- **New Session** (Command-N) opens a terminal in the main checkout.
+- For an issue or task, select the row, then choose **Open Terminal**
+  (Command-Return). Check the folder shown beside the button. A saved
+  worktree for that task and checkout is reused by default.
+- Type `codex` or `copilot` in the terminal. Use **+** or **Command-T** to
+  open another tab in this session. See [agent activity](#observe-an-agent-optional)
+  for hook trust and tracking settings.
 - Each session and worktree belongs to a specific local
   checkout and task. Two clones have separate histories even for the same
   issue. Changing repos keeps the selected Jira issue and loads its work
@@ -166,16 +171,21 @@ when access returns.
 
 ## Choose how to start
 
-For a fresh branch, choose **New from latest main** (Command-Shift-N),
-edit the suggested name, pick your agent and press **Command-Return**.
-Start fetches `origin/main`, creates and switches to the new branch at
-that commit, then launches the agent. It doesn't move local `main` or
-set the new branch to track `main`. A failed fetch stops the launch.
+The default opens a shell in the displayed folder. No branch selection,
+fetch or worktree creation is required. To change the Git setup, click
+the branch icon next to **Open Terminal**. Hiding Git options clears
+pending branch changes.
+
+For a fresh branch, open Git options and choose **New from latest main**
+(Command-Shift-N), edit the suggested name and press **Command-Return**.
+This fetches `origin/main`, creates and switches to the new branch at
+that commit, then opens the shell. It leaves local `main` and its
+tracking settings alone. A failed fetch stops the launch.
 
 Use a recent `/usr/bin/git` from Apple's developer tools. Check the path
 and branch preview before starting. Choosing a mode doesn't change Git.
 
-| Selection | What Start does |
+| Selection | What Open Terminal does |
 | --- | --- |
 | **Current** | Run in the selected checkout as it is. No fetch or switch. |
 | **Switch branch** | Search for a branch or choose **Use main**. **Latest from origin** fetches and fast-forwards the selected branch. A branch found only on origin gets a local tracking branch. Use **Switch now** to apply the switch without launching. |
@@ -245,35 +255,39 @@ choose another repository or resume an existing session.
 
 ## Start, switch and return
 
-1. Choose a repo, select **New Session** or a task, then select **Shell**,
-   **Codex** or **GitHub Copilot**. Click **Start** or press Command-Return.
+1. Choose a repo and click **New Session** (Command-N), or select a task
+   and press **Command-Return**. Start an agent whenever you’re ready.
    The CLI controls its own prompts and permissions.
-2. Select the same or another task to open launch controls again. Each
-   session has a row with a short ID and connection state. A task can have
-   several live sessions.
-3. Select a **session row** to switch to that running process. The toolbar
-   shows the session folder. Open **Issue Details** there to read the issue
-   or use **Manage Worktree** to inspect a linked checkout. Switching,
-   closing the window, quitting and losing the display leave the pane running.
-4. Reopen the app and select a discovered session to return to it. Use
-   **Refresh Sessions** (Command-R) to reconcile external changes. The app
-   also checks when it becomes active and when a client exits. It never
-   relaunches an exited shell or agent.
+2. Use **+** or **Command-T** to add a terminal tab. Each has a separate
+   shell and history in tmux. All tabs share the checkout, task, workflow
+   and Review. Changing directory in one tab leaves the others alone.
+   File and branch changes in the shared checkout affect all tabs.
+3. Click a tab or use **Show Previous Tab** and **Show Next Tab** in the
+   **Terminal** menu (Command-Shift-[ and Command-Shift-] on a US keyboard).
+   Exiting the agent returns to its shell. With multiple tabs, **×** closes
+   just that tab after confirmation, including its commands. Exiting the
+   last shell ends the session.
+4. Select a row in **Running sessions** to switch sessions. **Issue Details**
+   shows the linked issue. **Manage Worktree** inspects a linked checkout.
+   A task can have several separate sessions.
+5. Closing the app window or quitting detaches the display. Reopen and
+   select a session to return to its tabs. **Refresh Sessions** (Command-R)
+   reconciles external changes. The app also checks on activation and
+   client exit. It never relaunches an exited shell or agent.
 
 To tell sessions on the same task apart, hover over a row in **Running
 sessions** and click the pencil, or right-click and choose **Rename Session...**.
 Type a name and press Return. Escape cancels; **Use Default** restores the
 program name. You can rename a detached session without switching to it.
-The name stays with that pane when you quit and reopen the app.
+The name stays with that session when you quit and reopen the app.
 
 Right-click the selected row in **Running sessions** to **Detach** or
 **Restart**. Detach disconnects just the app. **Resume** reconnects.
-Restart checks the original folder, shell and tools first, then ends the
-session and starts a fresh process with a new ID. Agent conversations do
-not resume on restart.
+Restart checks the original folder and tools, ends all tabs and starts
+a fresh session with a new ID. It does not resume agent conversations.
 
-**Stop** in the toolbar ends only the selected session, for *all* connected
-terminals. Stop and Restart require confirmation. If a folder or CLI has gone
+**Stop** ends all tabs in just the selected session for every connected
+client. Stop and Restart require confirmation. If a folder or CLI has gone
 away you can still attach to a running session with tmux. Detached processes
 use resources until they exit or are stopped. Sessions do not survive reboot.
 
@@ -281,10 +295,11 @@ Local tmux sessions don't need **Local Network** access. macOS can show
 the prompt under Agent Workspace's name if a shell script, CLI or one of
 its tools contacts a device on your network. You can deny it for local work.
 
-Scroll with the wheel or trackpad; press `q` to leave tmux copy mode.
-Option-drag selects text for Command-C. Command-V uses xterm's paste handling.
-Control-C goes to the process. Shift-Return sends Control-J in agent launch
-modes. Control-B is the tmux prefix; press it twice to send it through.
+Scroll with the wheel or trackpad. Press `q` to leave tmux copy mode.
+Shift-drag selects text for Command-C. Command-V uses Ghostty’s paste
+protection. Control-C goes to the process. Shift-Return sends Control-J
+for a recognized foreground agent. Control-B is the tmux prefix. Press
+it twice to send it through.
 
 ## Split the terminal
 
@@ -301,19 +316,30 @@ terminal is narrow. Drag a divider to resize panes or double-click to reset it.
   its open pane, fills an empty pane or replaces the selected session.
 - **Single** (Command-D) expands the selected terminal. **Split** restores
   the layout. The other terminals stay connected in the meantime.
-- Click **×** to remove a pane. Removing a pane, reducing the pane count
+- Click **×** in a split pane header to remove that pane. Removing a pane, reducing the pane count
   or replacing a session disconnects that display and leaves the process
   running. **Stop** still requires confirmation.
 
 ## Observe an agent (optional)
 
-Choose **Codex** or **GitHub Copilot**, check **Observe activity**, then
-**Start**. This applies to one launch. Shell and earlier sessions are
-unchanged. The sidebar shows connection and activity separately. A detached
-agent can still be working. Click or hover over its activity badge in
-**Running sessions** for the source, time and limitations of the report.
+Type `codex` or `copilot` in a new terminal. **Terminal → Track Codex and
+Copilot in New Sessions** is on by default. For Codex, open
+[`/hooks`](https://learn.chatgpt.com/docs/hooks) to review the local commands
+and decide whether to trust them. Agent Workspace never grants trust.
 
-**Running sessions** shows the status of the current turn.
+The integration loads temporary functions in zsh, bash, macOS sh and fish.
+It leaves startup files and existing functions alone. If a profile replaces
+the startup hook, a CLI is absent during shell startup, or you use a
+different shell or a custom launcher, the command may run without tracking.
+Use `command codex` or `command copilot` to bypass tracking for one command.
+Turning the setting off applies to future sessions. Existing sessions and
+new tabs in them retain the session’s setting.
+
+Each recognized foreground command has its own status. A tab’s icon shows
+its activity. The sidebar reports **Needs attention** first, then **Working**,
+then **Done**, even for background tabs. Click or hover over the badge for
+the reporting tab, source and time. Detaching a session leaves its agents
+running. Exiting the command clears that tab’s status.
 
 - **Working** means the agent has reported model or tool activity. The
   blue light slides up and down through individual model replies and
@@ -340,20 +366,15 @@ Resume reconnects tmux without replaying events or resuming a provider
 conversation. The app never answers a prompt.
 
 The app checks version and help for Codex 0.177.4 or later in 0.x and
-Copilot 1.0.126 or later in 1.x. These are candidate versions, not a
-guarantee of delivery. If setup fails, Start runs the CLI without app hooks.
-If reports are missing, check **Refresh Sessions**, the CLI's hook settings,
-trust and policy, and whether the app moved or storage is unavailable.
-Don't relax permissions to make observation work. If sessions conflict or
-tracking stops, use the CLI directly or start a new observed session.
-
-Leave the box unchecked to opt out. **Restart Without Hooks** also opts out
-but ends the existing process. **Restart with Activity Hooks** won't stop
-the original if hook setup fails its preflight. Detaching or quitting
-doesn't change an already running CLI's setup.
+Copilot 1.0.126 or later in 1.x. If setup fails, the CLI can still run
+without app hooks. If reports are missing, check **Refresh Sessions**, CLI
+settings, trust and policy, and whether the app moved or storage is
+unavailable. Keep your normal permissions. Earlier direct-launch sessions
+can still be attached or restarted. Start a new terminal session to use tabs
+and shell commands.
 
 Hooks can receive sensitive prompts, replies, tool inputs and tool outputs.
-The local helper discards the content; it keeps only status, times, app identity and
+The helper discards the content and keeps only status, times, app identity and
 hashed provider identifiers with limited ordering data under
 `~/Library/Application Support/Agent Workspace/Activity-v1/`. Copilot's
 generated plugin also lives there. The app doesn't edit your CLI or project
@@ -446,7 +467,7 @@ These marks stay local to Agent Workspace.
 ### Ask about a selection
 
 1. Click a line, drag over several lines or Shift-click to extend the range.
-2. In an attached Codex or GitHub Copilot session, choose **Add to Chat**
+2. With a recognized Codex or Copilot command in the active tab, choose **Add to Chat**
    or press **Command-L**. The app pastes the selected paths and line
    ranges at the agent’s cursor and focuses the same terminal. For example,
    you can follow `[Sources/Editor.swift:42-46 (working tree)]` with
@@ -454,8 +475,8 @@ These marks stay local to Agent Workspace.
    at its prompt before inserting. The app never presses Return for you.
 3. To copy the code too, use **Command-C** or the copy button. Removed
    lines reference the original path and line numbers. Mixed selections
-   include both ranges and the diff signs. Shell sessions and reviews
-   without an attached agent offer copy only.
+   include both ranges and the diff signs. With no attached foreground
+   agent, use Copy.
 
 Use the folder-plus button beside **Files changed** to include more
 repositories or saved worktrees. The session stays in its own checkout.
@@ -476,10 +497,10 @@ Earlier review notes and drafts stay untouched under
 When the terminal is narrow, open the **…** menu in its status bar to find
 both actions.
 
-**Open in Ghostty** opens a new instance of the optional macOS app. Or use
+**Open in Ghostty.app** opens a separate window in the optional macOS app. Use
 **Copy Attach Command** and paste it in a shell with tmux on PATH. Both
-clients can type into the same pane; neither evicts the other. Control-B
-then `d` detaches that client. Clients can affect the shared pane size.
+clients share the active tab, input and pane size. Control-B then `d`
+detaches that client.
 
 Discovery uses the current user's tmux directory under `/tmp` or
 `TMUX_TMPDIR`. If you customize `TMUX_TMPDIR`, use the same short absolute
@@ -503,7 +524,8 @@ Jira responses, a GitHub CLI stand-in, an isolated credential store and
 real PTY I/O. With tmux on PATH it also runs removal, session, switching,
 exit and restart tests on private sockets. Workflow tests use temporary
 libraries, Markdown files, run records and a private pasteboard.
-Activity tests use synthetic hook inputs. Review tests exercise local
+Activity tests run plain commands in real login shells with local CLI
+stand-ins, exercise concurrent tabs and send synthetic hook inputs. Review tests exercise local
 Git changes, live refresh, file navigation, selection and prompt
 insertion with local stand-ins for both agents. The tests run without
 live accounts, network access to issue trackers or UI automation permissions.
@@ -531,7 +553,7 @@ Remaining manual checks on your Mac:
   reference at the prompt before submitting a question.
 - Try different workflow marks on two running sessions for the same task.
   Check your keyboard layout, dead keys/IME, trackpad,
-  Option-drag and real Command-C/V between native fields and apps, including
+  Shift-drag and real Command-C/V between native fields and apps, including
   a harmless multiline paste.
 - With authorization, compare plain and observed launches in each signed-in
   CLI in a disposable directory. Check existing hooks, editing, Shift-Return,

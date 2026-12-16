@@ -47,7 +47,7 @@ func resizeWhileRendererIsBusyKeepsTheLastOutputAfterExit() async throws {
         process: process, size: try #require(TerminalSize(columns: 90, rows: 25)),
         render: { bytes in
             output.append(bytes)
-            // A WebKit frame can be outstanding when Review resizes the pane and the client exits.
+            // A Ghostty write can be outstanding when Review resizes the pane and the client exits.
             if output == Data("ready".utf8) { try await waitUntil { !process.isRunning } }
         },
         completion: { exit = $0 })

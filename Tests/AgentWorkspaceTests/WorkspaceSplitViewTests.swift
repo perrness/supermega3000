@@ -1,6 +1,6 @@
 import SwiftUI
 import Testing
-import WebKit
+import struct GhosttyTerminal.TerminalColor
 
 @testable import AgentWorkspace
 
@@ -162,16 +162,17 @@ struct WorkspaceSplitViewTests {
         defer { window.contentView = nil }
         window.layoutIfNeeded()
         host.layoutSubtreeIfNeeded()
-        try await waitUntil { terminal.size != nil && terminal.display?.isLoading == false }
+        try await waitUntil { terminal.size != nil && terminal.display != nil }
         let display = try #require(terminal.display)
         try await display.render(Data("keep this line".utf8))
 
-        func background(_ theme: WorkspaceTheme, reviewing: Bool = false) async throws -> String {
+        func background(_ theme: WorkspaceTheme, reviewing: Bool = false) async throws -> TerminalColor {
             host.rootView = pane(theme, reviewing: reviewing)
             host.layoutSubtreeIfNeeded()
             try await waitUntil { display.theme == theme && display.isHidden == reviewing }
-            let color = try await display.evaluateJavaScript("term.options.theme.background")
-            return try #require(color as? String)
+            let controller = try #require(display.controller)
+            #expect(controller.lastConfigurationIssue == nil)
+            return controller.backgroundColor
         }
 
         let light = try await background(.light)
@@ -184,7 +185,7 @@ struct WorkspaceSplitViewTests {
         display.appearance = NSAppearance(named: .aqua)
         #expect(try await background(.system) == light)
         #expect(terminal.display === display)
-        let line = try await display.evaluateJavaScript("term.buffer.active.getLine(0).translateToString(true)")
-        #expect(line as? String == "keep this line")
+        let text = try #require(display.transport.readViewportText())
+        #expect(text.hasPrefix("keep this line"))
     }
 }

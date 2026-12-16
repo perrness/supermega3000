@@ -1,18 +1,22 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 6.2
 import PackageDescription
 
 let package = Package(
     name: "AgentWorkspace",
     platforms: [.macOS(.v14)],
     dependencies: [
-        .package(url: "https://github.com/jpsim/Yams.git", exact: "6.3.0")
+        .package(url: "https://github.com/jpsim/Yams.git", exact: "6.3.0"),
+        .package(url: "https://github.com/Lakr233/libghostty-spm.git", exact: "2.2.2026121401"),
     ],
     targets: [
         .executableTarget(
             name: "AgentWorkspace",
-            dependencies: ["Yams"],
+            dependencies: [
+                "Yams",
+                .product(name: "GhosttyTerminal", package: "libghostty-spm"),
+            ],
             resources: [
-                .copy("Resources/Terminal"),
+                .copy("Resources/Shell"),
                 .copy("Resources/tmux.conf"),
                 .copy("Resources/Workflows"),
             ]

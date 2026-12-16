@@ -6,16 +6,19 @@ actor SessionManager {
     private let environment: [String: String]
     private let sockets: URL
     private var tmux: URL?
+    private let activityStore: AgentActivityStore
     let store: WorkspaceStore
     let git: GitClient
 
     init(
         environment: [String: String] = TerminalLaunch.appEnvironment(),
-        store: WorkspaceStore = WorkspaceStore(), git: GitClient = GitClient()
+        store: WorkspaceStore = WorkspaceStore(), git: GitClient = GitClient(),
+        agentHelper: URL? = Bundle.main.executableURL
     ) {
         self.environment = environment
         self.store = store
         self.git = git
+        activityStore = AgentActivityStore(support: store, helper: agentHelper)
         let root = environment["TMUX_TMPDIR"] ?? "/tmp"
         sockets = URL(fileURLWithPath: root, isDirectory: true).appendingPathComponent("tmux-\(getuid())")
     }
@@ -237,8 +240,6 @@ actor SessionManager {
         activityStore.retire(session)
     }
 
-    private var activityStore: AgentActivityStore { AgentActivityStore(support: store) }
-
     // A failed read isn't an exit. Only a confirmed absent server may retire a detached session's files.
     private func retireIfExited(_ session: WorkspaceSession) {
         guard session.observation == .hooks,
@@ -257,18 +258,71 @@ actor SessionManager {
         return try activityStore.read(live)
     }
 
+    // Get the session identity and its windows in a single tmux client round trip.
+    private func tabs(_ session: WorkspaceSession) throws -> [TerminalTab]? {
+        guard session.program == .shell,
+            let result = try query(session.socket, WorkspaceSession.query + [";"] + TerminalTab.query),
+            let end = result.firstIndex(of: "\n"),
+            let live = WorkspaceSession.parse(socket: session.socket, output: String(result[...end])),
+            live.matches(session), live.observation == session.observation
+        else { return nil }
+        return try TerminalTab.parse(String(result[result.index(after: end)...]), session: live)
+    }
+
+    func terminalSnapshot(_ session: WorkspaceSession) throws -> TerminalSnapshot? {
+        guard let current = try tabs(session) else { return nil }
+        var snapshot = TerminalSnapshot(tabs: current)
+        for agent in snapshot.tabs.compactMap(\.agent) where agent.observation == .hooks {
+            snapshot.signals[agent.id] = try? activityStore.read(id: agent.id, program: agent.program)
+        }
+        return snapshot
+    }
+
+    func changeTab(_ action: TabAction, in session: WorkspaceSession) throws -> TerminalSnapshot {
+        guard let before = try tabs(session) else { throw LaunchError.unavailable }
+        switch action {
+        case .create:
+            if let id = session.worktreeID {
+                guard let tree = try store.load().worktrees.first(where: { $0.id == id }),
+                    tree.matches(session.task), tree.path == session.directory.path, try status(of: tree).problem == nil
+                else { throw WorkspaceError.stale }
+            } else if session.task.repositoryID != nil {
+                let repository = try git.repository(at: session.directory)
+                guard session.task.belongs(to: repository) else { throw WorkspaceError.stale }
+            }
+        case .close(let id), .select(let id):
+            guard before.contains(where: { $0.id == id }) else { throw LaunchError.unavailable }
+        }
+        try update(session, with: session.tabArguments(action))
+        guard let after = try terminalSnapshot(session) else { throw LaunchError.unavailable }
+        switch action {
+        case .create:
+            guard after.tabs.contains(where: { tab in !before.contains(where: { $0.id == tab.id }) })
+            else { throw LaunchError.start }
+        case .select(let id):
+            guard after.tabs.contains(where: { $0.id == id && $0.active }) else { throw LaunchError.unavailable }
+        case .close(let id):
+            guard !after.tabs.contains(where: { $0.id == id }) else { throw LaunchError.stop }
+        }
+        return after
+    }
+
     private func requireLive(_ session: WorkspaceSession) throws {
         guard let live = try lookup(session.socket), live.matches(session) else { throw LaunchError.unavailable }
     }
 
     private func lookup(_ socket: String) throws -> WorkspaceSession? {
+        guard let result = try query(socket, WorkspaceSession.query) else { return nil }
+        return WorkspaceSession.parse(socket: socket, output: result)
+    }
+
+    private func query(_ socket: String, _ arguments: [String]) throws -> String? {
         let path = sockets.appendingPathComponent(socket).path
         guard let file = try? FileManager.default.attributesOfItem(atPath: path),
             file[.type] as? FileAttributeType == .typeSocket,
-            (file[.ownerAccountID] as? NSNumber)?.uint32Value == getuid(),
-            let result = try output(command(socket, WorkspaceSession.query))
+            (file[.ownerAccountID] as? NSNumber)?.uint32Value == getuid()
         else { return nil }
-        return WorkspaceSession.parse(socket: socket, output: result)
+        return try output(command(socket, arguments))
     }
 
     private func executable() throws -> URL {

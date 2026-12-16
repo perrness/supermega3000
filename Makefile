@@ -14,16 +14,19 @@ endif
 
 .PHONY: app run test
 app:
-	swift build --product AgentWorkspace
+	swift build --disable-keychain --product AgentWorkspace
 	mkdir -p "$(APP)/MacOS" "$(APP)/Resources"
 	# Replace the executable atomically so macOS doesn't reuse a prior build's signature.
 	install -S -m 755 .build/debug/AgentWorkspace "$(APP)/MacOS/AgentWorkspace"
 	cp Support/Info.plist "$(APP)/"
-	cp -R Sources/AgentWorkspace/Resources/. "$(APP)/Resources/"
+	# SwiftPM resources can be read-only. Sync the generated bundle on rebuilds.
+	rsync -a --delete Sources/AgentWorkspace/Resources/ .build/debug/GhosttyKit_GhosttyTerminal.bundle \
+		.build/artifacts/libghostty-spm/libghostty/GhosttyKit.xcframework/macos-*/Headers/Licenses "$(APP)/Resources/"
+	install -m 644 .build/checkouts/DisplayLink/LICENSE "$(APP)/Resources/Licenses/DisplayLink.txt"
 	codesign --force --sign - "$(BUNDLE)"
 
 run: app
 	open "$(BUNDLE)"
 
 test:
-	swift test --disable-xctest $(TEST_FLAGS)
+	swift test --disable-keychain --disable-xctest $(TEST_FLAGS)

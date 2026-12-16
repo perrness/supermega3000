@@ -131,7 +131,7 @@ struct SessionTests {
         #expect(restored.displayName == title && restored.attachCommand == second.attachCommand)
         await reopened.rename(restored, to: " \t ")
         await reopened.refresh()
-        #expect(reopened.sessions.first(where: second.matches)?.displayName == "Shell")
+        #expect(reopened.sessions.first(where: second.matches)?.displayName == "Terminal")
         #expect(reopened.sessions.first(where: first.matches)?.displayName == "UI review")
     }
 

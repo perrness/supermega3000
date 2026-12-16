@@ -8,6 +8,9 @@ enum WorkspaceMain {
             if arguments.count == 3 { AgentActivityStore.runHook(arguments[2]) }
             return
         }
+        if arguments.dropFirst().first == "--agent-workspace-run" {
+            exit(ShellAgent.run(Array(arguments.dropFirst(2))))
+        }
         AgentWorkspaceApp.main()
     }
 }
@@ -26,6 +29,7 @@ struct AgentWorkspaceApp: App {
         .windowResizability(.contentMinSize)
         .commands {
             SidebarCommands()
+            TerminalCommands(terminal: delegate.terminal)
             CommandMenu("Themes") {
                 ThemePicker(selection: $theme)
             }
@@ -57,9 +61,9 @@ final class WorkspaceDelegate: NSObject, NSApplicationDelegate {
         {
             guard pane.phase == .attached, !display.isHidden else { return }
             switch action {
-            case #selector(NSText.copy(_:)): display.copySelection()
+            case #selector(NSText.copy(_:)): display.copy(nil)
             case #selector(NSText.paste(_:)): display.pasteText()
-            case #selector(NSText.selectAll(_:)): display.selectBuffer()
+            case #selector(NSText.selectAll(_:)): display.selectAll(nil)
             default: break
             }
         } else {

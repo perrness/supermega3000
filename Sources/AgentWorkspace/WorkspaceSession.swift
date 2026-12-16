@@ -95,8 +95,8 @@ struct WorkspaceSession: Identifiable, Sendable {
     var workflowStep: WorkflowStep?
     var customName: String?
 
-    var displayName: String { customName ?? program.rawValue }
-    var nameAndProgram: String { customName.map { "\($0) (\(program.rawValue))" } ?? program.rawValue }
+    var displayName: String { customName ?? program.title }
+    var nameAndProgram: String { customName.map { "\($0) (\(program.title))" } ?? program.title }
     var socket: String { "aw-" + id.uuidString.lowercased() }
 
     static func normalizedName(_ input: String) throws -> String? {
@@ -144,7 +144,15 @@ struct WorkspaceSession: Identifiable, Sendable {
         let worktreeID = UUID(uuidString: association)
         guard association.isEmpty || worktreeID?.uuidString == association else { return nil }
         let marker = fields.count >= 9 ? String(fields[8]) : ""
-        let mode = marker.isEmpty || program == .shell ? .off : ObservationMode(rawValue: marker) ?? .unavailable
+        let mode: ObservationMode
+        if program == .shell {
+            mode = marker == ObservationMode.terminal.rawValue ? .terminal : .off
+        } else if marker.isEmpty {
+            mode = .off
+        } else {
+            let parsed = ObservationMode(rawValue: marker)
+            mode = parsed == .terminal ? .unavailable : parsed ?? .unavailable
+        }
         let step = fields.count >= 10 ? WorkflowStep(rawValue: String(fields[9])) : nil
         var name: String?
         if fields.count == 11, !fields[10].isEmpty, let data = Data(base64Encoded: String(fields[10])),
@@ -177,6 +185,25 @@ struct WorkspaceSession: Identifiable, Sendable {
     func nameArguments(_ name: String?) -> [String] {
         // The branch of if-shell is parsed as tmux commands. Never interpolate a raw title.
         optionArguments("@aw-name-v1", value: name.map { Data($0.utf8).base64EncodedString() })
+    }
+
+    func tabArguments(_ action: TabAction) -> [String] {
+        var condition = ownerCheck
+        let change: String
+        switch action {
+        case .create:
+            // The original directory and shell are already held by this tmux server.
+            // No path or user-supplied text is interpolated into a command.
+            let shell = observation == .terminal ? ShellAgent.login : #"exec "$SHELL" -il"#
+            change = "new-window -t '=workspace:' -c '#{session_path}' /bin/sh -c '\(shell)'"
+        case .select(let id):
+            change = "select-window -t @\(id)"
+        case .close(let id):
+            // Closing the last tab is a session stop and requires its own confirmation.
+            condition = "#{&&:\(ownerCheck),#{>:#{session_windows},1}}"
+            change = "kill-window -t @\(id)"
+        }
+        return ["if-shell", "-F", "-t", "=workspace:", condition, "\(change) ; display-message -p updated"]
     }
 
     private func optionArguments(_ option: String, value: String?) -> [String] {

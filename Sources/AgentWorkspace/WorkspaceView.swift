@@ -29,7 +29,8 @@ struct WorkspaceView: View {
     @ViewState private var showReviewSession = true
     @ViewState private var columns = NavigationSplitViewVisibility.automatic
     @ViewState private var reviewColumns = NavigationSplitViewVisibility.all
-    @ViewState private var observe = false
+    @ViewState private var showGit = false
+    @AppStorage("observeAgentCommands") private var observeAgentCommands = true
     @ViewState private var github = GitHubIssues()
     @ViewState private var allJira = false
     @ViewState private var allGitHub = false
@@ -148,9 +149,11 @@ struct WorkspaceView: View {
         }
         .task { await jira.restore() }
         .task { await workflows.refreshTasks() }
-        .onChange(of: terminal.program) { observe = false }
+        .onChange(of: observeAgentCommands, initial: true) { _, enabled in
+            terminal.observeAgentCommands = enabled
+        }
         .onChange(of: terminal.selectedID) {
-            observe = false
+            showGit = false
             showIssue = false
         }
         .onChange(of: terminal.sessions.map(\.id)) { previous, current in
@@ -164,7 +167,7 @@ struct WorkspaceView: View {
             }
         }
         .onChange(of: terminal.task, initial: true) { _, task in
-            observe = false
+            showGit = false
             showIssue = false
             jira.select(task)
             workflows.select(task)
@@ -185,7 +188,7 @@ struct WorkspaceView: View {
             Button(agentRestart ? "Restart Without Hooks" : "\(action.verb) Session", role: .destructive) {
                 Task {
                     if action.restart {
-                        await terminal.restart(action.session)
+                        await terminal.restart(action.session, observe: !agentRestart && observeAgentCommands)
                     } else {
                         await terminal.stop(action.session)
                     }
@@ -200,7 +203,7 @@ struct WorkspaceView: View {
             let session = action.session
             let label = taskLabel(session.task)
             let target = "\(session.nameAndProgram) \(session.id.uuidString.prefix(6)) (\(label))"
-            let impact = "This ends \(target) for every client, including Ghostty."
+            let impact = "This ends all tabs in \(target) for every client, including Ghostty."
             if action.restart {
                 let setup =
                     session.program == .shell
@@ -294,41 +297,35 @@ struct WorkspaceView: View {
     }
 
     @ViewBuilder private func launchHeader(width: CGFloat) -> some View {
-        let narrow = width < 450
-        let header =
-            narrow ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 14))
         let request = terminal.launchRequest(suggestedName: suggestedName)
-        header {
+        let layout = width < 390 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout())
+        layout {
             HStack {
                 launchFolder(request)
                 Spacer(minLength: 0)
             }
-            HStack(spacing: 14) {
-                launchControls(request, compact: width < 560)
+            HStack(spacing: 10) {
+                Button("Git options", systemImage: "arrow.triangle.branch") {
+                    showGit.toggle()
+                    if !showGit && terminal.launchWorkspace == nil { terminal.launchMode = .current }
+                }
+                .labelStyle(.iconOnly).buttonStyle(.borderless)
+                .foregroundStyle(showGit ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                .help(showGit ? "Hide Git options and clear pending branch changes" : "Show Git options")
+                Button("Open Terminal", systemImage: "terminal") {
+                    Task { await terminal.start(request) }
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(!terminal.canStart || request == nil)
             }
             .fixedSize()
         }
         .disabled(terminal.operation != nil)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 16).padding(.vertical, 10)
         .background { theme.palette?.banner }
         Divider()
-        if terminal.program != .shell {
-            header {
-                Toggle("Observe activity", isOn: $observe).toggleStyle(.checkbox).fixedSize()
-                    .help(AgentActivityView.privacy)
-                    .accessibilityHint(AgentActivityView.privacy)
-                Text(terminal.program.hookSetup).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .font(.callout).disabled(terminal.operation != nil)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 6)
-            Divider()
-        }
-        if terminal.repository != nil || terminal.workspace != nil || terminal.catalogError != nil
-            || issue?.project != nil || !terminal.catalog.mappings.isEmpty
-        {
+        if showGit || terminal.catalogError != nil {
             GitWorkspaceBar(terminal: terminal, project: issue?.project, suggestedName: suggestedName, width: width)
                 .id(terminal.task)
                 .disabled(terminal.operation != nil)
@@ -465,6 +462,7 @@ struct WorkspaceView: View {
                 let tree = terminal.catalog.workspace(for: session)
                 RunningSessionRow(
                     session: session, reading: terminal.reading(session),
+                    reportingTab: terminal.reportingTab(in: session),
                     folder: tree?.repository.name ?? session.directory.lastPathComponent,
                     issueKey: session.task.issueKey(jira: jira.assignedIssues, github: loadedIssues),
                     branch: terminal.sessionBranches[session.id],
@@ -527,28 +525,6 @@ struct WorkspaceView: View {
             Label("Choose a repository in the sidebar", systemImage: "folder")
                 .lineLimit(1).foregroundStyle(.secondary)
         }
-    }
-
-    @ViewBuilder private func launchControls(_ request: TerminalController.LaunchRequest?, compact: Bool) -> some View {
-        let programPicker = Picker("Program", selection: $terminal.program) {
-            ForEach(Program.allCases, id: \.self) { program in
-                Text(program.rawValue).tag(program)
-            }
-        }
-        .labelsHidden()
-        if compact {
-            programPicker.pickerStyle(.menu)
-        } else {
-            programPicker.pickerStyle(.segmented)
-        }
-        Button("Start", systemImage: "play.fill") {
-            let requested = observe
-            observe = false
-            Task { await terminal.start(request, observe: requested) }
-        }
-        .buttonStyle(.borderedProminent)
-        .keyboardShortcut(.return, modifiers: .command)
-        .disabled(!terminal.canStart || request == nil)
     }
 
     private struct ToolbarLabel: LabelStyle {
@@ -670,8 +646,8 @@ struct WorkspaceView: View {
                     .foregroundStyle(.secondary)
             } else {
                 Image(systemName: "terminal").font(.system(size: 32, weight: .light))
-                Text("New \(terminal.program.rawValue) session for \(taskTitle)").font(.headline)
-                Text("Press Command-Return to start, or select an issue in the sidebar.")
+                Text("Terminal for \(taskTitle)").font(.headline)
+                Text("Press Command-Return to open a shell. Run codex or copilot when you’re ready.")
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
@@ -691,8 +667,13 @@ struct WorkspaceView: View {
                 Text(connectionStatus(selected))
                 if terminal.phase == .attached && !narrow {
                     ViewThatFits(in: .horizontal) {
-                        Text("Option-drag to select. Closing detaches.")
-                        Text("Closing detaches")
+                        if let tab = terminal.activeTab(in: selected), tab.agent?.program == .codex,
+                            terminal.reading(tab).state == .listening
+                        {
+                            Text("Review Codex activity hooks in /hooks")
+                        }
+                        Text("Shift-drag to select. Closing the window detaches.")
+                        Text("Shift-drag to select")
                         Color.clear.frame(width: 0, height: 0)
                     }
                 }
@@ -706,7 +687,7 @@ struct WorkspaceView: View {
                 if narrow {
                     Menu("Session Actions", systemImage: "ellipsis.circle") { sessionActions(session) }
                         .labelStyle(.iconOnly).menuStyle(.borderlessButton).fixedSize()
-                        .help("Open in Ghostty or copy the attach command")
+                        .help("Open in Ghostty.app or copy the attach command")
                 } else {
                     sessionActions(session).buttonStyle(.borderless).fixedSize()
                 }
@@ -723,7 +704,7 @@ struct WorkspaceView: View {
     }
 
     @ViewBuilder private func sessionActions(_ session: WorkspaceSession) -> some View {
-        Button("Open in Ghostty") { Task { await terminal.openInGhostty(session) } }
+        Button("Open in Ghostty.app") { Task { await terminal.openInGhostty(session) } }
             .disabled(terminal.operation != nil)
         Button("Copy Attach Command") {
             NSPasteboard.general.clearContents()

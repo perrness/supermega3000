@@ -1,6 +1,6 @@
 import SwiftUI
 
-// Keep one flat collection of WebKit views. Nesting split views by row or
+// Keep one flat collection of Ghostty views. Nesting split views by row or
 // column would recreate a live terminal whenever it moved between them.
 struct TerminalGrid<Launch: View>: View {
     let terminal: TerminalController
@@ -22,6 +22,10 @@ struct TerminalGrid<Launch: View>: View {
                     VStack(spacing: 0) {
                         if split {
                             PaneHeader(terminal: terminal, pane: pane, index: index)
+                            Divider()
+                        }
+                        if let session = terminal.session(in: pane), session.program == .shell, pane.phase == .attached {
+                            TerminalTabBar(terminal: terminal, session: session)
                             Divider()
                         }
                         ZStack {
@@ -215,7 +219,7 @@ private struct PaneChoices: View {
             }
         }
         Divider()
-        Button("New Session", systemImage: "plus") { terminal.newSession(in: pane) }
+        Button("New Session", systemImage: "plus") { Task { await terminal.startRepository(in: pane) } }
     }
 }
 
@@ -241,7 +245,7 @@ private struct PanePlaceholder: View {
                 Menu("Choose Session") { PaneChoices(terminal: terminal, pane: pane) }
                     .fixedSize()
             } else {
-                Button("New Session", systemImage: "plus") { terminal.newSession(in: pane) }
+                Button("New Session", systemImage: "plus") { Task { await terminal.startRepository(in: pane) } }
             }
         }
         .multilineTextAlignment(.center)

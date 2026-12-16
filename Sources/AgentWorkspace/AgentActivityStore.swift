@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 
 enum ObservationMode: String, Sendable {
-    case off, hooks, unsupported, unavailable
+    case off, hooks, terminal, unsupported, unavailable
 }
 
 struct AgentActivityStore: Sendable {
@@ -13,9 +13,11 @@ struct AgentActivityStore: Sendable {
     private static let copilotProgress = ["userPromptTransformed", "postToolUse", "postToolUseFailure"]
     private static let codexTool = "codex-tool"
     private let support: WorkspaceStore
+    let helper: URL?
 
-    init(support: WorkspaceStore) {
+    init(support: WorkspaceStore, helper: URL? = Bundle.main.executableURL) {
         self.support = support
+        self.helper = helper
     }
 
     static func supports(_ program: Program, executable: String, environment: [String: String]) -> Bool {
@@ -92,7 +94,7 @@ struct AgentActivityStore: Sendable {
     }
 
     func prepare(id: UUID, program: Program, now: Date = Date()) throws -> String {
-        guard program != .shell, let executable = Bundle.main.executableURL?.path, executable.hasPrefix("/")
+        guard program != .shell, let executable = helper?.path, executable.hasPrefix("/")
         else { throw LaunchError.observation }
         let flags = try program == .codex ? Self.codexFlags(executable) : nil
         let plugin = try program == .copilot ? Self.copilotPlugin(executable, id: id) : [:]
@@ -114,10 +116,14 @@ struct AgentActivityStore: Sendable {
     }
 
     func read(_ session: WorkspaceSession) throws -> AgentActivity {
-        let folder = try directory(session.id, create: false)
-        let state = try read(folder, id: session.id)
-        guard session.observation == .hooks, state.program == session.program,
-            try folder.read(Self.gap, limit: 1) == nil
+        guard session.observation == .hooks else { throw LaunchError.observation }
+        return try read(id: session.id, program: session.program)
+    }
+
+    func read(id: UUID, program: Program) throws -> AgentActivity {
+        let folder = try directory(id, create: false)
+        let state = try read(folder, id: id)
+        guard state.program == program, try folder.read(Self.gap, limit: 1) == nil
         else { throw LaunchError.observation }
         return state
     }
@@ -147,15 +153,20 @@ struct AgentActivityStore: Sendable {
     }
 
     func retire(_ session: WorkspaceSession) {
-        guard session.observation == .hooks, let folder = try? directory(session.id, create: false) else { return }
+        guard session.observation == .hooks else { return }
+        retire(id: session.id, program: session.program)
+    }
+
+    func retire(id: UUID, program: Program) {
+        guard let folder = try? directory(id, create: false) else { return }
         try? folder.locked {
-            let state = try read(folder, id: session.id)
-            guard state.program == session.program else { return }
-            if state.program == .copilot, let executable = Bundle.main.executableURL?.path {
-                var plugin = try Self.copilotPlugin(executable, id: session.id)
+            let state = try read(folder, id: id)
+            guard state.program == program else { return }
+            if state.program == .copilot, let executable = helper?.path {
+                var plugin = try Self.copilotPlugin(executable, id: id)
                 // A pane started before the progress hooks were added may outlive the upgrade.
                 if try folder.read("hooks.json", limit: 64 * 1024) != plugin["hooks.json"] {
-                    plugin = try Self.copilotPlugin(executable, id: session.id, progress: false)
+                    plugin = try Self.copilotPlugin(executable, id: id, progress: false)
                 }
                 for (name, expected) in plugin { try folder.remove(name, matching: expected) }
             }

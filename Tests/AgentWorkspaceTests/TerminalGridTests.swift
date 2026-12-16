@@ -1,6 +1,5 @@
 import SwiftUI
 import Testing
-import WebKit
 
 @testable import AgentWorkspace
 
@@ -30,7 +29,7 @@ import WebKit
 @MainActor
 @Suite(.serialized, .enabled(if: PrivateTmux.available, "Requires tmux on PATH"))
 struct TerminalGridTests {
-    @Test func clicksRouteKeystrokesAndPreserveWebViewsAcrossLayoutsAndReview() async throws {
+    @Test func clicksRouteKeystrokesAndPreserveTerminalViewsAcrossLayoutsAndReview() async throws {
         _ = NSApplication.shared
         let tmux = try PrivateTmux()
         defer { tmux.cleanup() }
@@ -71,7 +70,6 @@ struct TerminalGridTests {
         let displays = terminal.panes.compactMap(\.display)
         try #require(displays.count == 4 && displays[0] === original)
         for index in [3, 1, 2, 0] { terminal.resume(terminal.sessions[index]) }
-        for display in displays { _ = try await display.evaluateJavaScript("document.readyState") }
         #expect(terminal.display === original && original.hasKeyboardFocus)
         let keys: [(String, UInt16)] = [("a", 0), ("b", 11), ("c", 8), ("d", 2)]
         for index in [1, 3, 0, 2] {

@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 // One lifetime for the renderer and its PTY. Moving a pane keeps both. Replacing
-// it creates a new ID so a late WebKit message can never reach the next client.
+// it creates a new ID so a late Ghostty message can never reach the next client.
 @MainActor
 @Observable
 final class TerminalPane: Identifiable {
