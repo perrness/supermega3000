@@ -294,7 +294,7 @@ struct WorkspaceView: View {
             }
             if !reviewing {
                 Divider()
-                statusBar(narrow: width < 450)
+                statusBar(width: width)
             }
         }
         .background { palette.base }
@@ -722,8 +722,9 @@ struct WorkspaceView: View {
         }
     }
 
-    private func statusBar(narrow: Bool) -> some View {
-        HStack(spacing: 12) {
+    private func statusBar(width: CGFloat) -> some View {
+        let narrow = width < 560
+        return HStack(spacing: narrow ? 8 : 12) {
             if let operation = terminal.operation {
                 Text("\(operation.rawValue)...")
             } else if terminal.needsReload {
@@ -737,7 +738,8 @@ struct WorkspaceView: View {
                     }
                     Text(connectionStatus(selected)).fontWeight(.medium)
                 }
-                if terminal.phase == .attached && !narrow {
+                .layoutPriority(1)
+                if terminal.phase == .attached && width >= 340 {
                     let reading = terminal.reading(selected)
                     ViewThatFits(in: .horizontal) {
                         if reading.indicator != .quiet {
@@ -764,7 +766,7 @@ struct WorkspaceView: View {
                 }
             }
             if let size = terminal.size, terminal.phase == .attached {
-                Text("\(size.columns) x \(size.rows)").monospacedDigit()
+                Text("\(size.columns) x \(size.rows)").monospacedDigit().fixedSize()
             }
         }
         .font(.caption)
