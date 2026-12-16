@@ -3,8 +3,8 @@
 ## Decision
 
 Use a SwiftPM macOS executable, SwiftUI `NavigationSplitView`, AppKit repository
-selection and one visible `WKWebView` hosted by `NSViewRepresentable`. Swift owns
-launch decisions, the PTY, errors and controls. Only the terminal surface is
+selection and up to four `WKWebView` instances hosted by `NSViewRepresentable`.
+Swift owns launch decisions, PTYs, errors and controls. Only the terminal surface is
 web-rendered. No local server, runtime asset downloads, Node runtime for the
 app, or JavaScript application framework.
 
@@ -16,7 +16,7 @@ constraints. No private frameworks, custom emulator or external terminal
 installation are used for rendering.
 
 ```
-SwiftUI window -> one terminal controller
+SwiftUI window -> one terminal controller -> 1–4 independent terminal panes
                      |                          local machine
     WKWebView        |       Darwin PTY         isolated tmux server
     xterm.js  <->  Swift  <->  tmux client  <->  pane PTY  <->  shell or CLI
@@ -454,13 +454,22 @@ the selected session. Restart validates the original launch inputs before
 Stop and creates a new UUID. This is not transactional: a subsequent spawn
 failure is surfaced, never retried or treated as conversation recovery.
 
-`TerminalController` scopes each attachment to a new connection ID, even
-when returning to the same session. SwiftUI keys the WebKit view by that ID.
-Reloading local assets costs a page load, but queued writes and clipboard
-calls stay on the old xterm instance. Check the ID at async boundaries and
-on input, geometry, display failure, render and exit callbacks. Refit and
-focus the new view before attaching. Only the current client can update the
-visible connection.
+`TerminalController` holds up to four `TerminalPane` instances. Each has
+its own connection ID, display, size, phase and PTY client. `TerminalGrid`
+positions one flat collection keyed by connection ID. Moving or resizing
+a pane keeps its renderer and client. A sidebar selection focuses an open
+session, while selecting it from another pane's menu swaps their positions.
+Single and Review hide the other displays and suspend their resize observers
+until the grid returns. Removing a pane disconnects only its client.
+
+Mouse-down selects the pane and moves the native keyboard responder before
+WebKit handles the event. Only the active pane can request keyboard focus
+when loading. Session actions and checkout context follow that selection.
+Input, automatic terminal replies, output, geometry, failure and exit
+callbacks use the originating connection ID independently of focus. Replacing
+or reattaching a session creates a fresh ID and xterm instance so queued
+work cannot reach a replacement. Discovery reconciles all panes, including
+hidden ones, without restarting a missing process.
 
 `PTYClient` waits for both the child's exit and output drain. tmux's default
 pane cleanup also applies to nonzero exits; retaining failed panes can leave a

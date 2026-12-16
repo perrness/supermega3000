@@ -37,7 +37,7 @@ struct RunningSessionRow: View {
             .help(session.nameAndProgram)
             Button("Rename Session", systemImage: "pencil", action: editName)
                 .labelStyle(.iconOnly).buttonStyle(.borderless).help("Rename Session")
-                .opacity(hovering || attachedHere ? 1 : 0)
+                .opacity(hovering || prominence == .increased ? 1 : 0)
         }
     }
 

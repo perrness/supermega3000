@@ -52,10 +52,10 @@ final class WorkspaceDelegate: NSObject, NSApplicationDelegate {
 
     func edit(_ action: Selector, in window: NSWindow?) {
         guard let window, window.attachedSheet == nil, let responder = window.firstResponder else { return }
-        if let display = terminal.display, display.window === window,
-            let focused = responder as? NSView, focused.isDescendant(of: display)
+        if let pane = terminal.panes.first(where: { $0.display?.hasKeyboardFocus == true }),
+            let display = pane.display, display.window === window
         {
-            guard terminal.phase == .attached, !display.isHidden else { return }
+            guard pane.phase == .attached, !display.isHidden else { return }
             switch action {
             case #selector(NSText.copy(_:)): display.copySelection()
             case #selector(NSText.paste(_:)): display.pasteText()
@@ -93,6 +93,6 @@ final class WorkspaceDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        terminal.detach()
+        terminal.detachAll()
     }
 }

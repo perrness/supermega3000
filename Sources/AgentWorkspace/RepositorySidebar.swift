@@ -9,10 +9,9 @@ struct RepositorySelector: View {
             HStack {
                 Text("Repository").font(.caption.weight(.medium)).foregroundStyle(.secondary)
                 Spacer()
-                if let task = terminal.repositoryTask {
+                if terminal.repositoryTask != nil {
                     Button("New Session", systemImage: "plus") {
-                        terminal.select(task)
-                        terminal.launchMode = .current
+                        terminal.newSession()
                     }
                     .controlSize(.small).buttonStyle(.borderless).keyboardShortcut("n")
                     .help("Open launch controls for the main checkout (⌘N)")

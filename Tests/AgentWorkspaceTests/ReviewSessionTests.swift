@@ -23,7 +23,7 @@ struct ReviewSessionTests {
         environment["PATH"] = fixture.root.path + ":" + (environment["PATH"] ?? "")
         let input = tmux.folder.appendingPathComponent("input")
         let terminal = TerminalController(manager: fixture.manager(environment: environment))
-        defer { terminal.detach() }
+        defer { terminal.detachAll() }
         await terminal.selectRepository(at: fixture.repository)
         terminal.program = program
         let reference = "Sources/Editor.swift:2-4 (working tree)"
@@ -31,8 +31,7 @@ struct ReviewSessionTests {
         func detail(reviewing: Bool, panel: Bool = true) -> some View {
             WorkspaceSplitView(selection: "workflow", hideInspector: reviewing) { _ in
                 ReviewSplitView(reviewing: reviewing, showSession: panel) { _, hidden in
-                    TerminalView(terminal: terminal, connectionID: terminal.connectionID, hidden: hidden)
-                        .id(terminal.connectionID)
+                    TerminalGrid(terminal: terminal, reviewing: reviewing, hidden: hidden) { Text("Launch") }
                 } review: {
                     Text("Review")
                 }
@@ -107,6 +106,23 @@ struct ReviewSessionTests {
         #expect(terminal.reviewChat != nil && terminal.connectionID != connection)
         #expect(try await !chat.insert(reference))
         #expect(try Data(contentsOf: input) == expected)
+
+        // A different focused session invalidates an insertion even while the
+        // original agent and its renderer are still live in the same grid.
+        let agent = terminal.activePane
+        let reconnected = try #require(terminal.reviewChat)
+        let repository = try #require(terminal.repository)
+        let shell = try await terminal.manager.start(
+            task: session.task, program: .shell, plan: .checkout(repository), size: tmux.size)
+        await terminal.refresh()
+        terminal.toggleSplit()
+        try await wait { terminal.pane(showing: shell)?.phase == .attached }
+        terminal.resume(shell)
+        #expect(terminal.reviewChat == nil && agent.phase == .attached)
+        #expect(try await !reconnected.insert(reference))
+        terminal.focus(agent)
+        #expect(try await reconnected.insert(reference))
+        try await wait { (try? Data(contentsOf: input)) == expected + Data("[\(reference)] ".utf8) }
     }
 
     @Test func shellSessionDoesNotAcceptReviewReferences() async throws {

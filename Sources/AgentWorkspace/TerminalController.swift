@@ -7,6 +7,7 @@ final class TerminalController {
     enum Phase { case idle, connecting, attached }
     enum LaunchMode { case current, switchBranch, branch, worktree }
     struct LaunchRequest: Equatable {
+        let paneID: UUID
         let task: WorkspaceTask
         let program: Program
         let suggestedName: String?
@@ -45,23 +46,55 @@ final class TerminalController {
     private(set) var task: WorkspaceTask = .explore
     private(set) var sessions: [WorkspaceSession] = []
     private var activity: [UUID: AgentReading] = [:]
-    private(set) var selectedID: UUID?
-    private(set) var phase = Phase.idle
-    private(set) var operation: Operation?
-    private(set) var connectionID = UUID()
-    private(set) var size: TerminalSize?
-    private(set) var needsReload = false
+    private(set) var panes = [TerminalPane()]
+    private(set) var activeIndex = 0
+    private(set) var isSplit = false
+    private var operationIndex: Int?
+    private(set) var operation: Operation? {
+        didSet {
+            operationIndex = operation == nil ? nil : activeIndex
+            if operation == nil && refreshPending {
+                refreshPending = false
+                Task { await refresh() }
+            }
+        }
+    }
     var errorMessage: String?
 
-    @ObservationIgnored weak var display: TerminalDisplay?
-    @ObservationIgnored private var client: PTYClient?
     let manager: SessionManager
     private var refreshID: UUID?
+    @ObservationIgnored private var refreshPending = false
     @ObservationIgnored private let opened = Date()
     @ObservationIgnored private var observedSince: [UUID: Date] = [:]
     @ObservationIgnored private var activityRequest: UUID?
 
-    var selected: WorkspaceSession? { sessions.first { $0.id == selectedID } }
+    // Shared launch, workflow, review and session actions follow the focused pane.
+    var activePane: TerminalPane { panes[activeIndex] }
+    var selectedID: UUID? { activePane.sessionID }
+    var selected: WorkspaceSession? { session(in: activePane) }
+    var connectionID: UUID { activePane.id }
+    var phase: Phase { activePane.phase }
+    var size: TerminalSize? { activePane.size }
+    var display: TerminalDisplay? { activePane.display }
+    var needsReload: Bool { activePane.needsReload }
+
+    func session(in pane: TerminalPane) -> WorkspaceSession? {
+        sessions.first { $0.id == pane.sessionID }
+    }
+
+    func pane(for connectionID: UUID) -> TerminalPane? {
+        panes.first { $0.id == connectionID }
+    }
+
+    func pane(showing session: WorkspaceSession) -> TerminalPane? {
+        panes.first { $0.sessionID == session.id }
+    }
+
+    func operation(in pane: TerminalPane) -> Operation? {
+        guard let index = operationIndex, panes.indices.contains(index), panes[index] === pane else { return nil }
+        return operation
+    }
+
     var workflowStep: WorkflowStep? {
         if let selected { return selected.workflowStep }
         return nextWorkflowStep
@@ -186,6 +219,10 @@ final class TerminalController {
             let saved = try await manager.selectRepository(at: url, expecting: saved)
             let changed = saved.activeRepository != repository
             applyCatalog(saved)
+            guard operationIndex == activeIndex else {
+                operation = nil
+                return
+            }
             activate(saved.activeRepository)
             operation = nil
             if changed { select(task.isJira ? contextualTask(task) : repositoryTask ?? .explore) }
@@ -251,7 +288,7 @@ final class TerminalController {
         else { return }
         await gitOperation(change.fetchOrigin == nil ? .switching : .updating) {
             try await manager.switchBranch(change)
-            launchMode = .current
+            if operationIndex == activeIndex { launchMode = .current }
             return change.current == change.base ? "Up to date with origin/\(change.branch)"
                 : "Switched to \(change.branch)"
         }
@@ -270,7 +307,7 @@ final class TerminalController {
             notice = nil
         }
         await refreshCheckout()
-        gitNotice = notice
+        if operationIndex == activeIndex { gitNotice = notice }
         operation = nil
     }
 
@@ -293,16 +330,21 @@ final class TerminalController {
     }
 
     func refresh() async {
-        guard operation == nil else { return }
+        // A client can exit while another pane is starting or changing Git state.
+        guard operation == nil else {
+            refreshPending = true
+            return
+        }
         let request = UUID()
         refreshID = request
         defer { if request == refreshID { refreshID = nil } }
         do {
             let live = try await manager.discover(previous: sessions)
             guard request == refreshID else { return }
-            if let selected, !live.contains(where: selected.matches) {
-                if phase != .idle { detach() }
-                selectedID = nil
+            for (index, pane) in panes.enumerated() {
+                if let session = session(in: pane), !live.contains(where: session.matches) {
+                    replacePane(at: index, with: TerminalPane())
+                }
             }
             for old in sessions
             where old.observation == .hooks
@@ -373,28 +415,128 @@ final class TerminalController {
         }
     }
 
-    func select(_ task: WorkspaceTask) {
+    func toggleSplit() {
         guard operation == nil else { return }
-        if selectedID != nil { detach() }
-        if task.repositoryID != nil { restoreContext(for: task) }
-        self.task = task.repositoryID == nil ? contextualTask(task) : task
-        resetLaunch()
-        selectedID = nil
-        if !needsReload { errorMessage = nil }
+        if isSplit {
+            isSplit = false
+        } else {
+            let initialCount = min(4, max(2, sessions.count))
+            setPaneCount(panes.count == 1 ? initialCount : panes.count)
+        }
     }
 
-    func resume(_ session: WorkspaceSession) {
-        guard operation == nil, sessions.contains(where: session.matches),
-            selectedID != session.id || phase == .idle
+    func setPaneCount(_ count: Int) {
+        guard operation == nil, (2...4).contains(count) else { return }
+        let firstSplit = panes.count == 1
+        isSplit = true
+        // Prefer to drop empty slots, and always keep the focused client.
+        while panes.count > count {
+            let candidates = panes.indices.filter { $0 != activeIndex }
+            guard let index = candidates.last(where: { panes[$0].sessionID == nil }) ?? candidates.last else { return }
+            closePane(panes[index])
+        }
+        while panes.count < count { panes.append(TerminalPane()) }
+        let available = sessions.filter { pane(showing: $0) == nil }
+        let empty = panes.indices.filter { panes[$0].sessionID == nil && (firstSplit || $0 != activeIndex) }
+        for (index, session) in zip(empty, available) {
+            show(session, at: index)
+        }
+    }
+
+    func closePane(_ pane: TerminalPane) {
+        guard operation == nil, isSplit, let index = panes.firstIndex(where: { $0 === pane }) else { return }
+        let closingActive = index == activeIndex
+        disconnect(pane)
+        if index < activeIndex || activeIndex == panes.count - 1 { activeIndex -= 1 }
+        panes.remove(at: index)
+        if panes.count == 1 { isSplit = false }
+        if closingActive {
+            if let selected { follow(selected) }
+            focus(activePane)
+        }
+    }
+
+    func focus(_ pane: TerminalPane, keyboard: Bool = true) {
+        guard operation == nil || pane.phase == .attached, let index = panes.firstIndex(where: { $0 === pane })
         else { return }
-        detach()
+        if index != activeIndex {
+            activatePane(at: index)
+            if let selected { follow(selected) }
+        }
+        if keyboard && phase == .attached { display?.focusTerminal() }
+    }
+
+    private func activatePane(at index: Int) {
+        activeIndex = index
+        // An empty or still-loading pane has no responder of its own yet.
+        for pane in panes where pane !== activePane { pane.display?.releaseKeyboard() }
+    }
+
+    private func follow(_ session: WorkspaceSession) {
         restoreContext(for: session.task)
         task = session.task
         resetLaunch()
-        selectedID = session.id
-        guard !needsReload else { return }
         errorMessage = nil
-        phase = .connecting
+    }
+
+    private var openPane: TerminalPane {
+        if isSplit && selectedID != nil, let empty = panes.first(where: { $0.sessionID == nil }) { return empty }
+        return activePane
+    }
+
+    func newSession(in pane: TerminalPane? = nil) {
+        guard operation == nil else { return }
+        let source = pane.flatMap { session(in: $0) }.flatMap { catalog.repository(for: $0.task) }
+        select(source.map(WorkspaceTask.init(repository:)) ?? repositoryTask ?? .explore, in: pane)
+        launchMode = .current
+    }
+
+    func select(_ task: WorkspaceTask, in target: TerminalPane? = nil) {
+        let destination = target ?? openPane
+        guard operation == nil, let index = panes.firstIndex(where: { $0 === destination }) else { return }
+        activatePane(at: index)
+        if selectedID != nil { replacePane(at: index, with: TerminalPane()) }
+        if task.repositoryID != nil { restoreContext(for: task) }
+        self.task = task.repositoryID == nil ? contextualTask(task) : task
+        resetLaunch()
+        if !needsReload { errorMessage = nil }
+    }
+
+    // Sidebar selections focus an existing pane. An explicit destination swaps
+    // the two panes if the requested session is already on screen.
+    func resume(_ session: WorkspaceSession, in target: TerminalPane? = nil) {
+        guard operation == nil, sessions.contains(where: session.matches) else { return }
+        let existing = pane(showing: session)
+        let destination = target ?? existing ?? openPane
+        guard let index = panes.firstIndex(where: { $0 === destination }) else { return }
+        if let existing, existing !== destination, let source = panes.firstIndex(where: { $0 === existing }) {
+            panes.swapAt(index, source)
+        }
+        activatePane(at: index)
+        show(session, at: index)
+        if phase == .attached { display?.focusTerminal() }
+    }
+
+    private func show(_ session: WorkspaceSession, at index: Int) {
+        if panes[index].sessionID != session.id || panes[index].phase == .idle {
+            replacePane(at: index, with: TerminalPane(sessionID: session.id, connecting: true))
+        }
+        if activeIndex == index { follow(session) }
+    }
+
+    private func replacePane(at index: Int, with replacement: TerminalPane) {
+        disconnect(panes[index])
+        panes[index] = replacement
+    }
+
+    private func disconnect(_ pane: TerminalPane) {
+        if pane.phase == .attached { updateClients(for: pane, by: -1) }
+        pane.detach()
+    }
+
+    private func updateClients(for pane: TerminalPane, by delta: Int) {
+        guard let index = sessions.firstIndex(where: { $0.id == pane.sessionID }) else { return }
+        sessions[index].clients = max(0, sessions[index].clients + delta)
     }
 
     func markWorkflowStep(_ step: WorkflowStep?, task: WorkspaceTask, sessionID: UUID?) async {
@@ -430,7 +572,8 @@ final class TerminalController {
     func launchRequest(suggestedName: String? = nil) -> LaunchRequest? {
         guard let plan = try? plan(suggestedName: suggestedName) else { return nil }
         return LaunchRequest(
-            task: task, program: program, suggestedName: suggestedName, plan: plan, workflowStep: nextWorkflowStep)
+            paneID: connectionID, task: task, program: program, suggestedName: suggestedName,
+            plan: plan, workflowStep: nextWorkflowStep)
     }
 
     func start(_ request: LaunchRequest?, observe: Bool = false) async {
@@ -457,6 +600,9 @@ final class TerminalController {
 
     private func launch(_ action: Launch, observe: Bool) async {
         guard canLaunch, let size else { return }
+        // Layout edits are disabled during the operation, but the user can
+        // still respond in a different terminal while a launch is in flight.
+        let destination = activeIndex
         refreshID = nil
         errorMessage = nil
         do {
@@ -476,12 +622,12 @@ final class TerminalController {
                 if case .branch = request.plan { await refreshCheckout() }
             }
             sessions.append(live)
+            if panes.indices.contains(destination) { show(live, at: destination) }
             operation = nil
-            resume(live)
         } catch {
             if case .start(let request) = action {
                 await reloadWorkspaces()
-                if case .branch(let change) = request.plan, change.newName != nil,
+                if activeIndex == destination, case .branch(let change) = request.plan, change.newName != nil,
                     checkout?.current?.name == change.branch
                 {
                     launchMode = .current
@@ -500,8 +646,9 @@ final class TerminalController {
         errorMessage = nil
         do {
             try await manager.stop(session)
-            detach()
-            selectedID = nil
+            if let index = panes.firstIndex(where: { $0.sessionID == session.id }) {
+                replacePane(at: index, with: TerminalPane())
+            }
             remove(session)
             operation = nil
         } catch {
@@ -514,79 +661,73 @@ final class TerminalController {
     func connect(
         _ id: UUID, size: TerminalSize, render: @escaping (Data) async throws -> Void
     ) async {
-        guard id == connectionID, phase == .connecting, let session = selected else { return }
-        self.size = size
+        guard let pane = pane(for: id), pane.phase == .connecting, let session = session(in: pane) else { return }
+        pane.resize(to: size)
         do {
             let process = try await manager.attachment(to: session)
-            guard id == connectionID, phase == .connecting else { return }
-            client = try PTYClient(
-                process: process, size: self.size ?? size,
+            guard pane.phase == .connecting else { return }
+            try pane.attach(
+                process, size: size,
                 render: { [weak self] bytes in
-                    guard self?.connectionID == id else { return }
+                    guard self?.pane(for: id) != nil else { return }
                     try await render(bytes)
                 },
                 completion: { [weak self] result in self?.clientExited(result, for: id) })
-            phase = .attached
-            updateClients(by: 1)
+            updateClients(for: pane, by: 1)
         } catch {
-            guard id == connectionID else { return }
-            detach()
-            errorMessage = error.localizedDescription
+            guard pane.phase == .connecting else { return }
+            detach(pane, failure: error.localizedDescription)
             await refresh()
         }
     }
 
     func detach() {
-        if phase == .attached { updateClients(by: -1) }
-        connectionID = UUID()
-        client?.detach()
-        client = nil
-        display = nil
-        size = nil
-        phase = .idle
+        detach(activePane)
+    }
+
+    private func detach(_ pane: TerminalPane, failure: String? = nil, needsReload: Bool = false) {
+        guard let index = panes.firstIndex(where: { $0 === pane }) else { return }
+        replacePane(at: index, with: TerminalPane(sessionID: pane.sessionID, needsReload: needsReload, failure: failure))
+    }
+
+    func detachAll() {
+        for pane in panes { disconnect(pane) }
+        activeIndex = 0
+        panes = [TerminalPane()]
+        isSplit = false
     }
 
     func send(_ bytes: Data, for id: UUID) {
-        guard id == connectionID else { return }
-        client?.send(bytes)
+        pane(for: id)?.send(bytes)
     }
 
     func resize(to newSize: TerminalSize, for id: UUID) {
-        guard id == connectionID, size != newSize else { return }
-        size = newSize
-        client?.resize(to: newSize)
+        pane(for: id)?.resize(to: newSize)
     }
 
     func rendererFailed(for id: UUID) {
-        guard id == connectionID else { return }
-        detach()
-        needsReload = true
-        errorMessage = "The terminal display stopped. Reload it, then resume the session."
+        guard let pane = pane(for: id) else { return }
+        detach(pane, needsReload: true)
     }
 
-    func reload() {
-        needsReload = false
-        errorMessage = nil
+    func reload(_ pane: TerminalPane) {
+        guard pane.needsReload, let index = panes.firstIndex(where: { $0 === pane }) else { return }
+        replacePane(at: index, with: TerminalPane(sessionID: pane.sessionID, connecting: pane.sessionID != nil))
     }
 
     func clientExited(_ result: Result<Int32, Error>, for id: UUID) {
-        guard id == connectionID else { return }
-        detach()
-        guard operation == nil else { return }
+        guard let pane = pane(for: id) else { return }
+        let failure: String?
         switch result {
         case .success(let status) where status != 0:
-            errorMessage = "The tmux client exited with status \(status)."
+            failure = "The tmux client exited with status \(status)."
         case .failure(let error):
-            errorMessage = "Terminal disconnected: \(error.localizedDescription)"
+            failure = "Terminal disconnected: \(error.localizedDescription)"
         default:
-            break
+            failure = nil
         }
+        detach(pane, failure: failure)
         Task { await refresh() }
-    }
-
-    private func updateClients(by delta: Int) {
-        guard let index = sessions.firstIndex(where: { $0.id == selectedID }) else { return }
-        sessions[index].clients = max(0, sessions[index].clients + delta)
     }
 
     func openInGhostty(

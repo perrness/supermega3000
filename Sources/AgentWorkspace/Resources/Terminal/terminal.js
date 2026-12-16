@@ -33,6 +33,15 @@ const container = document.getElementById("terminal");
 term.loadAddon(fit);
 term.open(container);
 
+// The outer margin is also a valid place to click to start typing.
+document.addEventListener("mousedown", event => {
+    if (!term.element.contains(event.target)) {
+        event.preventDefault();
+        term.focus();
+    }
+}, true);
+term.textarea.addEventListener("focus", () => send({ type: "focus" }));
+
 term.onData(data => send({ type: "input", data }));
 term.onBinary(data => send({ type: "binary", data: btoa(data) }));
 
@@ -53,18 +62,29 @@ function fitTerminal() {
     fit.fit();
     send({ type: "size", columns: term.cols, rows: term.rows });
 }
-new ResizeObserver(fitTerminal).observe(container);
+const resizeObserver = new ResizeObserver(fitTerminal);
+resizeObserver.observe(container);
 document.fonts.ready.then(fitTerminal);
+
+// A hidden pane keeps rendering at its last PTY size while Review or a
+// maximized terminal uses the available space.
+function setTerminalVisible(visible) {
+    if (visible) {
+        resizeObserver.observe(container);
+        fitTerminal();
+    } else {
+        resizeObserver.disconnect();
+    }
+}
 
 function setTerminalTheme(themeName) {
     document.documentElement.dataset.theme = themeName;
     term.options.theme = theme();
 }
 
-function startTerminal(isAgent, focus) {
+function startTerminal(isAgent) {
     agentInput = isAgent;
     fitTerminal();
-    if (focus) term.focus();
     return [term.cols, term.rows];
 }
 

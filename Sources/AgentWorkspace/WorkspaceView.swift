@@ -22,6 +22,7 @@ struct WorkspaceView: View {
     @Environment(\.scenePhase) private var scenePhase
     @ViewState private var confirmation: Confirmation?
     @ViewState private var showIssue = false
+    @ViewState private var showSessionDetails = false
     @ViewState private var showWorkflow = false
     @ViewState private var workflowFiles: [Selection: WorkflowMarkdown] = [:]
     @ViewState private var reviewing = false
@@ -123,6 +124,25 @@ struct WorkspaceView: View {
                     Button("Back to Terminal", systemImage: "terminal") { reviewing = false }
                         .labelStyle(.titleAndIcon)
                 } else {
+                    Button(terminal.isSplit ? "Single" : "Split",
+                        systemImage: terminal.isSplit ? "rectangle" : "rectangle.split.2x1") {
+                        terminal.toggleSplit()
+                    }
+                    .keyboardShortcut("d")
+                    .labelStyle(.titleAndIcon)
+                    .help(terminal.isSplit ? "Show only the selected terminal (⌘D)" : "Show up to four sessions (⌘D)")
+                    .disabled(terminal.operation != nil)
+                    if terminal.isSplit {
+                        let count = Binding(get: { terminal.panes.count }, set: { terminal.setPaneCount($0) })
+                        Picker("Panes", selection: count) {
+                            ForEach(2...4, id: \.self) { count in
+                                Text("\(count)").tag(count).accessibilityLabel("\(count) panes")
+                            }
+                        }
+                        .labelsHidden().pickerStyle(.segmented).fixedSize()
+                        .help("Number of terminal panes")
+                        .disabled(terminal.operation != nil)
+                    }
                     Button("Workflow", systemImage: "sidebar.right") { showWorkflow.toggle() }
                         .labelStyle(.titleAndIcon).help("Browse prompts, mark a stage or read Markdown")
                     Button("Review", systemImage: "doc.text.magnifyingglass") {
@@ -159,13 +179,18 @@ struct WorkspaceView: View {
         .task { await jira.restore() }
         .task { await workflows.refreshTasks() }
         .onChange(of: terminal.program) { observe = false }
-        .onChange(of: terminal.selectedID) { observe = false }
+        .onChange(of: terminal.selectedID) {
+            observe = false
+            showSessionDetails = false
+        }
         .onChange(of: terminal.sessions.map(\.id)) { previous, current in
             for id in previous where !current.contains(id) { workflowFiles[.session(id)] = nil }
-            if let id = terminal.selectedID, !previous.contains(id),
-                let file = workflowFiles.removeValue(forKey: .task(terminal.task))
+            for session in terminal.sessions
+            where !previous.contains(session.id) && terminal.pane(showing: session) != nil
             {
-                workflowFiles[.session(id)] = file
+                if let file = workflowFiles.removeValue(forKey: .task(session.task)) {
+                    workflowFiles[.session(session.id)] = file
+                }
             }
         }
         .onChange(of: terminal.task, initial: true) { _, task in
@@ -236,6 +261,8 @@ struct WorkspaceView: View {
     private func terminalPane(width: CGFloat, hidden: Bool) -> some View {
         let narrow = width < 450
         let compact = width < 560
+        // Keep the grid stationary when focus moves between shells, agents and issues.
+        let details = !terminal.isSplit || terminal.selected == nil || showSessionDetails
         let header =
             narrow ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 14))
         return VStack(spacing: 0) {
@@ -251,6 +278,15 @@ struct WorkspaceView: View {
                             Label(selected.directory.path, systemImage: "folder")
                                 .lineLimit(1).truncationMode(.middle).help(selected.directory.path)
                             Spacer(minLength: 0)
+                            if terminal.isSplit, selected.program != .shell || selected.worktreeID != nil
+                                || issue != nil || githubIssue != nil
+                            {
+                                Button("Session Details", systemImage: showSessionDetails ? "info.circle.fill" : "info.circle") {
+                                    showSessionDetails.toggle()
+                                }
+                                .labelStyle(.iconOnly).buttonStyle(.borderless)
+                                .help("Show activity, worktree or issue details for this session")
+                            }
                         }
                         HStack(spacing: compact ? 8 : 14) { sessionControls(selected) }
                             .controlSize(compact ? .small : .regular).fixedSize()
@@ -271,7 +307,7 @@ struct WorkspaceView: View {
                 .padding(.vertical, 10)
                 .background { theme.palette?.banner }
                 Divider()
-                if let session = terminal.selected, session.program != .shell {
+                if let session = terminal.selected, details, session.program != .shell {
                     AgentActivityView(session: session, reading: terminal.reading(session))
                         .id(session.id)
                         .padding(.horizontal, 16)
@@ -290,7 +326,7 @@ struct WorkspaceView: View {
                     .padding(.vertical, 6)
                     Divider()
                 }
-                if (terminal.selected == nil
+                if details, (terminal.selected == nil
                     && (terminal.repository != nil || terminal.workspace != nil
                         || terminal.catalogError != nil || issue?.project != nil || !terminal.catalog.mappings.isEmpty))
                     || (terminal.workspace != nil && terminal.selected?.worktreeID == terminal.workspace?.id)
@@ -302,7 +338,7 @@ struct WorkspaceView: View {
                     .disabled(terminal.operation != nil)
                     Divider()
                 }
-                if let key = issue?.key ?? githubIssue?.key, terminal.selected != nil {
+                if details, let key = issue?.key ?? githubIssue?.key, terminal.selected != nil {
                     HStack {
                         Text(verbatim: key).bold().lineLimit(1)
                         Text(verbatim: issue?.summary ?? githubIssue?.title ?? "").lineLimit(1)
@@ -319,18 +355,12 @@ struct WorkspaceView: View {
                 }
             }
             if let error = terminal.errorMessage { errorBar(error) }
-            if terminal.needsReload {
-                emptyTerminal
-            } else {
-                TerminalView(terminal: terminal, connectionID: terminal.connectionID, hidden: hidden)
-                    .id(terminal.connectionID)
-                    .overlay {
-                        if issue != nil || githubIssue != nil, terminal.selected == nil, terminal.operation == nil {
-                            issueDetails
-                        } else if terminal.phase != .attached {
-                            emptyTerminal
-                        }
-                    }
+            TerminalGrid(terminal: terminal, reviewing: reviewing, hidden: hidden) {
+                if issue != nil || githubIssue != nil, terminal.operation == nil {
+                    issueDetails
+                } else {
+                    emptyTerminal
+                }
             }
             if !reviewing {
                 Divider()
@@ -508,7 +538,7 @@ struct WorkspaceView: View {
                     session: session, reading: terminal.reading(session),
                     context: session.task.isRepository ? folder : "\(taskLabel(session.task)) · \(folder)",
                     connection: connectionStatus(session),
-                    attachedHere: session.id == terminal.selectedID && terminal.phase == .attached
+                    attachedHere: terminal.pane(showing: session)?.phase == .attached
                 ) { name in
                     Task { await terminal.rename(session, to: name) }
                 }
@@ -531,10 +561,12 @@ struct WorkspaceView: View {
     }
 
     private func connectionStatus(_ session: WorkspaceSession) -> String {
-        if terminal.selectedID == session.id {
-            if terminal.phase == .connecting { return "Connecting..." }
-            if terminal.phase == .attached {
-                return session.clients > 1 ? "Attached here + \(session.clients - 1)" : "Attached here"
+        if let index = terminal.panes.firstIndex(where: { $0.sessionID == session.id }) {
+            let pane = terminal.panes[index]
+            if pane.phase == .connecting { return "Connecting..." }
+            if pane.phase == .attached {
+                let location = terminal.isSplit ? "Pane \(index + 1)" : "Attached here"
+                return session.clients > 1 ? "\(location) + \(session.clients - 1)" : location
             }
         }
         if session.clients == 0 { return "Detached" }
@@ -593,15 +625,9 @@ struct WorkspaceView: View {
 
     private var emptyTerminal: some View {
         VStack(spacing: 10) {
-            if terminal.needsReload {
-                Text("Terminal display unavailable")
-                Button("Reload Terminal") { terminal.reload() }
-            } else if terminal.operation != nil || terminal.phase == .connecting {
+            if terminal.operation != nil {
                 ProgressView().controlSize(.small)
-                Text("\(terminal.operation?.rawValue ?? "Connecting")...")
-            } else if let selected = terminal.selected {
-                Text("\(selected.nameAndProgram) - \(connectionStatus(selected))").font(.headline)
-                Text("Resume to reconnect to this session.").foregroundStyle(.secondary)
+                Text("\(terminal.operation?.rawValue ?? "Starting")...")
             } else if terminal.repository == nil {
                 ContentUnavailableView(
                     "Choose a repository", systemImage: "folder",

@@ -9,6 +9,17 @@ enum Assets {
 
 @MainActor
 final class TerminalDisplay: WKWebView {
+    var activatePane: (() -> Bool)?
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        // Switch responders synchronously, before WebKit processes the click. A
+        // different page may still have a focused textarea in its own document.
+        guard !isHidden, window?.attachedSheet == nil, activatePane?() == true else { return }
+        super.mouseDown(with: event)
+    }
+
     var theme = WorkspaceTheme.system {
         didSet {
             if theme != oldValue && url != nil && !isLoading { applyAppearance() }
@@ -39,13 +50,33 @@ final class TerminalDisplay: WKWebView {
         }
     }
 
-    func prepare(for program: Program) async throws -> TerminalSize {
+    var hasKeyboardFocus: Bool {
+        (window?.firstResponder as? NSView)?.isDescendant(of: self) == true
+    }
+
+    func releaseKeyboard() {
+        if hasKeyboardFocus { window?.makeFirstResponder(nil) }
+    }
+
+    func updateVisibility() {
+        evaluateJavaScript(isHidden ? "setTerminalVisible(false)" : "setTerminalVisible(true)", completionHandler: nil)
+    }
+
+    func focusTerminal(automatically: Bool = false) {
         // WebKit can finish loading after the user has begun editing a native field.
-        let focus = !isHidden && window?.attachedSheet == nil && !(window?.firstResponder is NSText)
-        if focus { window?.makeFirstResponder(self) }
+        guard !isHidden, let window, window.attachedSheet == nil,
+            !automatically || !(window.firstResponder is NSText), window.makeFirstResponder(self)
+        else { return }
+        // Only the last selection in a burst of changes should request DOM focus.
+        Task { [weak self] in
+            guard let self, hasKeyboardFocus, !isHidden else { return }
+            _ = try? await evaluateJavaScript("term.focus()")
+        }
+    }
+
+    func prepare(for program: Program) async throws -> TerminalSize {
         let result = try await callAsyncJavaScript(
-            "return startTerminal(isAgent, focus)", arguments: ["isAgent": program != .shell, "focus": focus],
-            contentWorld: .page)
+            "return startTerminal(isAgent)", arguments: ["isAgent": program != .shell], contentWorld: .page)
         guard let grid = result as? [Int], grid.count == 2,
             let size = TerminalSize(columns: grid[0], rows: grid[1])
         else { throw LaunchError.resources }
@@ -124,8 +155,13 @@ struct TerminalView: NSViewRepresentable {
         config.userContentController.add(context.coordinator, name: "terminal")
         let display = TerminalDisplay(frame: .zero, configuration: config)
         display.navigationDelegate = context.coordinator
-        guard connectionID == terminal.connectionID else { return display }
-        terminal.display = display
+        guard let pane = terminal.pane(for: connectionID) else { return display }
+        pane.display = display
+        display.activatePane = { [weak terminal, weak pane] in
+            guard let terminal, let pane, pane.phase == .attached else { return false }
+            terminal.focus(pane)
+            return terminal.activePane === pane
+        }
         display.theme = theme
         display.loadTerminal()
         return display
@@ -134,13 +170,11 @@ struct TerminalView: NSViewRepresentable {
     func updateNSView(_ view: TerminalDisplay, context: Context) {
         view.theme = theme
         guard view.isHidden != hidden else { return }
-        if hidden, let responder = view.window?.firstResponder as? NSView, responder.isDescendant(of: view) {
-            view.window?.makeFirstResponder(nil)
-        }
+        if hidden { view.releaseKeyboard() }
         view.isHidden = hidden
-        if !hidden, terminal.phase == .attached, view.window?.attachedSheet == nil {
-            view.window?.makeFirstResponder(view)
-            view.evaluateJavaScript("term.focus()", completionHandler: nil)
+        if !view.isLoading { view.updateVisibility() }
+        if !hidden, connectionID == terminal.connectionID, terminal.phase == .attached {
+            view.focusTerminal(automatically: true)
         }
     }
 
@@ -169,17 +203,21 @@ struct TerminalView: NSViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            guard connectionID == terminal.connectionID, let display = terminal.display, display === webView
+            guard let pane = terminal.pane(for: connectionID), let display = pane.display, display === webView
             else { return }
             display.applyAppearance { [weak self] in self?.failed() }
-            guard terminal.phase == .connecting, let session = terminal.selected else { return }
+            if display.isHidden { display.updateVisibility() }
+            guard pane.phase == .connecting, let session = terminal.session(in: pane) else { return }
             Task { [display] in
-                guard connectionID == terminal.connectionID else { return }
+                guard pane.phase == .connecting, pane.display === display else { return }
                 do {
                     let size = try await display.prepare(for: session.program)
                     await terminal.connect(connectionID, size: size) { [weak display] bytes in
                         guard let display else { throw LaunchError.resources }
                         try await display.render(bytes)
+                    }
+                    if pane === terminal.activePane && pane.phase == .attached {
+                        display.focusTerminal(automatically: true)
                     }
                 } catch {
                     failed()
@@ -190,14 +228,19 @@ struct TerminalView: NSViewRepresentable {
         func userContentController(
             _ userContentController: WKUserContentController, didReceive message: WKScriptMessage
         ) {
-            guard connectionID == terminal.connectionID, message.webView === terminal.display,
+            guard let pane = terminal.pane(for: connectionID), let display = pane.display, message.webView === display,
                 message.frameInfo.isMainFrame, let page = Assets.page,
                 message.frameInfo.request.url?.standardizedFileURL == page.standardizedFileURL,
                 let body = message.body as? [String: Any]
             else { return }
             switch body["type"] as? String {
+            case "focus":
+                // A delayed message from the previously focused page must not switch us back.
+                if !display.isHidden && display.hasKeyboardFocus && pane !== terminal.activePane {
+                    terminal.focus(pane, keyboard: false)
+                }
             case "size":
-                guard let columns = body["columns"] as? Int, let rows = body["rows"] as? Int,
+                guard !display.isHidden, let columns = body["columns"] as? Int, let rows = body["rows"] as? Int,
                     let size = TerminalSize(columns: columns, rows: rows)
                 else { return }
                 terminal.resize(to: size, for: connectionID)

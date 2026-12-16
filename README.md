@@ -3,8 +3,8 @@
 A native macOS workspace for an interactive shell, OpenAI Codex CLI or
 GitHub Copilot CLI. Pick a repository once, then start a session on its
 current branch, switch branches, create a branch, or use a sibling worktree. Active Jira assignments
-and the repository’s open GitHub issues share the sidebar. Multiple
-independent sessions run in tmux with one terminal visible at a time.
+and the repository’s open GitHub issues share the sidebar. Run independent
+sessions in tmux and [view up to four terminals together](#split-the-terminal).
 
 [Agent activity](#observe-an-agent-optional),
 [workflows](#use-a-workflow-optional) and
@@ -70,7 +70,8 @@ never starts an agent or changes a branch.
   a session is open. It lists attached and detached sessions across all
   repositories. Select a row to resume the process in its original repository.
   A pin shows the [workflow stage](#use-a-workflow-optional) you marked for that session.
-  Switching repos detaches the display and leaves the previous pane running.
+  Switching repos opens launch controls in an empty pane or replaces the
+  selected display. The previous process keeps running.
 - **No Repository** lets you browse Jira and resume previous sessions. New launches require a repo.
   A legacy pane can restart only if its original folder identifies a main
   checkout or a saved worktree. Otherwise start a new session separately.
@@ -258,6 +259,26 @@ Option-drag selects text for Command-C. Command-V uses xterm's paste handling.
 Control-C goes to the process. Shift-Return sends Control-J in agent launch
 modes. Control-B is the tmux prefix; press it twice to send it through.
 
+## Split the terminal
+
+Click **Split** in the toolbar or press **Command-D**. The first split keeps
+the current session and fills up to four panes from **Running sessions**.
+Choose **2**, **3** or **4** beside the toggle. Two panes stack when the
+terminal is narrow. Drag a divider to resize panes or double-click to reset it.
+
+- Click a terminal to type there. The outline marks the selected pane.
+  The sidebar shows the matching pane number. Session controls, Workflow
+  and Review follow that selection. Use the info button for activity,
+  worktree or issue details.
+- Use the **⇄** menu in a pane header to pick another session, swap with
+  an open pane or choose **New Session**. Selecting a sidebar row focuses
+  its open pane, fills an empty pane or replaces the selected session.
+- **Single** (Command-D) expands the selected terminal. **Split** restores
+  the layout. The other terminals stay connected in the meantime.
+- Click **×** to remove a pane. Removing a pane, reducing the pane count
+  or replacing a session disconnects that display and leaves the process
+  running. **Stop** still requires confirmation.
+
 ## Observe an agent (optional)
 
 Choose **Codex** or **GitHub Copilot**, check **Observe activity**, then
@@ -354,7 +375,7 @@ support directory. Open saved Markdown files with **Open Markdown...**.
 Open **Review** to see files on the left, one continuous diff in the middle
 and your running session on the right. Drag the divider to resize the
 session, double-click it to reset, or hide the pane for more reading space.
-**Back to Terminal** restores the full session and any open Workflow panel.
+**Back to Terminal** restores the terminal layout and any open Workflow panel.
 Without a session, Review uses the task’s selected checkout or saved worktree.
 
 Review shows **uncommitted work** in each checkout. It refreshes while
