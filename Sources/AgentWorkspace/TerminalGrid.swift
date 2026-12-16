@@ -18,10 +18,11 @@ struct TerminalGrid<Launch: View>: View {
                 ForEach(Array(terminal.panes.enumerated()), id: \.element.id) { index, pane in
                     let active = pane === terminal.activePane
                     let concealed = hidden || (!split && !active)
+                    let indicator = terminal.session(in: pane).map { terminal.reading($0).indicator } ?? .quiet
                     let frame = !split && active ? CGRect(origin: .zero, size: space.size) : layout.frames[index]
                     VStack(spacing: 0) {
                         if split {
-                            PaneHeader(terminal: terminal, pane: pane, index: index)
+                            PaneHeader(terminal: terminal, pane: pane, index: index, indicator: indicator)
                             Divider()
                         }
                         ZStack {
@@ -43,8 +44,9 @@ struct TerminalGrid<Launch: View>: View {
                     .frame(width: frame.width, height: frame.height)
                     .clipped()
                     .overlay {
-                        if split && active {
-                            Rectangle().strokeBorder(.tint, lineWidth: 2).allowsHitTesting(false)
+                        if !concealed {
+                            TerminalFrame(selected: split && active,
+                                working: pane.phase == .attached && indicator == .working)
                         }
                     }
                     .position(x: frame.midX, y: frame.midY)
@@ -114,12 +116,13 @@ private struct PaneDivider: View {
     let vertical: Bool
     let length: CGFloat
     @Binding var fraction: CGFloat
+    @Environment(\.workspacePalette) private var palette
     @ViewState private var start: CGFloat?
     @ViewState private var hovering = false
 
     var body: some View {
         Rectangle()
-            .fill(hovering || start != nil ? Color.accentColor : Color(nsColor: .separatorColor))
+            .fill(hovering || start != nil ? palette.accent : Color(nsColor: .separatorColor))
             .frame(width: line.width, height: line.height)
             .frame(width: vertical ? 9 : line.width, height: vertical ? line.height : 9)
             .contentShape(Rectangle())
@@ -144,12 +147,13 @@ private struct PaneHeader: View {
     let terminal: TerminalController
     let pane: TerminalPane
     let index: Int
-    @Environment(\.workspaceTheme) private var theme
+    let indicator: AgentReading.Indicator
+    @Environment(\.workspacePalette) private var palette
 
     var body: some View {
         let session = terminal.session(in: pane)
         let active = pane === terminal.activePane
-        let accent = theme.palette?.accent ?? Color.accentColor
+        let accent = palette.accent
         HStack(spacing: 8) {
             Button { terminal.focus(pane) } label: {
                 HStack(spacing: 6) {
@@ -164,8 +168,10 @@ private struct PaneHeader: View {
                             Color.clear.frame(width: 0, height: 0)
                         }
                         .foregroundStyle(.secondary).font(.caption)
-                        if terminal.reading(session).indicator == .attention {
-                            Image(systemName: "exclamationmark.bubble.fill").foregroundStyle(.orange)
+                        if let badge = indicator.badge {
+                            Image(systemName: badge.symbol)
+                                .foregroundStyle(indicator.tint(in: palette))
+                                .help(badge.title)
                         }
                     } else {
                         Text(active ? "New Session" : "Empty Pane").foregroundStyle(.secondary)
@@ -178,6 +184,7 @@ private struct PaneHeader: View {
             .disabled(terminal.operation != nil && pane.phase != .attached)
             .help(session.map { "\($0.nameAndProgram) · \($0.directory.path)" } ?? "Select this pane")
             .accessibilityLabel("Pane \(index + 1), \(session?.nameAndProgram ?? "Empty")")
+            .accessibilityValue(indicator.badge?.title ?? "")
             .accessibilityAddTraits(active ? .isSelected : [])
             Menu("Change Session", systemImage: "arrow.left.arrow.right") {
                 PaneChoices(terminal: terminal, pane: pane)
@@ -192,8 +199,8 @@ private struct PaneHeader: View {
         }
         .font(.callout).lineLimit(1).controlSize(.small)
         .padding(.horizontal, 10).frame(height: 30)
-        .background(active ? accent.opacity(0.12) : .clear)
-        .background(.bar)
+        .background { palette.spectrum.opacity(active ? 0.16 : 0.035) }
+        .background(palette.base)
     }
 }
 

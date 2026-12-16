@@ -22,11 +22,11 @@ extension AgentReading.Indicator {
         }
     }
 
-    var tint: Color {
+    func tint(in palette: WorkspaceTheme.Palette) -> Color {
         switch self {
-        case .working: .blue
-        case .attention: .orange
-        case .done: .teal
+        case .working: palette.working
+        case .attention: palette.attention
+        case .done: palette.done
         case .quiet: .secondary
         }
     }
@@ -40,6 +40,7 @@ struct AgentActivityView: View {
     let session: WorkspaceSession
     let reading: AgentReading
     @Environment(\.backgroundProminence) private var prominence
+    @Environment(\.workspacePalette) private var palette
     @ViewState private var showingDetails = false
 
     private typealias Message = (title: String, symbol: String, detail: String)
@@ -146,7 +147,7 @@ struct AgentActivityView: View {
     var body: some View {
         let message = message
         let detail = detail(message)
-        let color = prominence == .increased ? Color.white : reading.indicator.tint
+        let color = prominence == .increased ? Color.white : reading.indicator.tint(in: palette)
         Button {
             showingDetails.toggle()
         } label: {
@@ -157,6 +158,7 @@ struct AgentActivityView: View {
             .font(.caption.weight(.semibold))
             .padding(.horizontal, 7).padding(.vertical, 3)
             .background(color.opacity(0.13), in: Capsule())
+            .overlay { Capsule().strokeBorder(color.opacity(0.26), lineWidth: 0.75) }
             .fixedSize()
         }
         .buttonStyle(.plain)

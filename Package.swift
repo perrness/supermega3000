@@ -13,6 +13,7 @@ let package = Package(
             dependencies: ["Yams"],
             resources: [
                 .copy("Resources/Terminal"),
+                .copy("Resources/Themes"),
                 .copy("Resources/tmux.conf"),
                 .copy("Resources/Workflows"),
             ]

@@ -20,6 +20,9 @@ struct WorkspaceView: View {
     let reviews: ReviewController
     @Binding var theme: WorkspaceTheme
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var appearance
+    @Environment(\.animateWorkspace) private var animate
+    private var palette: WorkspaceTheme.Palette { theme.palette(for: appearance) }
     @ViewState private var confirmation: Confirmation?
     @ViewState private var showIssue = false
     @ViewState private var narrowToolbar = false
@@ -84,8 +87,8 @@ struct WorkspaceView: View {
                 }
             }
             .navigationSplitViewColumnWidth(min: 220, ideal: reviewing ? 250 : 280, max: 380)
-            .scrollContentBackground(theme.palette == nil ? .automatic : .hidden)
-            .background { theme.palette?.base }
+            .scrollContentBackground(.hidden)
+            .background { WorkspaceCanvas(surface: .sidebar) }
             .toolbar {
                 if !reviewing {
                     Button("Refresh Sessions", systemImage: "arrow.clockwise") { Task { await terminal.refresh() } }
@@ -112,7 +115,7 @@ struct WorkspaceView: View {
                     return issue == nil ? nil : jira.issueLink
                 }
                 .id(context)
-                .background { theme.palette?.base }
+                .background { WorkspaceCanvas(surface: .sidebar) }
             }
             .navigationTitle(navigationTitle)
             .onGeometryChange(for: Bool.self) { space in
@@ -130,9 +133,13 @@ struct WorkspaceView: View {
                 }
             }
         }
+        .background { palette.base.ignoresSafeArea() }
+        .toolbarBackground(palette.banner, for: .windowToolbar)
+        .toolbarBackground(.visible, for: .windowToolbar)
+        .overlay { WorkspaceEffects().ignoresSafeArea() }
         .environment(\.workspaceTheme, theme)
         .preferredColorScheme(theme.colorScheme)
-        .tint(theme.palette?.accent)
+        .tint(palette.accent)
         .task { await terminal.refresh() }
         .task(id: terminal.observedSessions) {
             guard !terminal.observedSessions.isEmpty else { return }
@@ -290,7 +297,7 @@ struct WorkspaceView: View {
                 statusBar(narrow: width < 450)
             }
         }
-        .background { theme.palette?.base }
+        .background { palette.base }
     }
 
     @ViewBuilder private func launchHeader(width: CGFloat) -> some View {
@@ -300,6 +307,7 @@ struct WorkspaceView: View {
         let request = terminal.launchRequest(suggestedName: suggestedName)
         header {
             HStack {
+                ThemeEmblem(size: narrow ? 20 : 34)
                 launchFolder(request)
                 Spacer(minLength: 0)
             }
@@ -311,7 +319,7 @@ struct WorkspaceView: View {
         .disabled(terminal.operation != nil)
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background { theme.palette?.banner }
+        .background { WorkspaceBanner() }
         Divider()
         if terminal.program != .shell {
             header {
@@ -345,15 +353,20 @@ struct WorkspaceView: View {
                 .help(session.directory.path)
             Spacer(minLength: 0)
             if terminal.phase == .attached {
-                Circle().fill(.green).frame(width: 7, height: 7)
-                Text("Live").font(.caption).foregroundStyle(.secondary)
+                let reading = terminal.reading(session)
+                if reading.indicator != .quiet {
+                    AgentActivityView(session: session, reading: reading)
+                } else {
+                    Circle().fill(.green).frame(width: 7, height: 7)
+                    Text("Live").font(.caption).foregroundStyle(.secondary)
+                }
             } else if showsResume {
                 Button("Resume") { terminal.resume(session) }
                     .controlSize(.small).disabled(terminal.operation != nil)
             }
         }
         .padding(.horizontal, 12).frame(height: 44)
-        .background { theme.palette?.banner }
+        .background { WorkspaceBanner() }
         .background(.bar)
     }
 
@@ -397,10 +410,19 @@ struct WorkspaceView: View {
         restoredTask = source
     }
 
+    private func sectionHeading(_ title: String, symbol: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol).foregroundStyle(palette.accent).accessibilityHidden(true)
+            Text(verbatim: title).foregroundStyle(Color.primary.opacity(0.78))
+        }
+        .font(.caption.weight(.semibold))
+    }
+
     private func tasks(_ queue: SidebarTasks) -> some View {
         List(selection: selection) {
             if !terminal.sessions.isEmpty { runningSessions }
-            Section(jira.connection == .connected ? "Jira · Assigned to me" : "Jira") {
+            Section(header: sectionHeading(
+                jira.connection == .connected ? "Jira · Assigned to me" : "Jira", symbol: "tray.full")) {
                 JiraSidebar(jira: jira, queueEmpty: queue.assignments.count == 0).selectionDisabled()
                 ForEach(queue.assignments.rows, content: taskRow)
                 if jira.query.isEmpty && queue.assignments.count > 3 {
@@ -411,7 +433,7 @@ struct WorkspaceView: View {
                 }
             }
             if let repository = terminal.repository, github.repository == repository {
-                Section("GitHub issues") {
+                Section(header: sectionHeading("GitHub issues", symbol: "circle.dotted")) {
                     GitHubIssueControls(github: github, repository: repository, queueEmpty: queue.issues.count == 0)
                     ForEach(queue.issues.rows, content: taskRow)
                     if github.query.isEmpty && queue.issues.count > 3 {
@@ -425,13 +447,19 @@ struct WorkspaceView: View {
                 }
             }
             if !queue.local.isEmpty {
-                Section("Local tasks") { ForEach(queue.local, content: taskRow) }
+                Section(header: sectionHeading("Local tasks", symbol: "checklist")) {
+                    ForEach(queue.local, content: taskRow)
+                }
             }
             if !queue.worktrees.isEmpty {
-                Section("Other worktrees") { ForEach(queue.worktrees, content: taskRow) }
+                Section(header: sectionHeading("Other worktrees", symbol: "arrow.triangle.branch")) {
+                    ForEach(queue.worktrees, content: taskRow)
+                }
             }
             if !queue.saved.isEmpty {
-                Section("Saved tasks") { ForEach(queue.saved, content: taskRow) }
+                Section(header: sectionHeading("Saved tasks", symbol: "bookmark")) {
+                    ForEach(queue.saved, content: taskRow)
+                }
             }
         }
     }
@@ -486,17 +514,19 @@ struct WorkspaceView: View {
                         .disabled(!terminal.canLaunch)
                     }
                 }
+                .listRowInsets(EdgeInsets(top: 2, leading: 1, bottom: 2, trailing: 1))
                 .tag(Selection.session(session.id))
             }
         } header: {
             HStack(spacing: 5) {
-                Text("Running sessions")
+                sectionHeading("Running sessions", symbol: "terminal")
                 Text("\(terminal.sessions.count)").monospacedDigit()
-                    .padding(.horizontal, 5).background(.quaternary, in: Capsule())
+                    .foregroundStyle(palette.accent)
+                    .padding(.horizontal, 5).background(palette.accent.opacity(0.12), in: Capsule())
                 if attention > 0 {
                     Spacer(minLength: 0)
                     Label("\(attention)", systemImage: "exclamationmark.bubble.fill")
-                        .labelStyle(.titleAndIcon).foregroundStyle(.orange)
+                        .labelStyle(.titleAndIcon).foregroundStyle(palette.attention)
                         .padding(.trailing, 16)
                         .accessibilityLabel("Sessions needing attention")
                         .accessibilityValue("\(attention)")
@@ -651,34 +681,45 @@ struct WorkspaceView: View {
     }
 
     private var emptyTerminal: some View {
-        VStack(spacing: 10) {
-            if terminal.operation != nil {
-                ProgressView().controlSize(.small)
-                Text("\(terminal.operation?.rawValue ?? "Starting")...")
-            } else if terminal.repository == nil {
-                ContentUnavailableView(
-                    "Choose a repository", systemImage: "folder",
-                    description: Text("Press Command-O to open a main checkout, or resume a session in the sidebar."))
-            } else if let tree = terminal.launchWorkspace {
-                Image(systemName: "arrow.triangle.branch").font(.system(size: 32, weight: .light))
-                Text(verbatim: "Saved workspace: \(tree.branch)").font(.headline).textSelection(.enabled)
-                Text("Start a new session here, or select an existing session in the sidebar.")
-                    .foregroundStyle(.secondary)
-            } else if terminal.task.isIssue {
-                Text("This issue is outside the current list.").font(.headline)
-                Text("Start in the selected repository, open Workflow or resume an existing session.")
-                    .foregroundStyle(.secondary)
-            } else {
-                Image(systemName: "terminal").font(.system(size: 32, weight: .light))
-                Text("New \(terminal.program.rawValue) session for \(taskTitle)").font(.headline)
-                Text("Press Command-Return to start, or select an issue in the sidebar.")
-                    .font(.callout).foregroundStyle(.secondary)
+        GeometryReader { pane in
+            let height = pane.size.width * 0.30
+            let space = pane.size.height - height
+            let scene = space >= 135 ? theme.landscape : nil
+            VStack(spacing: 0) {
+                launchMessage
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.top, scene == nil ? 0 : min(height * 0.45, max(0, space - 190)))
+                if let scene {
+                    scene.resizable().scaledToFit()
+                        .frame(height: height)
+                        .contentTransition(.opacity)
+                        .animation(animate ? .easeInOut(duration: 0.32) : nil, value: theme)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
             }
         }
-        .multilineTextAlignment(.center)
-        .padding(.horizontal, 12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background { WorkspaceCanvas() }
+        .background { WorkspaceCanvas(surface: .launch) }
+    }
+
+    @ViewBuilder private var launchMessage: some View {
+        if let operation = terminal.operation {
+            ProgressView("\(operation.rawValue)…").controlSize(.small)
+        } else if terminal.repository == nil {
+            LaunchMessage(symbol: "folder.badge.plus", title: "Choose a repository",
+                detail: "Press ⌘O to open a main checkout or resume a session in the sidebar.")
+        } else if let tree = terminal.launchWorkspace {
+            LaunchMessage(symbol: "arrow.triangle.branch", title: "Saved workspace: \(tree.branch)",
+                detail: "Start a new session here or select an existing session in the sidebar.")
+                .textSelection(.enabled)
+        } else if terminal.task.isIssue {
+            LaunchMessage(symbol: "tray", title: "This issue is outside the current list.",
+                detail: "Start in the selected repository, open Workflow or resume an existing session.")
+        } else {
+            LaunchMessage(symbol: "terminal", title: "New \(terminal.program.rawValue) session for \(taskTitle)",
+                detail: "Press ⌘Return to start or select an issue in the sidebar.")
+        }
     }
 
     private func statusBar(narrow: Bool) -> some View {
@@ -688,9 +729,20 @@ struct WorkspaceView: View {
             } else if terminal.needsReload {
                 Text("Display disconnected")
             } else if let selected = terminal.selected {
-                Text(connectionStatus(selected))
+                HStack(spacing: 6) {
+                    ThemeEmblem(size: 23)
+                    if terminal.phase == .attached {
+                        Circle().fill(palette.accent).frame(width: 6, height: 6)
+                            .accessibilityHidden(true)
+                    }
+                    Text(connectionStatus(selected)).fontWeight(.medium)
+                }
                 if terminal.phase == .attached && !narrow {
+                    let reading = terminal.reading(selected)
                     ViewThatFits(in: .horizontal) {
+                        if reading.indicator != .quiet {
+                            AgentActivityView(session: selected, reading: reading)
+                        }
                         Text("Option-drag to select. Closing detaches.")
                         Text("Closing detaches")
                         Color.clear.frame(width: 0, height: 0)
@@ -717,9 +769,16 @@ struct WorkspaceView: View {
         }
         .font(.caption)
         .lineLimit(1)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(Color.primary.opacity(0.82))
         .padding(.horizontal, 14)
         .frame(height: 30)
+        .background {
+            if terminal.selected != nil {
+                WorkspaceBanner().opacity(0.65)
+            } else {
+                palette.spectrum.opacity(0.055)
+            }
+        }
     }
 
     @ViewBuilder private func sessionActions(_ session: WorkspaceSession) -> some View {

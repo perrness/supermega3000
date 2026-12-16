@@ -51,6 +51,13 @@ Use **Themes** in the menu bar or the palette button in the toolbar to pick
 follows macOS. The workspace and terminal update without restarting the
 session, and the app remembers your choice across launches.
 
+**Christmas** brings a winter cabin to the launch screen, a small Santa
+by the launch controls or session status and light snowfall across the
+workspace. **GTA 6 Vibes** pairs a sunset skyline with neon edges, moving
+reflections and a glowing terminal cursor. With **Reduce Motion** enabled
+in macOS, snow and moving highlights disappear. The artwork and activity
+indicators stay visible.
+
 ## Choose a repository
 
 Press **Command-O** or use the folder button at the top of the sidebar.
@@ -315,9 +322,10 @@ agent can still be working. Click or hover over its activity badge in
 
 **Running sessions** shows the status of the current turn.
 
-- **Working** means the agent has reported model or tool activity. The
-  blue light slides up and down through individual model replies and
-  long pauses between reports. With **Reduce Motion** it stays still.
+- **Working** means the agent has reported model or tool activity. A light
+  moves around its session card and along the bottom of its attached
+  terminal, even between reports. Each pane shows its own activity. The
+  bar doesn't estimate time remaining. With **Reduce Motion** it stays still.
 - **Needs attention** means there's a question, permission check, error,
   cancellation or interruption to check in the terminal. The orange count
   in the section header includes these sessions.
@@ -325,7 +333,7 @@ agent can still be working. Click or hover over its activity badge in
   before relying on it. Other hooks can continue the turn.
 
 A gray icon means the app can't confirm a turn status. Hover over it for
-details. A queued prompt or a live terminal alone won't start the light.
+details. A queued prompt or a live terminal alone won't trigger **Working**.
 
 | CLI | What to expect |
 | --- | --- |

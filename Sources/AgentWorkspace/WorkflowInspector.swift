@@ -42,6 +42,7 @@ struct WorkflowInspector: View {
                 }
             }
             .controlSize(.small).padding(12)
+            .background { WorkspaceBanner() }
             Divider()
             if let file {
                 fileBar(file)

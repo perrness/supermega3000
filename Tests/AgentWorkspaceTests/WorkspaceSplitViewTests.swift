@@ -151,7 +151,9 @@ struct WorkspaceSplitViewTests {
         let terminal = TerminalController()
         func pane(_ theme: WorkspaceTheme, reviewing: Bool = false) -> some View {
             TerminalView(terminal: terminal, connectionID: terminal.connectionID, hidden: reviewing)
+                .overlay { WorkspaceEffects() }
                 .environment(\.workspaceTheme, theme)
+                .environment(\.scenePhase, .active)
         }
 
         let host = NSHostingView(rootView: pane(.light))
@@ -165,13 +167,24 @@ struct WorkspaceSplitViewTests {
         try await waitUntil { terminal.size != nil && terminal.display?.isLoading == false }
         let display = try #require(terminal.display)
         try await display.render(Data("keep this line".utf8))
+        let grid = try #require(terminal.size)
+        let contrast = try await display.evaluateJavaScript("term.options.minimumContrastRatio")
+        #expect(contrast as? Double == 4.5)
 
         func background(_ theme: WorkspaceTheme, reviewing: Bool = false) async throws -> String {
             host.rootView = pane(theme, reviewing: reviewing)
             host.layoutSubtreeIfNeeded()
             try await waitUntil { display.theme == theme && display.isHidden == reviewing }
-            let color = try await display.evaluateJavaScript("term.options.theme.background")
-            return try #require(color as? String)
+            let result = try await display.evaluateJavaScript("term.options.theme")
+            let colors = try #require(result as? [String: String])
+            for key in ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"] {
+                let bright = "bright" + key.capitalized
+                #expect(colors[key]?.count == 7)
+                #expect(colors[bright]?.count == 7)
+                #expect(colors[key] != colors[bright])
+            }
+            #expect(terminal.size == grid)
+            return try #require(colors["background"])
         }
 
         let light = try await background(.light)

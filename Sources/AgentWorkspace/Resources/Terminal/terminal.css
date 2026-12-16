@@ -1,44 +1,97 @@
 :root {
     color-scheme: light;
-    --background: #ffffff;
-    --foreground: #202328;
-    --cursor: var(--foreground);
-    --selection: #b9d9fc;
+    --background: #fcfdff;
+    --foreground: #202b43;
+    --cursor: #3854c6;
+    --selection: #c6daff;
+    --black: #20273b;
+    --red: #b42146;
+    --green: #067353;
+    --yellow: #965300;
+    --blue: #2e55c8;
+    --magenta: #8e32ad;
+    --cyan: #006e81;
+    --white: #e5eafa;
+    --bright-black: #626d85;
+    --bright-red: #ce2041;
+    --bright-green: #008154;
+    --bright-yellow: #aa5600;
+    --bright-blue: #144cde;
+    --bright-magenta: #ad269c;
+    --bright-cyan: #007a91;
+    --bright-white: #ffffff;
 }
 
 :root[data-theme="dark"] {
     color-scheme: dark;
-    --background: #1c1d20;
-    --foreground: #e6e7eb;
-    --selection: #365777;
+    --background: #0e131e;
+    --foreground: #e2eaff;
+    --cursor: #bad3ff;
+    --selection: #35456b;
+    --black: #080b13;
+    --red: #ff8195;
+    --green: #68dbac;
+    --yellow: #f8c879;
+    --blue: #8cadff;
+    --magenta: #d399ff;
+    --cyan: #6acfff;
+    --white: #dae2f6;
+    --bright-black: #8d9bb8;
+    --bright-red: #ffa6b7;
+    --bright-green: #94f8c8;
+    --bright-yellow: #ffe3a9;
+    --bright-blue: #b2c9ff;
+    --bright-magenta: #e7bfff;
+    --bright-cyan: #a0ecff;
+    --bright-white: #ffffff;
 }
 
 :root[data-theme="christmas"] {
     color-scheme: dark;
-    --background: #0a1f1a;
-    --foreground: #fff5dd;
-    --cursor: var(--yellow);
-    --selection: #713747;
-    --red: #ff7785;
-    --green: #76e5a6;
-    --yellow: #ffcc66;
-    --blue: #95caff;
-    --magenta: #f5a2d0;
-    --cyan: #86e3d4;
+    --background: #071e20;
+    --foreground: #fff7e7;
+    --cursor: #ffd687;
+    --selection: #674050;
+    --black: #031214;
+    --red: #ff7888;
+    --green: #73e5a7;
+    --yellow: #ffd687;
+    --blue: #94cfff;
+    --magenta: #fda3ca;
+    --cyan: #72e3db;
+    --white: #f6f4e8;
+    --bright-black: #91adae;
+    --bright-red: #ffa4ac;
+    --bright-green: #9dffc9;
+    --bright-yellow: #ffedb1;
+    --bright-blue: #bcdeff;
+    --bright-magenta: #ffc3df;
+    --bright-cyan: #b0fff1;
+    --bright-white: #fffffa;
 }
 
 :root[data-theme="gta6"] {
     color-scheme: dark;
-    --background: #1a0f2e;
-    --foreground: #fff1ff;
-    --cursor: var(--cyan);
-    --selection: #633276;
-    --red: #ff776d;
-    --green: #51efb1;
-    --yellow: #ffb477;
-    --blue: #94aaff;
-    --magenta: #ff72d4;
-    --cyan: #59f0e8;
+    --background: #100c23;
+    --foreground: #f5efff;
+    --cursor: #4dfbff;
+    --selection: #593075;
+    --black: #090618;
+    --red: #ff6b88;
+    --green: #37f7be;
+    --yellow: #ffb465;
+    --blue: #91a4ff;
+    --magenta: #ff58c6;
+    --cyan: #4dfbff;
+    --white: #f3e7ff;
+    --bright-black: #a099c5;
+    --bright-red: #ff9899;
+    --bright-green: #8bffd5;
+    --bright-yellow: #ffda8c;
+    --bright-blue: #bba2ff;
+    --bright-magenta: #ff97e3;
+    --bright-cyan: #a1ffff;
+    --bright-white: #fffaff;
 }
 
 body {
@@ -50,4 +103,20 @@ body {
 #terminal {
     position: absolute;
     inset: 12px;
+}
+
+/* Reflections stay at the edges so the center retains the ANSI palette. */
+:root[data-theme="gta6"] body::after {
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    background:
+        radial-gradient(ellipse 54% 35% at 90% -8%, #ff159630, transparent),
+        radial-gradient(ellipse 58% 32% at 8% 110%, #13eaff2b, transparent),
+        linear-gradient(90deg, #44faff15, transparent 2.5%, transparent 97.5%, #ff39b71c);
+}
+
+:root[data-theme="gta6"] .xterm-cursor {
+    box-shadow: 0 0 9px #4dfbff9c;
 }

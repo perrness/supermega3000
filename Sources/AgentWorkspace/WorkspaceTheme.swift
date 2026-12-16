@@ -31,39 +31,60 @@ enum WorkspaceTheme: String, CaseIterable {
         }
     }
 
-    struct Palette {
-        let accent: Color
-        let base: Color
-        let shades: [Color]
-
-        var banner: LinearGradient {
-            LinearGradient(colors: shades, startPoint: .leading, endPoint: .trailing)
+    // Resolve System at the point of use, so a window can change appearance in place.
+    func palette(for appearance: ColorScheme) -> Palette {
+        switch self {
+        case .system: return appearance == .dark ? .midnight : .daylight
+        case .light: return .daylight
+        case .dark: return .midnight
+        case .christmas: return .winter
+        case .gta6: return .sunset
         }
     }
 
-    var palette: Palette? {
-        switch self {
-        case .system, .light, .dark:
-            nil
-        case .christmas:
-            Palette(
-                accent: Color(red: 1, green: 0.8, blue: 0.4),
-                base: Color(red: 0.04, green: 0.12, blue: 0.1),
-                shades: [
-                    Color(red: 0.03, green: 0.29, blue: 0.21),
-                    Color(red: 0.06, green: 0.18, blue: 0.15),
-                    Color(red: 0.42, green: 0.08, blue: 0.16),
-                ])
-        case .gta6:
-            Palette(
-                accent: Color(red: 0.35, green: 0.94, blue: 0.91),
-                base: Color(red: 0.1, green: 0.06, blue: 0.18),
-                shades: [
-                    Color(red: 0.21, green: 0.12, blue: 0.46),
-                    Color(red: 0.4, green: 0.08, blue: 0.38),
-                    Color(red: 0.54, green: 0.2, blue: 0.22),
-                ])
+    struct Palette: Equatable {
+        let base: Color
+        let canvas: Color
+        let accent: Color
+        let working: Color
+        let glow: Color
+        let edge: Color
+        let header: [Color]
+
+        var attention: Color { self == .daylight ? Color(rgb: 0x993f00) : Color(rgb: 0xffb35c) }
+        var done: Color { self == .daylight ? Color(rgb: 0x006354) : Color(rgb: 0x64dfad) }
+
+        var banner: LinearGradient {
+            LinearGradient(colors: header, startPoint: .leading, endPoint: .trailing)
         }
+
+        var spectrum: LinearGradient {
+            LinearGradient(colors: [working, glow, edge], startPoint: .leading, endPoint: .trailing)
+        }
+
+        static let daylight = Palette(
+            base: Color(rgb: 0xf2f5fc), canvas: Color(rgb: 0xfcfdff), accent: Color(rgb: 0x3854c6),
+            working: Color(rgb: 0x225aca), glow: Color(rgb: 0x8346db), edge: Color(rgb: 0x008097),
+            header: [0xe1eaff, 0xf4f6ff, 0xe5e5ff].map(Color.init(rgb:)))
+        static let midnight = Palette(
+            base: Color(rgb: 0x161c28), canvas: Color(rgb: 0x0e131e), accent: Color(rgb: 0xbad3ff),
+            working: Color(rgb: 0x6acfff), glow: Color(rgb: 0x859cff), edge: Color(rgb: 0xc99bff),
+            header: [0x263755, 0x1c253a, 0x312947].map(Color.init(rgb:)))
+        static let winter = Palette(
+            base: Color(rgb: 0x0d2928), canvas: Color(rgb: 0x071e20), accent: Color(rgb: 0xffd687),
+            working: Color(rgb: 0x82eae8), glow: Color(rgb: 0xffd687), edge: Color(rgb: 0xff6d80),
+            header: [0x105843, 0x18443b, 0x552036, 0x871f3d].map(Color.init(rgb:)))
+        static let sunset = Palette(
+            base: Color(rgb: 0x201337), canvas: Color(rgb: 0x100c23), accent: Color(rgb: 0x64faff),
+            working: Color(rgb: 0x4dfbff), glow: Color(rgb: 0xbd74ff), edge: Color(rgb: 0xff49b7),
+            header: [0x123e69, 0x412080, 0x8c146a, 0x953347].map(Color.init(rgb:)))
+    }
+}
+
+extension Color {
+    fileprivate init(rgb: UInt32) {
+        self.init(.sRGB, red: Double(rgb >> 16) / 255, green: Double(rgb >> 8 & 255) / 255,
+            blue: Double(rgb & 255) / 255)
     }
 }
 
@@ -76,20 +97,194 @@ extension EnvironmentValues {
         get { self[WorkspaceThemeKey.self] }
         set { self[WorkspaceThemeKey.self] = newValue }
     }
+
+    var workspacePalette: WorkspaceTheme.Palette { workspaceTheme.palette(for: colorScheme) }
+
+    var animateWorkspace: Bool { !accessibilityReduceMotion && scenePhase == .active }
 }
 
 struct WorkspaceCanvas: View {
+    enum Surface { case content, sidebar, launch }
+    var surface: Surface = .content
     @Environment(\.workspaceTheme) private var theme
+    @Environment(\.workspacePalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        if let palette = theme.palette {
-            palette.base.overlay {
-                LinearGradient(colors: palette.shades, startPoint: .topLeading, endPoint: .bottomTrailing)
-                    .opacity(0.3)
+        let sidebar = surface == .sidebar
+        let launch = surface == .launch
+        ZStack {
+            sidebar ? palette.base : palette.canvas
+            LinearGradient(colors: palette.header, startPoint: .topLeading, endPoint: .bottomTrailing)
+                .opacity(sidebar ? 0.22 : launch ? 0.24 : 0.07)
+            if launch {
+                RadialGradient(colors: [palette.working.opacity(0.12), .clear], center: .center,
+                    startRadius: 0, endRadius: 300)
+                if theme.landscape == nil { LaunchWaves(palette: palette) }
             }
-        } else {
-            Rectangle().fill(.background)
         }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.32), value: palette)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// A quiet contour pattern for the standard themes, confined to the launch screen.
+private struct LaunchWaves: View {
+    let palette: WorkspaceTheme.Palette
+
+    var body: some View {
+        Canvas { context, size in
+            let width = size.width
+            let height = size.height
+            guard height > 250 else { return }
+            let depth = min(260, height * 0.36)
+            let color = GraphicsContext.Shading.linearGradient(
+                Gradient(colors: [palette.working, palette.glow, palette.edge]),
+                startPoint: .zero, endPoint: CGPoint(x: width, y: 0))
+            for line in 0...22 {
+                let t = CGFloat(line) / 22
+                var path = Path()
+                path.move(to: CGPoint(x: 0, y: height - depth * (0.83 - t * 0.78)))
+                path.addCurve(
+                    to: CGPoint(x: width, y: height - depth * (0.3 + t * 0.7)),
+                    control1: CGPoint(x: width * 0.32, y: height + depth * (0.38 - t * 1.16)),
+                    control2: CGPoint(x: width * 0.72, y: height - depth * (0.96 - t * 1.41)))
+                context.opacity = 0.1 + 0.10 * t
+                context.stroke(path, with: color, lineWidth: 0.8)
+            }
+        }
+    }
+}
+
+struct WorkspaceBanner: View {
+    @Environment(\.workspacePalette) private var palette
+    @Environment(\.workspaceTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        palette.banner
+            .overlay { if theme == .gta6 { NeonReflections() } }
+            .overlay(alignment: .bottom) {
+                palette.spectrum.frame(height: theme == .gta6 ? 2 : 1)
+                    .opacity(theme == .gta6 ? 1 : 0.5)
+            }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.32), value: palette)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+/// Move the reflections behind the controls, away from terminal text.
+private struct NeonReflections: View {
+    @Environment(\.animateWorkspace) private var animate
+
+    var body: some View {
+        GeometryReader { proxy in
+            let size = proxy.size
+            let glass = HStack(spacing: 7) {
+                Color.white.opacity(0.06).frame(width: 34)
+                Color.white.opacity(0.12).frame(width: 3)
+                Color.white.opacity(0.04).frame(width: 76)
+            }
+            .frame(height: size.height * 2)
+            .rotationEffect(.degrees(28))
+            .position(x: size.width / 2, y: size.height / 2)
+            if animate {
+                glass.phaseAnimator([false, true]) { beam, right in
+                    beam.offset(x: size.width * (right ? 0.33 : -0.33))
+                } animation: { _ in
+                    .easeInOut(duration: 9)
+                }
+            } else {
+                glass
+            }
+        }
+        .clipped()
+    }
+}
+
+extension WorkspaceTheme {
+    @MainActor private static let artwork: [String: Image] = {
+        var images: [String: Image] = [:]
+        for name in ["Santa", "Palms", "Winter", "Coast"] {
+            if let url = Assets.bundle.url(forResource: name, withExtension: "svg", subdirectory: "Themes"),
+                let image = NSImage(contentsOf: url)
+            {
+                images[name] = Image(nsImage: image)
+            }
+        }
+        return images
+    }()
+
+    @MainActor var landscape: Image? {
+        switch self {
+        case .christmas: Self.artwork["Winter"]
+        case .gta6: Self.artwork["Coast"]
+        default: nil
+        }
+    }
+
+    @MainActor var emblem: Image? {
+        switch self {
+        case .christmas: Self.artwork["Santa"]
+        case .gta6: Self.artwork["Palms"]
+        default: nil
+        }
+    }
+}
+
+struct ThemeEmblem: View {
+    let size: CGFloat
+    @Environment(\.workspaceTheme) private var theme
+    @Environment(\.animateWorkspace) private var animate
+
+    var body: some View {
+        if let emblem = theme.emblem {
+            emblem.resizable().scaledToFit()
+                // Use the existing vertical padding so theme changes never resize a PTY.
+                .frame(width: size, height: size).frame(height: 0)
+                .contentTransition(.opacity)
+                .animation(animate ? .easeInOut(duration: 0.32) : nil, value: theme)
+                .shadow(color: theme == .gta6 ? .pink.opacity(0.65) : .black.opacity(0.3), radius: 4, y: 1)
+                .allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+}
+
+struct LaunchMessage: View {
+    let symbol: String
+    let title: String
+    let detail: String
+    @Environment(\.workspacePalette) private var palette
+
+    var body: some View {
+        ViewThatFits(in: .vertical) {
+            VStack(spacing: 10) {
+                icon
+                Text(verbatim: title).font(.title2.weight(.semibold)).lineLimit(2)
+                Text(verbatim: detail).foregroundStyle(.secondary)
+            }
+            VStack(spacing: 6) {
+                Label(title, systemImage: symbol).font(.headline).lineLimit(1)
+                Text(verbatim: detail).font(.callout).foregroundStyle(.secondary).lineLimit(3)
+            }
+        }
+        .truncationMode(.middle)
+        .padding(.vertical, 10)
+    }
+
+    private var icon: some View {
+        let tile = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        return Image(systemName: symbol)
+            .font(.system(size: 30, weight: .medium))
+            .foregroundStyle(palette.spectrum)
+            .frame(width: 66, height: 66)
+            .background(palette.base, in: tile)
+            .overlay { tile.strokeBorder(palette.spectrum.opacity(0.75), lineWidth: 1.5) }
+            .shadow(color: palette.glow.opacity(0.23), radius: 15, y: 4)
+            .padding(.bottom, 6)
+            .accessibilityHidden(true)
     }
 }
 

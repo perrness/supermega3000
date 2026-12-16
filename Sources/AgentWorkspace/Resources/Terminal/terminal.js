@@ -12,9 +12,9 @@ function theme() {
         cursorAccent: color("--background"),
         selectionBackground: color("--selection"),
     };
-    for (const name of ["red", "green", "yellow", "blue", "magenta", "cyan"]) {
-        const value = color(`--${name}`);
-        if (value) palette[name] = value;
+    for (const name of ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"]) {
+        palette[name] = color(`--${name}`);
+        palette[`bright${name[0].toUpperCase()}${name.slice(1)}`] = color(`--bright-${name}`);
     }
     return palette;
 }
@@ -23,6 +23,8 @@ const term = new Terminal({
     fontFamily: '"SF Mono", Menlo, monospace',
     fontSize: 13,
     lineHeight: 1.2,
+    // Keep ANSI white on light themes and black on dark themes legible.
+    minimumContrastRatio: 4.5,
     cursorBlink: true,
     macOptionClickForcesSelection: true,
     linkHandler: { activate() {} },

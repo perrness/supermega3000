@@ -595,16 +595,15 @@ its snapshot. Check request and session identity again when returning to
 the UI. Require a new report after an observation gap or relaunch. Keep
 earlier reports in Activity Details and reject future-dated signals.
 
-`AgentReading.indicator` drives the badge, card light, section count and
-split-pane attention icon. During continuous observation, silence leaves
-the status unchanged. Model and tool progress, including a completed Codex
-request, keep **Working** visible. Questions, permissions, errors and
-interruptions show **Needs attention**. Only a paired turn stop shows
-**Done**. Startup, submission alone and uncertain evidence leave the
-indicator neutral. The light moves only while working and respects Reduce
-Motion. Codex uses local receipt time. A missed hook can leave the status
-out of date until another report arrives. No change of selection, focus,
-terminal input or clipboard follows a report.
+`AgentReading.indicator` drives the badge, card outline, section count,
+split-pane icon and terminal activity bar. During continuous observation,
+silence leaves the status unchanged. Model and tool progress, including a
+completed Codex request, keep **Working** visible. Questions, permissions,
+errors and interruptions show **Needs attention**. Only a paired turn stop
+shows **Done**. Startup, submission alone and uncertain evidence leave the
+indicator neutral. Codex uses local receipt time. A missed hook can leave
+the status out of date until another report arrives. No change of selection,
+focus, terminal input or clipboard follows a report.
 
 ## External terminals
 
@@ -676,6 +675,18 @@ on load and updates xterm's palette in place, including during Review.
 For System it resolves AppKit's effective appearance explicitly; WebKit
 media queries alone did not follow a window's dark appearance override
 during testing.
+
+Each pane resolves activity from its own session. Only a visible, attached
+pane reporting **Working** has a bar in the terminal's bottom inset.
+The sidebar can still show work on a detached session. Both decorations
+use the workspace palette and stay static when the window is inactive or
+Reduce Motion is on. Neither changes the terminal grid or starts a timer
+to infer progress from output.
+
+A single `WorkspaceEffects` overlay covers the sidebar, split views and
+terminal surfaces without taking clicks or focus. Christmas animates a
+bounded set of Core Animation layers so each frame can reuse the rendered
+workspace. Reduce Motion removes the snow and leaves neon accents static.
 
 This local developer app is not App Sandbox isolation. Commands have the
 user's normal permissions and macOS privacy controls still apply. Select

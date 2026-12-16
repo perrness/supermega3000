@@ -5,7 +5,7 @@ struct ReviewView: View {
     let context: ReviewContext
     var chat: ReviewChat?
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.workspaceTheme) private var theme
+    @Environment(\.workspacePalette) private var palette
     @ViewState private var details = false
     @ViewState private var finding = false
     @AppStorage("reviewWrapLines") private var wrap = true
@@ -58,7 +58,7 @@ struct ReviewView: View {
                         Image(systemName: "chevron.down").font(.caption2)
                     }
                     .padding(.horizontal, 8).padding(.vertical, 4)
-                    .background(Color.accentColor.opacity(0.11), in: RoundedRectangle(cornerRadius: 6))
+                    .background(palette.accent.opacity(0.11), in: RoundedRectangle(cornerRadius: 6))
                 }
                 .buttonStyle(.plain)
                 .help("\(ReviewFile.display(comparison.id)) · Show checkout details")
@@ -89,7 +89,7 @@ struct ReviewView: View {
                 }
                 Divider().frame(height: 16)
                 Button("Wrap lines", systemImage: "return") { wrap.toggle() }
-                    .foregroundStyle(wrap ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(wrap ? palette.accent : Color.secondary)
                     .keyboardShortcut("z", modifiers: .option)
                     .help(wrap ? "Turn off line wrapping (⌥Z)" : "Wrap long lines (⌥Z)")
                     .accessibilityValue(wrap ? "On" : "Off")
@@ -111,7 +111,7 @@ struct ReviewView: View {
         }
         .buttonStyle(.borderless).labelStyle(.iconOnly)
         .padding(.horizontal, 12).frame(height: 44)
-        .background { theme.palette?.banner }
+        .background { WorkspaceBanner() }
         .background(.bar)
     }
 
