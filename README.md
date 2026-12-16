@@ -2,7 +2,7 @@
 
 A native macOS workspace for an interactive shell, OpenAI Codex CLI or
 GitHub Copilot CLI. Pick a repository once, then start a session on its
-current branch, create a branch, or use a sibling worktree. Active Jira assignments
+current branch, switch branches, create a branch, or use a sibling worktree. Active Jira assignments
 and the repository’s open GitHub issues share the sidebar. Multiple
 independent sessions run in tmux with one terminal visible at a time.
 
@@ -133,15 +133,35 @@ or offline, including after relaunch or disconnect. Select the session, not
 
 ## Choose how to start
 
-Use a recent `/usr/bin/git` from Apple's developer tools. The two checkboxes
-are alternatives. Check the launch path, branch and any suggested name
-before clicking **Start**.
+For a fresh branch, choose **New from latest main** (Command-Shift-N),
+edit the suggested name, pick your agent and press **Command-Return**.
+Start fetches `origin/main`, creates and switches to the new branch at
+that commit, then launches the agent. It doesn't move local `main` or
+set the new branch to track `main`. A failed fetch stops the launch.
+
+Use a recent `/usr/bin/git` from Apple's developer tools. Check the path
+and branch preview before starting. Choosing a mode doesn't change Git.
 
 | Selection | What Start does |
 | --- | --- |
-| Neither | Run in the selected main checkout on its current branch. |
-| **New branch** | Create and switch to a new local branch at the current commit. Staged and unstaged edits stay in the main checkout. **All sessions in that checkout see the switch.** |
-| **Use worktree** | Reopen this task’s saved worktree or create one on a new branch. The local base defaults to the current branch. You can change it before starting. Only committed files are copied. The main checkout stays on its branch. |
+| **Current** | Run in the selected checkout as it is. No fetch or switch. |
+| **Switch branch** | Search for a branch or choose **Use main**. **Latest from origin** fetches and fast-forwards the selected branch. A branch found only on origin gets a local tracking branch. Use **Switch now** to apply the switch without launching. |
+| **New branch** | Create and switch to a new local branch. **From** defaults to the current branch. Pick **Latest from origin** to use the freshly fetched commit instead of the local tip. |
+| **Use worktree** | Reopen the task's saved worktree or create a sibling on a new branch. Choose the base just like **New branch**, including **Use latest main**. Only committed files are copied. The original checkout stays unchanged. |
+
+**Fetch origin** refreshes the branch list now without changing local
+branches or files. Use it first if `main` isn't listed yet.
+Under **Current**, **Get latest** fetches the same-named
+branch from origin and fast-forwards the current branch now. To update local
+`main` from another branch, choose **Use main**, **Latest from origin** and
+**Switch now**. Review still compares against local `main`.
+
+**All sessions in the same checkout see switches and updates.** Branching
+from the current local branch keeps staged and unstaged edits. Other
+switches and updates require a clean checkout. The app won't stash, reset
+or create a merge commit. Use a worktree to leave edits in place.
+Fetch uses noninteractive Git access (SSH agent, HTTPS with macOS Keychain,
+or local paths). Local options work without an origin or network connection.
 
 For example, GitHub issue #42, “Fix login”, in `~/repos/billing` suggests
 branch `aw/42-fix-login` and sibling folder `~/repos/billing-42-fix-login`.
@@ -152,8 +172,8 @@ folder is never reused without its saved association. The branch name can
 become public if you push it yourself.
 
 Worktrees share Git history and refs. Each repo and task pair can have
-one managed worktree. Selecting its task checks **Use worktree** by
-default. Uncheck it to run in the main checkout. The catalog lives in
+one managed worktree. Tasks with a saved worktree default to **Use worktree**.
+Choose **Current** to run in the main checkout. The catalog lives in
 `~/Library/Application Support/Agent Workspace/workspaces-v1.json`.
 For sibling worktrees, the repo's parent folder must belong to you and
 disallow group and public writes. Existing worktrees under the old
@@ -169,9 +189,10 @@ match. It never changes your selected repository automatically.
 ### Inspect, recover or remove
 
 **Refresh Status** in **Manage...** checks the actual branch, changes
-and whether its tip is reachable from the **current local base branch**.
-Clean does not mean merged. A squash or cherry-pick need not preserve
-ancestry. The app never merges, pushes or deletes branches.
+and whether its tip is reachable from the **current base ref**. For a tree
+created from origin this is the local `origin/<branch>` tracking ref.
+Use **Fetch origin** to refresh it. Clean does not mean merged. A squash
+or cherry-pick need not preserve ancestry. The app never pushes or deletes branches.
 
 Close external editors and processes first. Stop any sessions using the tree;
 detaching is not enough. **Remove Worktree...** asks separately about the

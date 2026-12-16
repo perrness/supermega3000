@@ -26,7 +26,8 @@ struct GitWorkspaceBar: View {
     @Bindable var terminal: TerminalController
     let project: JiraProject?
     let suggestedName: String
-    let narrow: Bool
+    let width: CGFloat
+    @FocusState private var naming: Bool
     @ViewState private var showing = false
     @ViewState private var inspection = WorktreeInspection()
     @Environment(\.scenePhase) private var scenePhase
@@ -41,56 +42,54 @@ struct GitWorkspaceBar: View {
             return "\(state.actualBranch ?? "Detached HEAD")  ·  \(detail)"
         }
         if configuring {
-            return terminal.checkoutError ?? terminal.checkout?.headLabel ?? "Reading branches..."
+            if let error = terminal.checkoutError { return error }
+            guard let checkout = terminal.checkout else { return "Reading branches..." }
+            return [checkout.headLabel, terminal.gitNotice].compactMap { $0 }.joined(separator: "  ·  ")
         }
         if let project { return terminal.catalog.suggestion(for: project).description }
         return "Select a repository in the sidebar to use Git."
     }
 
-    private func toggle(_ mode: TerminalController.LaunchMode) -> Binding<Bool> {
-        Binding(
-            get: { terminal.launchMode == mode },
-            set: { terminal.launchMode = $0 ? mode : .current })
-    }
-
-    private var row: AnyLayout {
-        narrow ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 12))
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            row {
-                if configuring {
-                    HStack(spacing: 12) {
-                        Toggle("Use worktree", isOn: toggle(.worktree)).fixedSize()
-                            .help("Open the saved checkout or create one beside this repository when you start")
-                        Toggle("New branch", isOn: toggle(.branch)).fixedSize()
-                            .help("Create and switch to a new branch in the main checkout when you start")
+            if configuring { modes }
+            HStack(spacing: 10) {
+                Label {
+                    Text(verbatim: summary).lineLimit(1).truncationMode(.middle)
+                } icon: {
+                    Image(systemName: "arrow.triangle.branch")
+                }
+                .foregroundStyle(.secondary).help(summary)
+                Spacer(minLength: 0)
+                if configuring, let checkout = terminal.checkout {
+                    if width < 430 {
+                        actions(checkout).labelStyle(.iconOnly)
+                    } else if width < 560 {
+                        actions(checkout).labelStyle(.titleOnly)
+                    } else {
+                        actions(checkout)
                     }
                 }
-                HStack(spacing: 12) {
-                    Label {
-                        Text(verbatim: summary).lineLimit(1).truncationMode(.middle)
-                    } icon: {
-                        Image(systemName: "arrow.triangle.branch")
-                    }
-                    .foregroundStyle(.secondary).help(summary)
-                    Spacer(minLength: 0)
-                    if terminal.workspace != nil || project != nil || !terminal.catalog.mappings.isEmpty {
-                        Button("Manage...") { showing = true }.help("Manage this worktree and Jira mappings")
-                    }
-                    Button("Refresh Workspace", systemImage: "arrow.clockwise") {
-                        Task {
-                            await terminal.reloadWorkspaces()
-                            await inspection.refresh(terminal.workspace, using: terminal.manager)
-                        }
-                    }
-                    .labelStyle(.iconOnly).buttonStyle(.borderless).help("Refresh branches and worktree status")
+                if terminal.workspace != nil || project != nil || !terminal.catalog.mappings.isEmpty {
+                    Button("Manage...") { showing = true }.help("Manage this worktree and Jira mappings")
                 }
+                Button("Refresh Workspace", systemImage: "arrow.clockwise") {
+                    Task {
+                        await terminal.reloadWorkspaces()
+                        await inspection.refresh(terminal.workspace, using: terminal.manager)
+                    }
+                }
+                .labelStyle(.iconOnly).buttonStyle(.borderless).help("Refresh local branches and worktree status")
             }
-            .toggleStyle(.checkbox)
-            if configuring, terminal.launchMode != .current, terminal.launchWorkspace == nil {
-                creation
+            if configuring, terminal.launchMode != .current, terminal.launchWorkspace == nil,
+                let checkout = terminal.checkout
+            {
+                branchOptions(checkout)
+            } else if configuring, terminal.launchMode == .current, let checkout = terminal.checkout,
+                checkout.originID != nil, checkout.current != nil,
+                terminal.sessions.contains(where: { $0.directory.path == checkout.repository.path })
+            {
+                Text("Get latest updates the files for all sessions in this checkout.").foregroundStyle(.secondary)
             }
         }
         .font(.callout).controlSize(.small)
@@ -103,57 +102,226 @@ struct GitWorkspaceBar: View {
         }
         .onChange(of: project) { showing = false }
         .onChange(of: terminal.repository) { showing = false }
+        .onChange(of: terminal.launchMode) { _, mode in
+            naming = mode == .branch || (mode == .worktree && terminal.launchWorkspace == nil)
+        }
         .sheet(isPresented: $showing) {
             GitWorkspacePanel(terminal: terminal, task: terminal.task, project: project, inspection: inspection)
         }
     }
 
-    @ViewBuilder private var creation: some View {
-        row {
-            HStack {
-                Text("Name")
-                TextField(
-                    "Task name",
-                    text: Binding(
-                        get: { terminal.launchName ?? suggestedName }, set: { terminal.launchName = $0 })
-                )
-                .textFieldStyle(.roundedBorder).disableAutocorrection(true)
-                if terminal.launchName != nil {
-                    Button("Reset Name", systemImage: "arrow.uturn.backward") { terminal.launchName = nil }
-                        .labelStyle(.iconOnly).buttonStyle(.borderless).help("Use suggested name")
-                }
+    private var modes: some View {
+        let picker = Picker("Start in", selection: $terminal.launchMode) {
+            Text("Current").tag(TerminalController.LaunchMode.current)
+            Text("Switch branch").tag(TerminalController.LaunchMode.switchBranch)
+            Text("New branch").tag(TerminalController.LaunchMode.branch)
+            Text("Use worktree").tag(TerminalController.LaunchMode.worktree)
+        }.labelsHidden()
+        let creating = terminal.launchMode == .branch || (terminal.launchMode == .worktree && terminal.workspace == nil)
+        return HStack {
+            ViewThatFits(in: .horizontal) {
+                picker.pickerStyle(.segmented).fixedSize()
+                picker.pickerStyle(.menu)
             }
-            if terminal.launchMode == .worktree, let checkout = terminal.checkout {
-                Picker(
-                    "Local base",
-                    selection: Binding(
-                        get: { terminal.launchBase ?? checkout.current }, set: { terminal.launchBase = $0 })
-                ) {
-                    Text("Select a branch").tag(LocalBranch?.none)
-                    ForEach(checkout.branches, id: \.self) { branch in
-                        Text(verbatim: "\(branch.name) · \(branch.tip.prefix(8))").tag(Optional(branch))
-                    }
+            Spacer(minLength: 0)
+            if let checkout = terminal.checkout, checkout.originID != nil, checkout.main != nil {
+                let title = creating ? "Use latest main" : "New from latest main"
+                Button(width < 330 ? "Latest main" : title, systemImage: creating ? "arrow.down.circle" : "plus") {
+                    terminal.useLatestMain()
+                    naming = true
                 }
-                .frame(maxWidth: 260)
+                .fixedSize()
+                .accessibilityLabel(title)
+                .keyboardShortcut("n", modifiers: [.command, .shift])
+                .help("Fetch origin/main on Start and create a new branch without moving local main (⌘⇧N)")
+                .disabled(creating && terminal.selectedBase == checkout.main && terminal.latestFromOrigin)
             }
         }
-        if terminal.checkout != nil {
-            switch Result(catching: { try terminal.plan(suggestedName: suggestedName) }) {
-            case .success(.worktree(let tree, _)):
-                Text(verbatim: "Create \(tree.branch) in \(tree.path)")
-                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                Text("Uses committed files only. The main checkout stays on its current branch.")
-                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            case .success(.branch(_, let base, _, let branch)):
-                Text(verbatim: "Switch from \(base.name) to \(branch) at \(base.tip.prefix(8))")
-                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                Text("This switches the main checkout for all sessions and keeps local edits.")
-                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private func actions(_ checkout: RepositorySnapshot) -> some View {
+        if terminal.launchMode == .current, let main = checkout.main, main != checkout.current {
+            Button("Use main", systemImage: "arrow.turn.up.left") {
+                terminal.launchMode = .switchBranch
+                terminal.launchBase = main
+            }
+            .help("Select main for the next session")
+        }
+        if checkout.originID != nil {
+            Button("Fetch origin", systemImage: "arrow.down.circle") {
+                Task {
+                    await terminal.fetchOrigin(checkout)
+                    await inspection.refresh(terminal.workspace, using: terminal.manager)
+                }
+            }
+            .help("Fetch branches from origin now without changing the checkout")
+            if terminal.launchMode == .current, let current = checkout.current,
+                let update = try? checkout.change(to: current, latest: true)
+            {
+                Button("Get latest", systemImage: "arrow.down.to.line") {
+                    Task { await terminal.switchNow(update) }
+                }
+                .help("Fetch origin/\(current.name) and fast-forward \(current.name) now for all sessions")
+            }
+        }
+    }
+
+    @ViewBuilder private func branchOptions(_ checkout: RepositorySnapshot) -> some View {
+        let switching = terminal.launchMode == .switchBranch
+        let plan = Result(catching: { try terminal.plan(suggestedName: suggestedName) })
+        let row = width < (switching ? 430 : 580)
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 12))
+        let picker = HStack {
+            Text(switching ? "Switch to" : "From").fixedSize()
+            BranchPicker(checkout: checkout, switching: switching, selected: terminal.selectedBase) { branch in
+                terminal.launchBase = branch
+            }
+        }
+        row {
+            if switching {
+                picker
+            } else {
+                HStack {
+                    Text("Name")
+                    TextField(
+                        "Task name",
+                        text: Binding(
+                            get: { terminal.launchName ?? suggestedName }, set: { terminal.launchName = $0 })
+                    )
+                    .textFieldStyle(.roundedBorder).disableAutocorrection(true).focused($naming)
+                    if terminal.launchName != nil {
+                        Button("Reset Name", systemImage: "arrow.uturn.backward") { terminal.launchName = nil }
+                            .labelStyle(.iconOnly).buttonStyle(.borderless).help("Use suggested name")
+                    }
+                }
+            }
+            HStack {
+                if !switching { picker }
+                if checkout.originID != nil, let base = terminal.selectedBase, base.remote == nil {
+                    Toggle("Latest from origin", isOn: $terminal.latestFromOrigin)
+                        .toggleStyle(.checkbox).fixedSize()
+                        .help(switching ? "Fetch origin/\(base.name) and fast-forward only"
+                            : "Fetch origin/\(base.name) on Start without moving the local branch")
+                }
+                if switching, case .success(.branch(let change)) = plan {
+                    Button("Switch now") { Task { await terminal.switchNow(change) } }
+                        .help("Apply this switch without starting a session")
+                }
+            }
+        }
+        Group {
+            switch plan {
+            case .success(.worktree(let tree, let base)):
+                let action = preview("create \(tree.branch)", from: base, fetch: tree.fetchOrigin != nil)
+                Text(verbatim: "\(action) in \(tree.path).")
+                Text("Committed files only. The main checkout stays unchanged.").foregroundStyle(.secondary)
+            case .success(.branch(let change)):
+                if change.newName != nil {
+                    let action = preview(
+                        "create and switch to \(change.branch)", from: change.base, fetch: change.fetchOrigin != nil)
+                    Text(verbatim: "\(action).")
+                } else if change.base.remote != nil {
+                    Text(verbatim: "On Start: fetch and track \(change.base.label) as \(change.branch).")
+                } else if change.fetchOrigin != nil {
+                    Text(verbatim: "On Start: switch to \(change.branch) and get the latest from origin (fast-forward only).")
+                } else {
+                    Text(verbatim: "On Start: switch to \(change.branch) at \(change.base.tip.prefix(8)).")
+                }
+                Text(change.base == change.current && change.fetchOrigin == nil
+                    ? "All sessions in this checkout switch branches. Local edits stay here."
+                    : "Requires a clean checkout. All sessions in it switch branches.")
+                    .foregroundStyle(.secondary)
+            case .failure where terminal.selectedBase == nil:
+                Text("Choose a branch to continue.").foregroundStyle(.secondary)
             case .failure(let error):
                 Label(error.localizedDescription, systemImage: "exclamationmark.triangle")
             default: EmptyView()
             }
         }
+        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func preview(_ action: String, from base: LocalBranch, fetch: Bool) -> String {
+        fetch ? "On Start: fetch origin/\(base.name), then \(action)"
+            : "On Start: \(action) from \(base.name) at \(base.tip.prefix(8))"
+    }
+}
+
+private struct BranchPicker: View {
+    let checkout: RepositorySnapshot
+    let switching: Bool
+    let selected: LocalBranch?
+    let select: (LocalBranch) -> Void
+    @ViewState private var showing = false
+    @ViewState private var query = ""
+    @FocusState private var searching: Bool
+
+    private var matches: [LocalBranch] {
+        var pinned = [LocalBranch]()
+        if let main = checkout.main { pinned.append(main) }
+        if let current = checkout.current, !pinned.contains(current) { pinned.append(current) }
+        let branches = pinned + checkout.choices.filter { !pinned.contains($0) }
+        return query.isEmpty ? branches : branches.filter { $0.label.localizedStandardContains(query) }
+    }
+
+    var body: some View {
+        Button {
+            query = ""
+            showing = true
+        } label: {
+            HStack {
+                Text(verbatim: selected?.label ?? "Choose branch").lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.up.chevron.down").font(.caption)
+            }
+            .frame(maxWidth: 200)
+        }
+        .help(selected?.label ?? "Choose a branch")
+        .popover(isPresented: $showing) {
+            let branches = matches
+            VStack(alignment: .leading, spacing: 8) {
+                TextField("Search branches", text: $query)
+                    .textFieldStyle(.roundedBorder).disableAutocorrection(true)
+                    .focused($searching).onAppear { searching = true }
+                    .onSubmit {
+                        if let branch = branches.first(where: { !unavailable($0) }) { choose(branch) }
+                    }
+                if branches.isEmpty { Text("No matching branches").foregroundStyle(.secondary) }
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        ForEach(branches, id: \.self) { branch in
+                            Button { choose(branch) } label: {
+                                HStack {
+                                    Image(systemName: "checkmark").opacity(branch == selected ? 1 : 0)
+                                    Text(verbatim: branch.label).lineLimit(1).truncationMode(.middle)
+                                    Spacer()
+                                    if branch == checkout.current {
+                                        Text("Current")
+                                    } else if unavailable(branch) {
+                                        Text("In another worktree")
+                                    } else {
+                                        Text(verbatim: String(branch.tip.prefix(8))).monospaced()
+                                    }
+                                }
+                                .padding(5).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain).disabled(unavailable(branch)).help(branch.label)
+                        }
+                    }
+                }
+                .frame(maxHeight: 260)
+            }
+            .padding(12).frame(width: 360)
+        }
+    }
+
+    private func unavailable(_ branch: LocalBranch) -> Bool {
+        switching && (branch == checkout.current || checkout.otherCheckout(of: branch) != nil)
+    }
+
+    private func choose(_ branch: LocalBranch) {
+        select(branch)
+        showing = false
     }
 }
 
@@ -174,7 +342,7 @@ private struct GitWorkspacePanel: View {
                 let tree = state.workspace
                 return """
                     Remove \(tree.path) from \(tree.repository.path)?
-                    \(tree.branch) at \(state.tip.prefix(12)) is reachable from \(tree.base.name).
+                    \(tree.branch) at \(state.tip.prefix(12)) is reachable from \(tree.base.label).
                     Close external editors and processes first. The branch will be kept.
                     """
             case .forget(let tree):
@@ -251,7 +419,7 @@ private struct GitWorkspacePanel: View {
     @ViewBuilder private func existing(_ tree: ManagedWorktree) -> some View {
         path("Repository", tree.repository.path)
         path("Worktree", tree.path)
-        path("Local base", "\(tree.base.name)  (created from \(tree.base.tip.prefix(12)))")
+        path("Base", "\(tree.base.label)  (created from \(tree.base.tip.prefix(12)))")
         if let state = inspection.state, state.workspace == tree {
             path("Branch", "\(state.actualBranch ?? "Detached HEAD")  \(state.tip.prefix(12))")
             Text(verbatim: "\(state.changeSummary)  ·  \(state.integrationSummary)").font(.headline)

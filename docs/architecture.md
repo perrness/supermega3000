@@ -436,7 +436,7 @@ Git state on demand.
 - `WorkspaceStore` uses one atomically replaced `workspaces-v1.json` under
   `~/Library/Application Support/Agent Workspace/`. Store mapping keys and
   active and recent repository identities, plus task ID, workspace UUID,
-  original local base and commit, branch, path and directory identities for
+  original base ref and commit, branch, path and directory identities for
   each managed tree. The names can include a slug from an issue key and title.
   Store no account credentials, descriptions, assignment history or session
   index. Reject malformed or duplicate records. For catalog changes and managed starts,
@@ -448,13 +448,22 @@ Git state on demand.
   non-main registration and expected branch. No implicit adoption, repair
   or recreation. A move or filesystem identity change can require manual
   recovery even when the contents look familiar.
-- The launcher binds the displayed plan, program and task together. Neither
-  checkbox means the main checkout as it is. **New branch** rechecks the
-  current local branch and commit and runs `git switch --no-track -c` from
-  HEAD. All sessions in that checkout see the branch switch and local edits.
+- The launcher binds the displayed plan, program and task together. **Current**
+  leaves the checkout as it is. **Switch branch** and **New branch** recheck
+  the current and selected tips, other worktrees and the intended branch name.
+  Only branching from the current local branch can carry local edits. Otherwise
+  require a clean checkout and protect ignored files. All sessions in that
+  checkout see the switch. Verify the resulting branch and tip before launch.
+- **Fetch origin** updates only `refs/remotes/origin/*`. **Get latest** and
+  launches using **Latest from origin** fetch the specific same-named ref
+  so a missing branch cannot fall back to a cached tip. Pin the origin by
+  URL digest. Existing branches must fast-forward (`merge --ff-only`, no
+  autostash); check ancestry before switching. An origin-only switch creates
+  a tracking branch. New branches use `switch --no-track -c` at the resolved
+  commit without switching to or moving the base.
 - **Use worktree** reuses a saved association for this task and repo or
   previews a sibling directory named `<repo>-<key>-<task>`. Edit the name
-  or choose a different local base before Start. Fold names into bounded
+  or choose a local or freshly fetched origin base before Start. Fold names into bounded
   lowercase ASCII components separated by hyphens. Prefix branches with
   `aw/` and show numbered alternatives for retained names. Refuse occupied
   directories and overlapping checkouts. Older associations under the app's
@@ -472,8 +481,11 @@ separate arguments, null stdin, bounded time and output, and a restricted
 environment. No inherited Git overrides, global/system configuration,
 interactive prompts, lazy network fetch, optional locks or replacement
 objects. Disable hooks in the filesystem, filesystem monitors and automatic
-maintenance; refuse configured command hooks and external filters. This
-deliberately doesn't emulate every user configuration. Choose trusted repos.
+maintenance; refuse configured command hooks and external filters. Only
+explicit fetches enable HTTPS, SSH and file transports. Use the macOS
+Keychain helper or batch SSH with the agent socket, not repository
+credential helpers. Don't expose Git diagnostics or remote URLs in the UI.
+This deliberately doesn't emulate every user configuration. Choose trusted repos.
 User-launched shells and CLIs retain their own normal configuration.
 
 Use NUL-framed `worktree list --porcelain -z` and status records. Don't
@@ -490,8 +502,10 @@ Removal is separately confirmed against an exact snapshot. Check again:
 
 - Match ownership, registration, branch, tips and lock/operation state.
   Require the original starting commit and current worktree tip to be
-  ancestors of the current named local base, not an upstream or arbitrary
-  HEAD. Only exit 0 from `merge-base --is-ancestor` proves reachability.
+  ancestors of the current named base ref, not an inferred upstream or
+  arbitrary HEAD. Track the ref namespace separately: older records use
+  `refs/heads`, while origin bases use `refs/remotes/origin`. Status and
+  removal never fetch. Only exit 0 from `merge-base --is-ancestor` proves reachability.
 - Query all candidate app servers in the current tmux root, including
   detached panes. Check association, original directory and current path,
   including subdirectories and aliases. Fail closed on ambiguous responses

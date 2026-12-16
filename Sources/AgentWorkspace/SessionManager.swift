@@ -53,9 +53,10 @@ actor SessionManager {
         task: WorkspaceTask, program: Program, plan: LaunchPlan, size: TerminalSize, observe: Bool = false
     ) throws -> WorkspaceSession {
         guard task.belongs(to: plan.repository) else { throw WorkspaceError.changed }
-        func run(_ directory: URL, tree: UUID? = nil) throws -> WorkspaceSession {
+        func run(_ directory: URL, tree: UUID? = nil, expected: LocalBranch? = nil) throws -> WorkspaceSession {
             try launch(
-                task: task, program: program, directory: directory, size: size, worktreeID: tree, observe: observe)
+                task: task, program: program, directory: directory, size: size, worktreeID: tree,
+                expected: expected, observe: observe)
         }
         // Check for missing tools before making any Git changes. Hook setup belongs to the actual launch only.
         func preflight(_ repository: LocalRepository) throws {
@@ -69,21 +70,14 @@ actor SessionManager {
         case .saved(let tree):
             guard tree.matches(task) else { throw WorkspaceError.changed }
             return try run(tree.url, tree: tree.id)
-        case .branch(let repository, let base, let name, let branch):
-            try preflight(repository)
+        case .branch(let change):
+            try preflight(change.repository)
             return try store.locked { _ in
-                let current = try snapshot(repository)
-                guard current.current == base, try current.branch(for: name, worktree: false) == branch else {
-                    throw WorkspaceError.changed
-                }
-                try git.newBranch(branch, in: repository)
-                guard try snapshot(repository).current == LocalBranch(name: branch, tip: base.tip) else {
-                    throw WorkspaceError("Could not verify the new branch. Inspect the checkout before retrying.")
-                }
+                let expected = try prepare(change)
                 do {
-                    return try run(repository.url)
+                    return try run(change.repository.url, expected: expected)
                 } catch {
-                    throw WorkspaceError("Switched to \(branch). \(error.localizedDescription)")
+                    throw WorkspaceError("Switched to \(expected.name). \(error.localizedDescription)")
                 }
             }
         case .worktree(let preview, let base):
@@ -129,7 +123,7 @@ actor SessionManager {
 
     private func launch(
         task: WorkspaceTask, program: Program, directory: URL, size: TerminalSize,
-        worktreeID: UUID?, replacing previous: WorkspaceSession? = nil, observe: Bool
+        worktreeID: UUID?, expected: LocalBranch? = nil, replacing previous: WorkspaceSession? = nil, observe: Bool
     ) throws -> WorkspaceSession {
         guard task.repositoryID != nil else { throw WorkspaceError.changed }
         guard let config = Assets.tmux, FileManager.default.isReadableFile(atPath: config.path)
@@ -151,6 +145,10 @@ actor SessionManager {
         func create(_ attempted: inout Bool) throws -> WorkspaceSession {
             // Tool and login shell probes can take seconds. Don't replace a pane if the checkout changed.
             try main?.verify()
+            if let expected, let main {
+                let head = try git.trees(in: main).first
+                guard head?.branch == expected.name, head?.tip == expected.tip else { throw WorkspaceError.changed }
+            }
             if let previous { try stop(previous) }
             attempted = true
             guard try output(launch.create(config: config, size: size)) != nil,

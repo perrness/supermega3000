@@ -163,8 +163,14 @@ struct LocalRepository: Hashable, Codable, Sendable {
 }
 
 struct LocalBranch: Hashable, Codable, Sendable {
+    enum Remote: String, Codable, Sendable { case origin }
+
     let name: String
     let tip: String
+    // Older worktrees always used refs/heads, even for a local branch named "origin/main".
+    var remote: Remote?
+
+    var label: String { remote == nil ? name : "origin/\(name)" }
 }
 
 extension WorkspaceTask {
@@ -212,15 +218,48 @@ struct RepositorySnapshot: Sendable {
     let repository: LocalRepository
     let branches: [LocalBranch]
     let trees: [GitClient.Tree]
+    let originID: Data?
+    let originBranches: [LocalBranch]
 
     var current: LocalBranch? {
         guard let first = trees.first else { return nil }
         return branches.first { $0.name == first.branch && $0.tip == first.tip }
     }
 
+    var main: LocalBranch? {
+        branches.first { $0.name == "main" } ?? originBranches.first { $0.name == "main" }
+    }
+
+    var choices: [LocalBranch] {
+        let local = Set(branches.map(\.name))
+        return branches + originBranches.filter { !local.contains($0.name) }
+    }
+
     var headLabel: String {
         if let branch = trees.first?.branch { return branch }
         return "Detached HEAD \(trees.first?.tip.prefix(10) ?? "")"
+    }
+
+    func otherCheckout(of branch: LocalBranch) -> String? {
+        trees.dropFirst().first { $0.branch == branch.name }?.path
+    }
+
+    func fetchOrigin(for base: LocalBranch, latest: Bool) throws -> Data? {
+        guard (base.remote == nil ? branches : originBranches).contains(base) else { throw WorkspaceError.changed }
+        guard latest || base.remote != nil else { return nil }
+        guard let originID else { throw WorkspaceError("No origin is configured for this repository.") }
+        return originID
+    }
+
+    func change(to base: LocalBranch, latest: Bool, newName: String? = nil) throws -> BranchChange {
+        guard let current else { throw WorkspaceError("Switching requires a committed current branch.") }
+        if newName == nil, let path = otherCheckout(of: base) {
+            throw WorkspaceError("\(base.name) is already checked out at \(path).")
+        }
+        let target = try newName.map { try branch(for: $0, worktree: false) } ?? base.name
+        return try BranchChange(
+            repository: repository, current: current, base: base, fetchOrigin: fetchOrigin(for: base, latest: latest),
+            newName: newName, branch: target)
     }
 
     func branch(for name: String, worktree: Bool) throws -> String {
@@ -250,11 +289,22 @@ struct RepositorySnapshot: Sendable {
         guard !trees.contains(where: { containsPath($0.path, path) || containsPath(path, $0.path) }) else {
             throw WorkspaceError("The destination overlaps a registered checkout. Choose another name.")
         }
-        guard !branches.isEmpty else { throw WorkspaceError("This repository has no committed local base branches.") }
+        guard !branches.isEmpty || !originBranches.isEmpty else {
+            throw WorkspaceError("This repository has no committed base branches.")
+        }
         return WorkspacePreview(
-            task: task.scoped(to: scope), repository: repository, bases: branches, name: name, branch: branch,
-            path: path)
+            task: task.scoped(to: scope), repository: repository, bases: branches + originBranches, name: name,
+            branch: branch, path: path)
     }
+}
+
+struct BranchChange: Equatable, Sendable {
+    let repository: LocalRepository
+    let current: LocalBranch
+    let base: LocalBranch
+    let fetchOrigin: Data?
+    let newName: String?
+    let branch: String
 }
 
 struct WorkspacePreview: Equatable, Sendable {
@@ -264,17 +314,27 @@ struct WorkspacePreview: Equatable, Sendable {
     let name: String
     let branch: String
     let path: String
+    var fetchOrigin: Data?
 }
 
 enum LaunchPlan: Equatable, Sendable {
     case checkout(LocalRepository)
-    case branch(LocalRepository, base: LocalBranch, name: String, branch: String)
+    case branch(BranchChange)
     case worktree(WorkspacePreview, base: LocalBranch)
     case saved(ManagedWorktree)
 
+    var fetchesOrigin: Bool {
+        switch self {
+        case .branch(let change): change.fetchOrigin != nil
+        case .worktree(let preview, _): preview.fetchOrigin != nil
+        case .checkout, .saved: false
+        }
+    }
+
     var repository: LocalRepository {
         switch self {
-        case .checkout(let repo), .branch(let repo, _, _, _): repo
+        case .checkout(let repo): repo
+        case .branch(let change): change.repository
         case .worktree(let preview, _): preview.repository
         case .saved(let tree): tree.repository
         }
@@ -282,7 +342,7 @@ enum LaunchPlan: Equatable, Sendable {
 
     var directory: URL {
         switch self {
-        case .checkout(let repo), .branch(let repo, _, _, _): repo.url
+        case .checkout, .branch: repository.url
         case .worktree(let preview, _): URL(fileURLWithPath: preview.path, isDirectory: true)
         case .saved(let tree): tree.url
         }
@@ -320,16 +380,16 @@ struct WorktreeStatus: Equatable, Sendable {
     var changeSummary: String { changes.isEmpty ? "Clean" : changes.sorted().joined(separator: ", ") }
     var integrationSummary: String {
         switch integrated {
-        case true: "Reachable from \(workspace.base.name)"
-        case false: "Not merged into \(workspace.base.name)"
-        case nil: "Unknown integration with \(workspace.base.name)"
+        case true: "Reachable from \(workspace.base.label)"
+        case false: "Not merged into \(workspace.base.label)"
+        case nil: "Unknown integration with \(workspace.base.label)"
         }
     }
 
     var removalBlock: String? {
         if let problem { return problem }
         if !changes.isEmpty { return "Preserve all changes and ignored files before removing." }
-        if integrated != true { return "The worktree tip must be reachable from \(workspace.base.name)." }
+        if integrated != true { return "The worktree tip must be reachable from \(workspace.base.label)." }
         return nil
     }
 }

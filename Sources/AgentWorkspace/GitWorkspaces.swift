@@ -26,8 +26,91 @@ extension SessionManager {
     nonisolated func snapshot(_ repository: LocalRepository) throws -> RepositorySnapshot {
         try store.checkLocation(of: repository)
         _ = try git.repository(at: repository.url, expecting: repository)
+        let originID = try git.originID(in: repository)
         return RepositorySnapshot(
-            repository: repository, branches: try git.branches(in: repository), trees: try git.trees(in: repository))
+            repository: repository, branches: try git.branches(in: repository), trees: try git.trees(in: repository),
+            originID: originID,
+            originBranches: originID == nil ? [] : try git.branches(in: repository, remote: .origin))
+    }
+
+    func fetchOrigin(in repository: LocalRepository, expecting originID: Data) throws {
+        try store.locked { _ in
+            try store.checkLocation(of: repository)
+            _ = try git.repository(at: repository.url, expecting: repository)
+            try git.fetch(in: repository, expecting: originID)
+        }
+    }
+
+    private func resolve(_ base: LocalBranch, in checkout: RepositorySnapshot, fetching origin: Data?) throws
+        -> (RepositorySnapshot, LocalBranch)
+    {
+        guard try checkout.fetchOrigin(for: base, latest: origin != nil) == origin else { throw WorkspaceError.changed }
+        guard let origin else { return (checkout, base) }
+        try git.fetch(in: checkout.repository, expecting: origin, branch: base.name)
+        let fresh = try snapshot(checkout.repository)
+        guard fresh.originID == origin, let tip = fresh.originBranches.first(where: { $0.name == base.name }),
+            base.remote != nil || fresh.branches.contains(base)
+        else { throw WorkspaceError.changed }
+        return (fresh, tip)
+    }
+
+    func switchBranch(_ change: BranchChange) throws {
+        guard change.newName == nil else { throw WorkspaceError.changed }
+        _ = try store.locked { _ in try prepare(change) }
+    }
+
+    // Called under the workspace lock, either explicitly or as part of Start after tool preflight.
+    func prepare(_ change: BranchChange) throws -> LocalBranch {
+        let repo = change.repository
+        let initial = try snapshot(repo)
+        guard try initial.change(to: change.base, latest: change.fetchOrigin != nil, newName: change.newName) == change
+        else { throw WorkspaceError.changed }
+        let (fresh, start) = try resolve(change.base, in: initial, fetching: change.fetchOrigin)
+        guard fresh.current == change.current else { throw WorkspaceError.changed }
+        if try git.operationInProgress(at: repo.path + "/.git") {
+            throw WorkspaceError("A Git operation is in progress. Finish it before switching branches.")
+        }
+        if change.newName == nil || start != change.current {
+            guard try git.changes(at: repo.path).subtracting(["Ignored"]).isEmpty else {
+                throw WorkspaceError("Commit or stash local changes and untracked files first, or use a worktree.")
+            }
+        }
+        let expected = LocalBranch(name: change.branch, tip: start.tip)
+        do {
+            if let name = change.newName {
+                guard try fresh.branch(for: name, worktree: false) == change.branch else {
+                    throw WorkspaceError.changed
+                }
+                try git.newBranch(change.branch, from: start, in: repo)
+            } else {
+                try switchBranch(to: change.base, at: start, in: fresh)
+            }
+        } catch let error as WorkspaceError where error == .uncertain {
+            throw WorkspaceError("Could not switch or update \(change.branch). Check for conflicting files and refresh.")
+        }
+        guard try snapshot(repo).current == expected else {
+            throw WorkspaceError("Could not verify \(change.branch). Inspect the checkout before retrying.")
+        }
+        return expected
+    }
+
+    private func switchBranch(to target: LocalBranch, at start: LocalBranch, in checkout: RepositorySnapshot) throws {
+        let repo = checkout.repository
+        guard checkout.otherCheckout(of: target) == nil else { throw WorkspaceError.changed }
+        if target.remote != nil {
+            guard !checkout.branches.contains(where: { $0.name == target.name }) else { throw WorkspaceError.changed }
+            try git.switchBranch(to: start, in: repo)
+            return
+        }
+        // Check ancestry before leaving the user's current branch.
+        if target.tip != start.tip, try !git.isAncestor(target.tip, of: start.tip, in: repo) {
+            throw WorkspaceError("Cannot fast-forward \(target.name). It has local commits not on \(start.label).")
+        }
+        if target != checkout.current { try git.switchBranch(to: target, in: repo) }
+        if target.tip != start.tip {
+            guard try snapshot(repo).current == target else { throw WorkspaceError.changed }
+            try git.fastForward(to: start.tip, in: repo)
+        }
     }
 
     func preview(
@@ -47,27 +130,27 @@ extension SessionManager {
         else { throw WorkspaceError.changed }
         return try store.update { catalog in
             if let saved = catalog.workspace(for: preview.task, in: repository) {
-                guard saved.path == preview.path, saved.base == base, saved.branch == preview.branch,
-                    try status(of: saved).problem == nil
+                guard preview.fetchOrigin == nil, saved.path == preview.path, saved.base == base,
+                    saved.branch == preview.branch, try status(of: saved).problem == nil
                 else { throw WorkspaceError.changed }
                 return
             }
             guard !catalog.worktrees.contains(where: { $0.path == preview.path }) else { throw WorkspaceError.changed }
-            let fresh = try self.preview(
-                task: preview.task, at: repository.url, expecting: repository, name: preview.name)
-            guard fresh.bases.contains(base), fresh.branch == preview.branch, fresh.path == preview.path else {
+            let (checkout, start) = try resolve(base, in: snapshot(repository), fetching: preview.fetchOrigin)
+            let fresh = try checkout.preview(task: preview.task, name: preview.name)
+            guard fresh.bases.contains(start), fresh.branch == preview.branch, fresh.path == preview.path else {
                 throw WorkspaceError.changed
             }
             try store.checkDestination(fresh, reserve: true)
             do {
                 let directory = try DirectoryID(fresh.path)
-                try git.add(fresh, from: base)
+                try git.add(fresh, from: start)
                 let admin = try git.adminDirectory(at: fresh.path, in: repository)
                 let tree = ManagedWorktree(
-                    id: UUID(), task: fresh.task, repository: repository, base: base, branch: fresh.branch,
+                    id: UUID(), task: fresh.task, repository: repository, base: start, branch: fresh.branch,
                     path: fresh.path, directory: directory, admin: try DirectoryID(admin))
                 let state = try status(of: tree)
-                guard state.tip == base.tip, state.problem == nil else { throw WorkspaceError.changed }
+                guard state.tip == start.tip, state.problem == nil else { throw WorkspaceError.changed }
                 catalog.worktrees.append(tree)
             } catch {
                 throw WorkspaceError(
@@ -105,11 +188,8 @@ extension SessionManager {
             throw WorkspaceError.stale
         }
         let branches = try git.branches(in: repository)
-        let base = branches.first { $0.name == tree.base.name }
-        let operations = [
-            "index.lock", "HEAD.lock", "MERGE_HEAD", "REVERT_HEAD", "CHERRY_PICK_HEAD", "BISECT_LOG",
-            "rebase-apply", "rebase-merge", "sequencer",
-        ]
+        let bases = tree.base.remote == nil ? branches : try git.branches(in: repository, remote: .origin)
+        let base = bases.first { $0.name == tree.base.name }
         var problem: String?
         if entry.branch != tree.branch || !branches.contains(LocalBranch(name: tree.branch, tip: entry.tip))
             || registrations.filter({ $0.branch == tree.branch }).count != 1
@@ -117,14 +197,14 @@ extension SessionManager {
             problem = "Expected the original branch \(tree.branch). Check the linked checkout."
         } else if entry.locked {
             problem = "This worktree is locked in Git."
-        } else if try operations.contains(where: { try fileInfo(admin + "/" + $0) != nil }) {
+        } else if try git.operationInProgress(at: admin) {
             problem = "A Git operation is in progress. Finish it manually."
         } else if let base {
             if base.tip != tree.base.tip, try !git.isAncestor(tree.base.tip, of: base.tip, in: repository) {
-                problem = "The local base \(base.name) no longer contains the selected starting commit."
+                problem = "The base \(base.label) no longer contains the selected starting commit."
             }
         } else {
-            problem = "The local base \(tree.base.name) is missing or no longer a branch."
+            problem = "The base \(tree.base.label) is missing or no longer a branch."
         }
         let integrated = try base.map { try git.isAncestor(entry.tip, of: $0.tip, in: repository) }
         if forRemoval, problem == nil, integrated == true { try git.verifyContents(at: tree.path) }

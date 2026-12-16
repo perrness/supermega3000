@@ -5,7 +5,7 @@ import Observation
 @Observable
 final class TerminalController {
     enum Phase { case idle, connecting, attached }
-    enum LaunchMode { case current, branch, worktree }
+    enum LaunchMode { case current, switchBranch, branch, worktree }
     struct LaunchRequest: Equatable {
         let task: WorkspaceTask
         let program: Program
@@ -14,6 +14,10 @@ final class TerminalController {
     }
     enum Operation: String {
         case choosing = "Opening repository"
+        case fetching = "Fetching origin"
+        case updating = "Getting latest changes"
+        case switching = "Switching branches"
+        case fetchingAndStarting = "Fetching origin and starting"
         case starting = "Starting"
         case stopping = "Stopping"
         case restarting = "Restarting"
@@ -27,12 +31,14 @@ final class TerminalController {
     private var checkoutRequest: UUID?
     private(set) var checkout: RepositorySnapshot?
     private(set) var checkoutError: String?
+    private(set) var gitNotice: String?
     private var restoredRepository = false
     private(set) var repository: LocalRepository?
     private(set) var repositoryTask: WorkspaceTask?
     private var chosenMode: LaunchMode?
     var launchName: String?
     var launchBase: LocalBranch?
+    var latestFromOrigin = false
     private(set) var task: WorkspaceTask = .explore
     private(set) var sessions: [WorkspaceSession] = []
     private var activity: [UUID: AgentReading] = [:]
@@ -71,7 +77,31 @@ final class TerminalController {
 
     var launchMode: LaunchMode {
         get { chosenMode ?? (workspace == nil ? .current : .worktree) }
-        set { chosenMode = newValue }
+        set {
+            if launchMode != newValue {
+                if newValue == .current || newValue == .switchBranch || launchWorkspace != nil {
+                    launchBase = nil
+                    latestFromOrigin = false
+                } else if launchMode == .switchBranch {
+                    launchBase = selectedBase
+                }
+                gitNotice = nil
+            }
+            chosenMode = newValue
+        }
+    }
+
+    var selectedBase: LocalBranch? {
+        if let launchBase { return launchBase }
+        if launchMode == .switchBranch { return checkout?.main == checkout?.current ? nil : checkout?.main }
+        return checkout?.current
+    }
+
+    func useLatestMain() {
+        guard let checkout, checkout.originID != nil, let main = checkout.main else { return }
+        if launchMode != .worktree || launchWorkspace != nil { launchMode = .branch }
+        launchBase = main
+        latestFromOrigin = true
     }
 
     var launchWorkspace: ManagedWorktree? { launchMode == .worktree ? workspace : nil }
@@ -167,6 +197,7 @@ final class TerminalController {
 
     func refreshCheckout() async {
         guard let repository else { return }
+        gitNotice = nil
         let request = UUID()
         checkoutRequest = request
         do {
@@ -174,6 +205,11 @@ final class TerminalController {
             guard checkoutRequest == request else { return }
             checkout = result
             checkoutError = nil
+            if let old = launchBase, let refreshed = result.choices.first(where: {
+                $0.name == old.name && $0.remote == old.remote
+            }) {
+                launchBase = refreshed
+            }
         } catch {
             guard checkoutRequest == request else { return }
             checkout = nil
@@ -185,6 +221,48 @@ final class TerminalController {
         chosenMode = nil
         launchName = nil
         launchBase = nil
+        latestFromOrigin = false
+        gitNotice = nil
+    }
+
+    func fetchOrigin(_ snapshot: RepositorySnapshot) async {
+        guard let origin = snapshot.originID, repository == snapshot.repository, checkout?.originID == origin else {
+            return
+        }
+        await gitOperation(.fetching) {
+            try await manager.fetchOrigin(in: snapshot.repository, expecting: origin)
+            return "Fetched origin"
+        }
+    }
+
+    func switchNow(_ change: BranchChange) async {
+        guard change.repository == repository, change.newName == nil,
+            (launchMode == .current && change.base == checkout?.current && change.fetchOrigin != nil)
+                || (launchMode == .switchBranch && (try? plan()) == .branch(change))
+        else { return }
+        await gitOperation(change.fetchOrigin == nil ? .switching : .updating) {
+            try await manager.switchBranch(change)
+            launchMode = .current
+            return change.current == change.base ? "Up to date with origin/\(change.branch)"
+                : "Switched to \(change.branch)"
+        }
+    }
+
+    private func gitOperation(_ action: Operation, perform: () async throws -> String) async {
+        guard operation == nil, selectedID == nil, catalogLoaded else { return }
+        operation = action
+        gitNotice = nil
+        errorMessage = nil
+        let notice: String?
+        do {
+            notice = try await perform()
+        } catch {
+            errorMessage = error.localizedDescription
+            notice = nil
+        }
+        await refreshCheckout()
+        gitNotice = notice
+        operation = nil
     }
 
     func plan(suggestedName: String? = nil) throws -> LaunchPlan {
@@ -194,17 +272,14 @@ final class TerminalController {
         if let tree = launchWorkspace { return .saved(tree) }
         if launchMode == .current { return .checkout(repository) }
         guard let checkout, checkout.repository == repository else { throw WorkspaceError.changed }
+        guard let base = selectedBase else { throw WorkspaceError("Choose a branch.") }
         let name = GitName.slug(launchName ?? suggestedName ?? task.suggestedName())
-        if launchMode == .branch {
-            guard let base = checkout.current else {
-                throw WorkspaceError("Creating a branch requires a committed current branch.")
-            }
-            return .branch(repository, base: base, name: name, branch: try checkout.branch(for: name, worktree: false))
+        if launchMode != .worktree {
+            return .branch(try checkout.change(
+                to: base, latest: latestFromOrigin, newName: launchMode == .branch ? name : nil))
         }
-        let preview = try checkout.preview(task: task, name: name)
-        guard let base = launchBase ?? checkout.current, preview.bases.contains(base) else {
-            throw WorkspaceError("Choose a local base for the worktree.")
-        }
+        var preview = try checkout.preview(task: task, name: name)
+        preview.fetchOrigin = try checkout.fetchOrigin(for: base, latest: latestFromOrigin)
         return .worktree(preview, base: base)
     }
 
@@ -353,7 +428,7 @@ final class TerminalController {
                 if previous.task.repositoryID == nil { await reloadWorkspaces() }
                 remove(previous)
             case .start(let request):
-                operation = .starting
+                operation = request.plan.fetchesOrigin ? .fetchingAndStarting : .starting
                 live = try await manager.start(
                     task: request.task, program: request.program, plan: request.plan, size: size, observe: observe)
                 if case .worktree = request.plan { await reloadWorkspaces() }
@@ -365,8 +440,10 @@ final class TerminalController {
         } catch {
             if case .start(let request) = action {
                 await reloadWorkspaces()
-                if case .branch(_, _, _, let name) = request.plan, checkout?.current?.name == name {
-                    chosenMode = .current
+                if case .branch(let change) = request.plan, change.newName != nil,
+                    checkout?.current?.name == change.branch
+                {
+                    launchMode = .current
                 }
             }
             operation = nil

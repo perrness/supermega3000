@@ -274,7 +274,7 @@ private struct ReviewLocation: View {
             value("Repository", target.checkout.repository.path)
             if let tree = target.checkout.managed {
                 value("Worktree", tree.path)
-                value("Started from", "\(tree.base.name) · \(tree.base.tip)")
+                value("Started from", "\(tree.base.label) · \(tree.base.tip)")
                 if target.branch != tree.branch { ReviewWarning("Different from the saved branch \(tree.branch).") }
             }
             value("Branch", target.branch ?? "Detached HEAD")

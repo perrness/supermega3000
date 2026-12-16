@@ -254,7 +254,7 @@ struct WorkspaceView: View {
                 || (terminal.workspace != nil && terminal.selected?.worktreeID == terminal.workspace?.id)
             {
                 GitWorkspaceBar(
-                    terminal: terminal, project: issue?.project, suggestedName: suggestedName, narrow: narrow
+                    terminal: terminal, project: issue?.project, suggestedName: suggestedName, width: width
                 )
                 .id(terminal.task)
                 .disabled(terminal.operation != nil)

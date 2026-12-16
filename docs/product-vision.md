@@ -12,8 +12,9 @@ together without becoming another agent, LLM client or cloud service.
 - Keep Jira assignments alongside the selected repo's open GitHub issues.
   Work with or without an issue. Keep sessions and saved work separate for
   each local checkout, even when the same issue spans several repos.
-- Stay on the current branch, create a branch in the main checkout or
-  open an isolated worktree beside it. Preview the path and branch before
+- Stay on the current branch, switch branches, create a branch in the main
+  checkout or open an isolated worktree beside it. Choose a local base or
+  explicitly fetch the latest from origin. Preview the path and branch before
   starting. Treat issue text as untrusted and repo mappings as suggestions.
 - Work freely in a terminal or choose an editable workflow. Inspect and edit
   prompts, approve or revise plans, and examine the diff and verification

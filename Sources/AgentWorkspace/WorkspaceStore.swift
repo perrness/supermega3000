@@ -93,7 +93,7 @@ struct WorkspaceStore: Sendable {
                 tree.branch == prefix
                     || (tree.branch.hasPrefix(prefix + "-")
                         && tree.branch.dropFirst(prefix.count + 1).wholeMatch(of: /[1-9][0-9]*/) != nil),
-                tree.branch != tree.base.name
+                tree.base.remote != nil || tree.branch != tree.base.name
             else { throw invalid }
         }
         return catalog

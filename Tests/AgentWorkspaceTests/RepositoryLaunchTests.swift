@@ -4,6 +4,193 @@ import Testing
 @testable import AgentWorkspace
 
 struct RepositoryLaunchTests {
+    private func addOrigin(to fixture: GitFixture) throws -> URL {
+        let origin = fixture.root.appendingPathComponent("origin repo", isDirectory: true)
+        try FileManager.default.copyItem(at: fixture.repository, to: origin)
+        try fixture.git("remote", "add", "origin", origin.path)
+        try Data("upstream\n".utf8).write(to: origin.appendingPathComponent("tracked"))
+        try fixture.git("commit", "-qam", "upstream", at: origin)
+        return origin
+    }
+
+    @Test(.enabled(if: PrivateTmux.available))
+    @MainActor func latestMainFetchesAtStartAndLaunchesAgentOnTheNewBranchWithoutMovingLocalMain() async throws {
+        let fixture = try GitFixture()
+        let origin = try addOrigin(to: fixture)
+        let original = try fixture.git("rev-parse", "main")
+        try fixture.git("switch", "-qc", "other")
+        try fixture.git("commit", "--allow-empty", "-qm", "unrelated")
+        try fixture.git("config", "remote.origin.fetch", "+refs/heads/main:refs/heads/main")
+        let tmux = try PrivateTmux()
+        defer { tmux.cleanup() }
+        var env = tmux.environment
+        env["PATH"] = tmux.folder.path + ":" + (env["PATH"] ?? "")
+        try fixture.script(
+            tmux.folder.appendingPathComponent("copilot"),
+            """
+            echo "agent:$(/usr/bin/git branch --show-current):$(/bin/cat tracked)"
+            exec /bin/cat
+            """)
+        let terminal = TerminalController(manager: fixture.manager(environment: env))
+        defer { terminal.detach() }
+        await terminal.selectRepository(at: fixture.repository)
+        terminal.program = .copilot
+        terminal.useLatestMain()
+        terminal.resize(to: tmux.size, for: terminal.connectionID)
+        let request = try #require(terminal.launchRequest(suggestedName: "fix-login"))
+        #expect(try fixture.git("branch", "--show-current") == "other")
+        #expect(try fixture.git("branch", "-r").isEmpty)
+        try fixture.git("commit", "--allow-empty", "-qm", "last minute", at: origin)
+        let latest = try fixture.git("rev-parse", "main", at: origin)
+        await terminal.start(request)
+        let session = try #require(terminal.selected, "\(terminal.errorMessage ?? "")")
+        try await waitUntil {
+            (try? tmux.command(session.socket, ["capture-pane", "-pt", "=workspace:"]))?
+                .contains("agent:aw/fix-login:upstream") == true
+        }
+        #expect(try fixture.git("rev-parse", "HEAD") == latest)
+        #expect(try fixture.git("rev-parse", "main") == original)
+        #expect(try fixture.git("for-each-ref", "--format=%(upstream)", "refs/heads/aw/fix-login").isEmpty)
+    }
+
+    @Test(.enabled(if: PrivateTmux.available))
+    @MainActor func startsFromSelectedLocalBaseOrSwitchesAndFastForwardsOnStart() async throws {
+        let fixture = try GitFixture()
+        let origin = try addOrigin(to: fixture)
+        let localMain = try fixture.git("rev-parse", "main")
+        try fixture.git("switch", "-qc", "topic")
+        try fixture.git("commit", "--allow-empty", "-qm", "topic only")
+        let tmux = try PrivateTmux()
+        defer { tmux.cleanup() }
+        let terminal = TerminalController(manager: fixture.manager(environment: tmux.environment))
+        defer { terminal.detach() }
+        await terminal.selectRepository(at: fixture.repository)
+        terminal.launchMode = .switchBranch
+        let useMain = try #require(terminal.launchRequest())
+        terminal.launchMode = .branch
+        terminal.resize(to: tmux.size, for: terminal.connectionID)
+        await terminal.start(useMain)
+        #expect(try fixture.git("branch", "--show-current") == "topic")
+        await terminal.start(terminal.launchRequest(suggestedName: "from-main"))
+        #expect(terminal.selected != nil)
+        #expect(try fixture.git("branch", "--show-current") == "aw/from-main")
+        #expect(try fixture.git("rev-parse", "HEAD") == localMain)
+        #expect(try fixture.git("branch", "-r").isEmpty)
+
+        terminal.select(.explore)
+        terminal.launchMode = .switchBranch
+        terminal.latestFromOrigin = true
+        terminal.resize(to: tmux.size, for: terminal.connectionID)
+        await terminal.start(terminal.launchRequest())
+        #expect(terminal.selected?.directory.path == fixture.repository.path)
+        #expect(try fixture.git("branch", "--show-current") == "main")
+        #expect(try fixture.git("rev-parse", "HEAD") == fixture.git("rev-parse", "main", at: origin))
+        #expect(try fixture.git("rev-parse", "aw/from-main") == localMain)
+    }
+
+    @MainActor @Test func fetchSwitchAndGetLatestKeepLocalAndOriginChoicesDistinct() async throws {
+        let fixture = try GitFixture()
+        let origin = try addOrigin(to: fixture)
+        try fixture.git("branch", "release/v1", at: origin)
+        try fixture.git("switch", "-qc", "local")
+        let terminal = TerminalController(manager: fixture.manager())
+        await terminal.selectRepository(at: fixture.repository)
+        let initial = try #require(terminal.checkout)
+        await terminal.fetchOrigin(initial)
+        #expect(terminal.errorMessage == nil)
+        #expect(try fixture.git("branch", "--show-current") == "local")
+        #expect(try fixture.git("rev-parse", "main") == initial.current?.tip)
+        let fetched = try #require(terminal.checkout)
+        #expect(fetched.choices.map(\.name) == ["local", "main", "release/v1"])
+        terminal.launchMode = .switchBranch
+        guard case .branch(let useMain) = try terminal.plan() else {
+            Issue.record("Expected a switch")
+            return
+        }
+        await terminal.switchNow(useMain)
+        #expect(try fixture.git("branch", "--show-current") == "main")
+        let active = try #require(terminal.checkout)
+        let main = try #require(active.current)
+        let update = try active.change(to: main, latest: true)
+        await terminal.switchNow(update)
+        #expect(try fixture.git("rev-parse", "main", at: origin) == terminal.checkout?.current?.tip)
+        let tracked = fixture.repository.appendingPathComponent("tracked")
+        #expect(try String(contentsOf: tracked, encoding: .utf8) == "upstream\n")
+        terminal.launchMode = .switchBranch
+        terminal.launchBase = try #require(terminal.checkout?.choices.first { $0.name == "release/v1" })
+        guard case .branch(let track) = try terminal.plan() else {
+            Issue.record("Expected a switch")
+            return
+        }
+        await terminal.switchNow(track)
+        #expect(try fixture.git("branch", "--show-current") == "release/v1")
+        #expect(try fixture.git("rev-parse", "--abbrev-ref", "@{upstream}") == "origin/release/v1")
+    }
+
+    @MainActor @Test func latestWorktreeUsesTheFetchedBaseEvenWithDirtyAndOutdatedLocalMain() async throws {
+        let fixture = try GitFixture()
+        let origin = try addOrigin(to: fixture)
+        let tracked = fixture.repository.appendingPathComponent("tracked")
+        try Data("local edits\n".utf8).write(to: tracked)
+        let terminal = TerminalController(manager: fixture.manager())
+        await terminal.selectRepository(at: fixture.repository)
+        terminal.launchMode = .worktree
+        terminal.useLatestMain()
+        guard case .worktree(let preview, let base) = try terminal.plan() else {
+            Issue.record("Expected an isolated worktree")
+            return
+        }
+        let catalog = try await terminal.manager.create(preview, from: base)
+        let tree = try #require(catalog.workspace(for: terminal.task))
+        #expect(try fixture.git("rev-parse", "HEAD", at: tree.url) == fixture.git("rev-parse", "main", at: origin))
+        #expect(try fixture.git("rev-parse", "HEAD") == base.tip)
+        #expect(try String(contentsOf: tracked, encoding: .utf8) == "local edits\n")
+        #expect(try await fixture.manager().inspect(tree).integrated == true)
+    }
+
+    @MainActor @Test func refusesDirtySwitchDivergedUpdateAndChangedOriginWithoutMovingHead() async throws {
+        let fixture = try GitFixture()
+        _ = try addOrigin(to: fixture)
+        try fixture.git("commit", "--allow-empty", "-qm", "local only")
+        try fixture.git("switch", "-qc", "topic")
+        let terminal = TerminalController(manager: fixture.manager())
+        await terminal.selectRepository(at: fixture.repository)
+        let checkout = try #require(terminal.checkout)
+        let main = try #require(checkout.main)
+        let tracked = fixture.repository.appendingPathComponent("tracked")
+        try Data("keep me\n".utf8).write(to: tracked)
+        let local = try checkout.change(to: main, latest: false)
+        await #expect(throws: WorkspaceError.self) { try await terminal.manager.switchBranch(local) }
+        #expect(try String(contentsOf: tracked, encoding: .utf8) == "keep me\n")
+        try Data("base\n".utf8).write(to: tracked)
+        let update = try checkout.change(to: main, latest: true)
+        await #expect(throws: WorkspaceError.self) { try await terminal.manager.switchBranch(update) }
+        try fixture.git("remote", "set-url", "origin", fixture.root.appendingPathComponent("missing").path)
+        await #expect(throws: WorkspaceError.changed) { try await terminal.manager.switchBranch(update) }
+        #expect(try fixture.git("branch", "--show-current") == "topic")
+        #expect(try fixture.git("rev-parse", "main") == main.tip)
+    }
+
+    @Test(.enabled(if: PrivateTmux.available))
+    @MainActor func aMissingUpstreamBranchNeverLaunchesFromTheCachedTip() async throws {
+        let fixture = try GitFixture()
+        let origin = try addOrigin(to: fixture)
+        let tmux = try PrivateTmux()
+        defer { tmux.cleanup() }
+        let terminal = TerminalController(manager: fixture.manager(environment: tmux.environment))
+        await terminal.selectRepository(at: fixture.repository)
+        await terminal.fetchOrigin(try #require(terminal.checkout))
+        #expect(try fixture.git("rev-parse", "origin/main") == fixture.git("rev-parse", "main", at: origin))
+        try fixture.git("branch", "-m", "renamed", at: origin)
+        terminal.useLatestMain()
+        terminal.resize(to: tmux.size, for: terminal.connectionID)
+        await terminal.start(terminal.launchRequest())
+        #expect(terminal.errorMessage?.contains("origin/main") == true)
+        #expect(terminal.errorMessage?.contains(origin.path) == false)
+        #expect(try fixture.git("branch", "--list") == "* main")
+        #expect(try await terminal.manager.discover().isEmpty)
+    }
+
     @Test func taskNamesAreReadableBoundedSingleComponents() throws {
         let jira = WorkspaceTask(cloudID: UUID(), issueID: 123)
         #expect(jira.suggestedName(key: "API-53", title: "Fix / login: På nytt…") == "api-53-fix-login-pa-nytt")
