@@ -18,6 +18,7 @@ struct TerminalSize: Equatable, Sendable {
 @MainActor
 final class PTYClient {
     private let process: Process
+    private let slave: FileHandle
     private let reader: DispatchSourceRead
     private let writer: DispatchIO
     private var master: Int32 { Int32(reader.handle) }
@@ -35,8 +36,9 @@ final class PTYClient {
         var replica: Int32 = -1
         var geometry = size.windowSize
         guard openpty(&primary, &replica, nil, nil, &geometry) == 0 else { throw Self.ioError() }
-        let slave = FileHandle(fileDescriptor: replica)
-        defer { try? slave.close() }
+        // Darwin can discard unread output when the last slave closes. Keep our handle
+        // through child exit while the renderer acknowledges any outstanding frame.
+        slave = FileHandle(fileDescriptor: replica, closeOnDealloc: true)
 
         let master = primary
         let input = dup(master)
@@ -102,9 +104,12 @@ final class PTYClient {
     private func readOutput() {
         guard !reader.isCancelled, !rendering else { return }
         var buffer = [UInt8](repeating: 0, count: 32 * 1024)
-        let count = read(master, &buffer, buffer.count)
+        var count: Int
+        repeat {
+            count = read(master, &buffer, buffer.count)
+        } while count < 0 && errno == EINTR
         if count < 0 {
-            if errno == EINTR || (errno == EAGAIN && exitStatus == nil) { return }
+            if errno == EAGAIN && exitStatus == nil { return }
             if errno != EIO && errno != EAGAIN {
                 finish(.failure(Self.ioError()))
                 return
@@ -153,6 +158,7 @@ final class PTYClient {
         reader.cancel()
         if rendering { reader.resume() }
         writer.close(flags: .stop)
+        try? slave.close()
     }
 
     private static func ioError(_ code: Int32 = errno) -> POSIXError {

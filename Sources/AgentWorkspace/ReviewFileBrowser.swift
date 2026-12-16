@@ -4,32 +4,155 @@ struct ReviewFileBrowser {
     struct Section: Identifiable {
         let id: ReviewFile.Group
         let files: [ReviewFile]
-        let stats: ReviewFile.Stats?
     }
 
     private var sources: [(root: String, files: [ReviewFile])] = []
     private(set) var sections: [String: [Section]] = [:]
     private(set) var matches: [(root: String, file: ReviewFile)] = []
     private(set) var fileCount = 0
+    private(set) var diff = ReviewDiff()
+    private(set) var selection: UUID?
+    private(set) var navigation = UUID()
+    private(set) var loadRequest = UUID()
+    private(set) var previews: [UUID: ReviewPatch] = [:]
+    private let cacheBudget: Int
+    private var previewStats: [UUID: ReviewFile.Stats] = [:]
+    private(set) var viewport: Range<Int>?
+    private var collapsed: Set<UUID> = []
+    private var expanded: Set<UUID> = []
     var query = "" { didSet { filter() } }
-    var selection: UUID?
+    var group: ReviewFile.Group? { didSet { filter() } }
+    var filtering: Bool { group != nil || !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     var index: Int? { matches.firstIndex { $0.file.id == selection } }
     var current: ReviewFile? { index.map { matches[$0].file } }
     var root: String? { index.map { matches[$0].root } }
 
+    init(cacheBudget: Int = 64 * 1024 * 1024) {
+        self.cacheBudget = cacheBudget
+    }
+
+    func stats(for file: ReviewFile) -> ReviewFile.Stats? {
+        file.stats ?? previewStats[file.id]
+    }
+
+    func totals(for files: [ReviewFile]) -> ReviewFile.Stats? {
+        var added = 0
+        var removed = 0
+        for file in files {
+            guard let stats = stats(for: file) else { return nil }
+            added += stats.added
+            removed += stats.removed
+        }
+        return ReviewFile.Stats(added: added, removed: removed)
+    }
+
     func shows(_ root: String) -> Bool {
-        query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || sections[root]?.isEmpty == false
+        !filtering || sections[root]?.isEmpty == false
     }
 
     mutating func load(_ sources: [(root: String, files: [ReviewFile])]) {
         self.sources = sources
+        let ids = Set(sources.flatMap { $0.files.map(\.id) })
+        previews = previews.filter { ids.contains($0.key) }
+        previewStats = previewStats.filter { ids.contains($0.key) }
+        collapsed.formIntersection(ids)
+        expanded.formIntersection(ids)
         filter()
     }
 
     mutating func step(_ delta: Int) {
         guard let index, matches.indices.contains(index + delta) else { return }
-        selection = matches[index + delta].file.id
+        jump(to: matches[index + delta].file.id)
+    }
+
+    mutating func jump(to id: UUID) {
+        guard matches.contains(where: { $0.file.id == id }) else { return }
+        selection = id
+        if collapsed.remove(id) != nil { rebuildDiff() }
+        navigation = UUID()
+        if viewport != nil || previews[id] == nil { loadRequest = UUID() }
+    }
+
+    // Scrolling highlights the sidebar without scrolling the document back to the file header.
+    mutating func track(_ id: UUID) {
+        guard id != selection, matches.contains(where: { $0.file.id == id }) else { return }
+        selection = id
+        if viewport != nil || previews[id] == nil { loadRequest = UUID() }
+    }
+
+    mutating func toggleFile(_ id: UUID) {
+        if !collapsed.insert(id).inserted {
+            collapsed.remove(id)
+            if previews[id] == nil { loadRequest = UUID() }
+        }
+        rebuildDiff()
+    }
+
+    mutating func toggleContext(_ id: UUID) {
+        if !expanded.insert(id).inserted { expanded.remove(id) }
+        rebuildDiff()
+    }
+
+    // Once a review fills the cache, keep every visible file and a small buffer around
+    // the selection. Several short files can fit below a long file's last few lines.
+    mutating func showSections(_ range: Range<Int>) {
+        guard viewport != nil, viewport != range, range.lowerBound >= 0, range.upperBound <= matches.count else { return }
+        let idle = nextBatch == nil
+        viewport = range
+        if idle && nextBatch != nil { loadRequest = UUID() }
+    }
+
+    private func previewRange(around index: Int) -> Range<Int> {
+        guard let viewport else { return matches.indices }
+        let nearby = max(0, index - 2)..<min(matches.count, index + 3)
+        guard viewport.contains(index) else { return nearby }
+        return min(nearby.lowerBound, viewport.lowerBound)..<max(nearby.upperBound, viewport.upperBound)
+    }
+
+    var nextBatch: (root: String, ids: Set<UUID>)? {
+        guard let index else { return nil }
+        let range = previewRange(around: index)
+        var ids = Set<UUID>()
+        var root: String?
+        // From the active file to the end, then back toward the start.
+        for offset in 0..<range.count {
+            let i = index + offset < range.upperBound ? index + offset : range.upperBound - offset - 1
+            let item = matches[i]
+            guard !collapsed.contains(item.file.id), previews[item.file.id] == nil else { continue }
+            if let root, root != item.root { break }
+            root = item.root
+            ids.insert(item.file.id)
+            if ids.count == (viewport == nil ? 8 : 1) { break }
+        }
+        return root.map { ($0, ids) }
+    }
+
+    mutating func apply(_ batch: [UUID: ReviewPatch]) {
+        previews.merge(batch) { _, next in next }
+        for (id, patch) in batch where patch.message == nil { previewStats[id] = patch.stats }
+        var cost = previews.values.reduce(0) { $0 + $1.estimatedBytes }
+        if cost >= cacheBudget, let index {
+            if viewport == nil { viewport = index..<(index + 1) }
+            let keep = previewRange(around: index)
+            let offsets = Dictionary(uniqueKeysWithValues: matches.enumerated().map { ($0.element.file.id, $0.offset) })
+            func distance(_ id: UUID) -> Int { offsets[id].map { abs($0 - index) } ?? Int.max }
+            for id in previews.keys.sorted(by: { distance($0) > distance($1) }) {
+                guard cost >= cacheBudget else { break }
+                if let offset = offsets[id], keep.contains(offset) { continue }
+                cost -= previews.removeValue(forKey: id)?.estimatedBytes ?? 0
+            }
+        }
+        rebuildDiff()
+    }
+
+    private mutating func rebuildDiff() {
+        var next = ReviewDiff()
+        for (root, file) in matches {
+            next.append(root: root, file: file, patch: previews[file.id],
+                collapsed: collapsed.contains(file.id), expanded: expanded.contains(file.id))
+        }
+        diff = next
     }
 
     private mutating func filter() {
@@ -41,7 +164,8 @@ struct ReviewFileBrowser {
         for (root, files) in sources {
             let name = ReviewFile.display((root as NSString).lastPathComponent)
             let filtered = files.filter {
-                search.isEmpty || (name + "/" + $0.label).localizedCaseInsensitiveContains(search)
+                (group == nil || group == $0.group)
+                    && (search.isEmpty || (name + "/" + $0.label).localizedCaseInsensitiveContains(search))
             }
             let groups = Self.group(filtered)
             sections[root] = groups
@@ -56,24 +180,18 @@ struct ReviewFileBrowser {
         {
             selection = same.file.id
         } else {
-            selection =
-                matches.first(where: {
-                    $0.file.problem == nil && $0.file.special == nil && $0.file.before?.oid != $0.file.after?.oid
-                })?.file.id ?? matches.first?.file.id
+            selection = matches.first?.file.id
         }
+        viewport = nil
+        loadRequest = UUID()
+        rebuildDiff()
     }
 
     private static func group(_ files: [ReviewFile]) -> [Section] {
         let groups = Dictionary(grouping: files, by: \.group)
         return ReviewFile.Group.allCases.compactMap { group in
             guard let items = groups[group] else { return nil }
-            let counts = items.compactMap(\.stats)
-            let total =
-                counts.count != items.count
-                ? nil
-                : ReviewFile.Stats(
-                    added: counts.reduce(0) { $0 + $1.added }, removed: counts.reduce(0) { $0 + $1.removed })
-            return Section(id: group, files: items, stats: total)
+            return Section(id: group, files: items)
         }
     }
 }
@@ -83,8 +201,8 @@ struct ReviewLineCounts: View {
 
     var body: some View {
         HStack(spacing: 5) {
-            Text("+\(stats.added)").foregroundStyle(.green)
-            Text("−\(stats.removed)").foregroundStyle(.red)
+            Text("+\(stats.added)").foregroundStyle(Color(nsColor: ReviewCodeStyle.addition))
+            Text("−\(stats.removed)").foregroundStyle(Color(nsColor: ReviewCodeStyle.deletion))
         }
         .font(.caption.monospacedDigit().weight(.medium)).fixedSize()
         .accessibilityElement(children: .ignore)
@@ -95,7 +213,6 @@ struct ReviewLineCounts: View {
 struct ReviewFileSidebar: View {
     @Bindable var controller: ReviewController
     let catalog: WorkspaceCatalog
-    @Binding var area: ReviewArea
 
     var body: some View {
         let browser = controller.browser
@@ -104,12 +221,12 @@ struct ReviewFileSidebar: View {
         VStack(spacing: 0) {
             HStack {
                 Text("Files changed").font(.headline)
-                Spacer()
-                Text("\(browser.fileCount)").monospacedDigit().foregroundStyle(.secondary)
+                Text("\(browser.fileCount)").font(.caption.monospacedDigit().weight(.medium))
+                    .padding(.horizontal, 6).padding(.vertical, 2).background(.quaternary, in: Capsule())
+                Spacer(minLength: 2)
+                repositoryMenu(visit: visit)
             }
-            .padding(.horizontal, 14).padding(.top, 12)
-            repositoryMenu(visit: visit)
-                .padding(.horizontal, 14).padding(.top, 8)
+            .padding(.horizontal, 14).frame(height: 44)
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField("Filter files", text: $controller.browser.query)
@@ -118,17 +235,38 @@ struct ReviewFileSidebar: View {
                     Button("Clear filter", systemImage: "xmark.circle.fill") { controller.browser.query = "" }
                         .labelStyle(.iconOnly).buttonStyle(.borderless)
                 }
+                Menu {
+                    Picker("Show files", selection: $controller.browser.group) {
+                        Text("All uncommitted").tag(nil as ReviewFile.Group?)
+                        ForEach(ReviewFile.Group.allCases, id: \.self) { group in
+                            Text(group.rawValue).tag(group as ReviewFile.Group?)
+                        }
+                    }
+                } label: {
+                    Image(systemName: browser.group == nil
+                        ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+                }
+                .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize().help("Filter by Git status")
             }
-            .padding(7).background(.quaternary, in: RoundedRectangle(cornerRadius: 7)).padding(12)
+            .padding(7).background(.quaternary, in: RoundedRectangle(cornerRadius: 7))
+            .padding(.horizontal, 12).padding(.bottom, 10)
+            if let group = browser.group {
+                HStack {
+                    Text(group.rawValue).fontWeight(.medium)
+                    Button("Show all", systemImage: "xmark.circle.fill") { controller.browser.group = nil }
+                        .labelStyle(.iconOnly).buttonStyle(.borderless)
+                }
+                .font(.caption).padding(.horizontal, 8).padding(.vertical, 4)
+                .background(Color.accentColor.opacity(0.14), in: Capsule())
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.bottom, 10)
+            }
             Divider()
             ScrollViewReader { list in
                 List(
                     selection: Binding(
-                        get: { area == .changes ? controller.browser.selection : nil },
+                        get: { controller.browser.selection },
                         set: { id in
-                            guard let id, id != controller.browser.selection || area != .changes else { return }
-                            controller.browser.selection = id
-                            area = .changes
+                            if let id, id != controller.browser.selection { controller.browser.jump(to: id) }
                         })
                 ) {
                     ForEach(visible) { comparison in
@@ -138,15 +276,18 @@ struct ReviewFileSidebar: View {
                         ForEach(browser.sections[comparison.id] ?? []) { group in
                             Section {
                                 ForEach(group.files) { file in
-                                    fileRow(file).tag(file.id).id(file.id)
+                                    fileRow(file)
+                                        .contentShape(Rectangle())
+                                        .onTapGesture { controller.browser.jump(to: file.id) }
+                                        .tag(file.id).id(file.id)
                                 }
                             } header: {
                                 HStack {
-                                    Text("\(title(group.id)) (\(group.files.count))")
+                                    Text("\(group.id.rawValue) (\(group.files.count))")
                                     Spacer()
-                                    if let stats = group.stats { ReviewLineCounts(stats: stats) }
+                                    if let stats = browser.totals(for: group.files) { ReviewLineCounts(stats: stats) }
                                 }
-                                .padding(.trailing, 8).help(group.id.rawValue)
+                                .padding(.trailing, 8).help(group.id.explanation)
                             }
                         }
                     }
@@ -160,8 +301,19 @@ struct ReviewFileSidebar: View {
             // Inserting repository headers above a selected row can reenter AppKit's list delegate.
             .id(visible.map(\.id))
             Divider()
-            Text("Only committed changes are part of the branch. Staged and working files are local.")
-                .font(.caption).foregroundStyle(.secondary).padding(12)
+            HStack {
+                if let comparison = controller.selectedComparison {
+                    Image(systemName: "folder")
+                    Text(verbatim: controller.label(for: comparison.checkout))
+                        .fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                        .help(ReviewFile.display(comparison.id))
+                }
+                Spacer()
+                if controller.comparisons.count > 1 {
+                    Text("\(controller.comparisons.count) repos")
+                }
+            }
+            .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 14).frame(height: 38)
         }
         .background(.bar)
     }
@@ -196,9 +348,8 @@ struct ReviewFileSidebar: View {
                     }
                 }
             }
-            .menuStyle(.borderlessButton).fixedSize().disabled(controller.busy)
-            Spacer()
-            if included.count > 1 { Text("\(included.count) repos").foregroundStyle(.secondary) }
+            .labelStyle(.iconOnly).menuStyle(.borderlessButton).menuIndicator(.hidden)
+            .fixedSize().disabled(controller.busy).help("Add another repository to Review")
         }
         .font(.callout)
     }
@@ -220,12 +371,11 @@ struct ReviewFileSidebar: View {
 
     private func add(_ urls: [URL], visit: UUID) {
         guard visit == controller.visit else { return }
-        area = .changes
         Task { await controller.addRepositories(urls, visit: visit) }
     }
 
     private func repositoryRow(_ comparison: ReviewComparison, visit: UUID) -> some View {
-        let current = area == .changes && comparison.id == controller.browser.root
+        let current = comparison.id == controller.browser.root
         return HStack {
             Image(systemName: current ? "folder.fill" : "folder")
                 .foregroundStyle(current ? Color.accentColor : Color.secondary)
@@ -255,16 +405,6 @@ struct ReviewFileSidebar: View {
         .padding(.vertical, 5).help(ReviewFile.display(comparison.id))
     }
 
-    private func title(_ group: ReviewFile.Group) -> String {
-        switch group {
-        case .branch: "Committed"
-        case .staged: "Staged"
-        case .unstaged: "Unstaged"
-        case .untracked: "Untracked"
-        case .omitted: "Not compared"
-        }
-    }
-
     private func fileRow(_ file: ReviewFile) -> some View {
         let name = file.name as NSString
         let parent = name.deletingLastPathComponent
@@ -280,7 +420,7 @@ struct ReviewFileSidebar: View {
             }
             .lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 0)
-            if let stats = file.stats { ReviewLineCounts(stats: stats) }
+            if let stats = controller.browser.stats(for: file) { ReviewLineCounts(stats: stats) }
         }
         .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
@@ -293,9 +433,9 @@ struct ReviewFileSidebar: View {
         } else if file.oldName != nil {
             Image(systemName: "arrow.right").foregroundStyle(.purple)
         } else if file.before == nil {
-            Image(systemName: "plus.square").foregroundStyle(.green)
+            Image(systemName: "plus.square").foregroundStyle(Color(nsColor: ReviewCodeStyle.addition))
         } else if file.after == nil {
-            Image(systemName: "minus.square").foregroundStyle(.red)
+            Image(systemName: "minus.square").foregroundStyle(Color(nsColor: ReviewCodeStyle.deletion))
         } else {
             Image(systemName: "pencil").foregroundStyle(.blue)
         }

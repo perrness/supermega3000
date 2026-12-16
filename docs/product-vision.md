@@ -1,7 +1,7 @@
 # Agent Workspace
 
 Agent Workspace is a local-first macOS workspace for developers who already use
-coding agents. It brings task context, a real terminal, plans and review evidence
+coding agents. It brings task context, a real terminal, plans and code review
 together without becoming another agent, LLM client or cloud service.
 
 ## What the developer controls
@@ -19,14 +19,10 @@ together without becoming another agent, LLM client or cloud service.
 - Work freely in a terminal. Browse, edit and copy example prompts in any
   order. Optionally mark the current stage for each session so you can see
   where you left off without submitting responses or tracking results.
-- Open the current session's diff against local `main`. Add other repositories
-  to the same file list without switching sessions. See committed work
-  apart from edits still on disk, and copy code with its repository, file
-  and line numbers for discussion. Weigh test reports, plans and manual
-  checks against individual criteria. Keep notes when the work changes,
-  without carrying yesterday's decisions into a new review.
-- Write and preview pull request text locally. Choose what to copy, where
-  to paste it and whether to publish it outside the app.
+- Review uncommitted work in a continuous diff alongside the same running
+  session. Jump to files across repositories without switching sessions.
+  Select lines to add their source references to the current agent prompt,
+  or copy an excerpt for use elsewhere. Control when the question is sent.
 - Never implicitly update an issue, merge, push or delete branches, or discard a
   dirty or unmerged worktree.
 
@@ -42,9 +38,7 @@ app-owned credentials and system SQLite only when local records are needed.
 Use provider-specific signals only where supported; terminal output is
 not a protocol for agent state.
 
-Review uses the full window while keeping the terminal connected.
-Connection, agent activity, saved file integrity, reported
-test outcomes and developer acceptance answer different questions. Make
-the source and limits of each visible. A matching file isn't a test pass;
-a passing test isn't acceptance or permission to deliver.
+Review tracks the current checkout as you edit, stage and commit. Keep
+the source of each change visible so a partially staged file can be read
+in context. Preserve the live terminal and open workflow when switching views.
 See the [roadmap](roadmap.md).

@@ -2,338 +2,166 @@ import SwiftUI
 
 struct ReviewDiffView: View {
     let controller: ReviewController
-    let file: ReviewFile
     let visit: UUID
-    @ViewState private var patch: ReviewPatch?
-    @ViewState private var expanded = false
-    @ViewState private var finding = false
-    @ViewState private var details = false
+    let chat: ReviewChat?
+    let wrap: Bool
+    @Binding var finding: Bool
     @ViewState private var position = ReviewPosition()
 
     var body: some View {
-        VStack(spacing: 0) {
-            fileHeader
-            Divider()
-            if let patch {
-                if let message = patch.message {
-                    ContentUnavailableView("No text diff", systemImage: "doc", description: Text(verbatim: message))
-                } else {
-                    let display = expanded ? (patch.fullFile ?? patch.changes) : patch.changes
-                    VStack(spacing: 0) {
-                        if finding {
-                            ReviewFindBar(display: display, position: position) { finding = false }
-                            Divider()
-                        }
-                        ReviewCodeTable(display: display, columns: patch.columns, position: position) {
-                            copy($0, in: display)
-                        }
-                    }
-                    .id(expanded)
-                    Divider()
-                    controls(display, canExpand: patch.fullFile != nil)
-                }
-            } else {
-                ProgressView("Reading diff...").controlSize(.small)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-        }
-        .task {
-            let result = await controller.patch(file, visit: visit)
-            if !Task.isCancelled { patch = result ?? ReviewPatch(message: "Refresh to read this file.") }
-        }
-    }
-
-    private var fileHeader: some View {
         let browser = controller.browser
-        let path =
-            if controller.comparisons.count > 1, let current = controller.selectedComparison {
-                controller.label(for: current.checkout) + " / " + file.label
-            } else {
-                file.label
+        let diff = browser.diff
+        VStack(spacing: 0) {
+            if finding {
+                ReviewFindBar(diff: diff, position: position) { finding = false }
+                Divider()
             }
-        return HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: path).font(.body.monospaced().weight(.medium))
-                    .lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(path)
-                HStack {
-                    Text(verbatim: "\(file.change) · \(file.group.rawValue)")
-                        .font(.caption).foregroundStyle(.secondary)
-                    if let patch, patch.message == nil { ReviewLineCounts(stats: file.stats ?? patch.stats) }
-                }
+            GeometryReader { space in
+                ReviewCodeTable(
+                    controller: controller, diff: diff, navigation: browser.navigation, position: position,
+                    width: space.size.width, wrap: wrap,
+                    copy: { copy($0, in: diff) }, ask: chat == nil ? nil : { insert($0, in: diff) })
             }
-            Button("File details", systemImage: "info.circle") { details.toggle() }
-                .buttonStyle(.borderless).labelStyle(.iconOnly).help("File paths, modes and object IDs")
-                .popover(isPresented: $details) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(verbatim: file.label).bold()
-                        if let before = file.before { Text(verbatim: "Before  \(before.mode)  \(before.oid)") }
-                        if let after = file.after {
-                            let disk = file.group == .unstaged || file.group == .untracked
-                            let label = disk ? "Disk (computed)" : "After"
-                            Text(verbatim: "\(label)  \(after.mode)  \(after.oid)")
-                        }
-                    }
-                    .font(.callout.monospaced()).textSelection(.enabled).padding().frame(width: 460)
-                }
-            Spacer(minLength: 0)
-            if let patch, patch.message == nil {
-                Button("Find in diff", systemImage: "magnifyingglass") { finding.toggle() }
-                    .keyboardShortcut("f").labelStyle(.iconOnly).buttonStyle(.borderless)
-                    .help("Find in displayed lines (⌘F)")
-            }
-            if let index = browser.index {
-                HStack(spacing: 8) {
-                    Button("Previous file", systemImage: "chevron.left") { controller.browser.step(-1) }
-                        .keyboardShortcut(.upArrow, modifiers: [.option, .command])
-                        .disabled(index == 0).help("Previous file (⌥⌘↑)")
-                    Text("\(index + 1) of \(browser.matches.count)").font(.caption.monospacedDigit()).fixedSize()
-                    Button("Next file", systemImage: "chevron.right") { controller.browser.step(1) }
-                        .keyboardShortcut(.downArrow, modifiers: [.option, .command])
-                        .disabled(index + 1 == browser.matches.count).help("Next file (⌥⌘↓)")
-                }
-                .labelStyle(.iconOnly).controlSize(.small)
-            }
-        }
-        .padding(.horizontal, 14).padding(.vertical, 10)
-    }
-
-    private struct ReviewFindBar: View {
-        let display: ReviewPatch.Display
-        let position: ReviewPosition
-        let close: () -> Void
-        @FocusState private var focused: Bool
-        @ViewState private var query = ""
-        @ViewState private var matches: [Int] = []
-        @ViewState private var index = 0
-
-        var body: some View {
-            HStack {
-                TextField("Find in displayed lines", text: $query)
-                    .textFieldStyle(.roundedBorder).focused($focused).disableAutocorrection(true)
-                    .onSubmit { select(index + 1) }
-                    .onExitCommand(perform: close)
-                if !query.isEmpty {
-                    Text(matches.isEmpty ? "No matches" : "\(index + 1) of \(matches.count)")
-                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                }
-                Button("Previous match", systemImage: "chevron.up") { select(index - 1) }
-                    .keyboardShortcut("g", modifiers: [.command, .shift]).disabled(matches.isEmpty)
-                Button("Next match", systemImage: "chevron.down") { select(index + 1) }
-                    .keyboardShortcut("g").disabled(matches.isEmpty)
-                Button("Close find", systemImage: "xmark", action: close).buttonStyle(.borderless)
-            }
-            .labelStyle(.iconOnly).controlSize(.small).padding(8)
-            .onAppear { focused = true }
-            .task(id: query) {
-                matches = []
-                guard !query.isEmpty else { return }
-                do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
-                let results = await Task.detached { [display, query] in display.matches(query) }.value
-                guard !Task.isCancelled else { return }
-                matches = results
-                select(0)
-            }
-        }
-
-        private func select(_ next: Int) {
-            guard let table = position.table, !matches.isEmpty else { return }
-            index = (next + matches.count) % matches.count
-            let row = matches[index]
-            position.hunk = display.hunks.lastIndex { $0 <= row } ?? 0
-            table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-            table.scrollRowToVisible(row)
+            .clipped()
+            Divider()
+            controls(diff)
         }
     }
 
-    private func controls(_ display: ReviewPatch.Display, canExpand: Bool) -> some View {
-        HStack(spacing: 10) {
-            if display.hunks.count > 1 {
-                Button("Previous hunk", systemImage: "chevron.up") { position.move(-1, in: display) }
-                    .labelStyle(.iconOnly).disabled(position.hunk == 0).help("Previous change")
-                Text("Hunk \(position.hunk + 1) of \(display.hunks.count)").monospacedDigit().fixedSize()
-                Button("Next hunk", systemImage: "chevron.down") { position.move(1, in: display) }
-                    .labelStyle(.iconOnly).disabled(position.hunk + 1 == display.hunks.count).help("Next change")
+    private func controls(_ diff: ReviewDiff) -> some View {
+        let selection = position.document == diff.id ? position.selection : IndexSet()
+        return HStack(spacing: 9) {
+            if diff.hunks.count > 1 {
+                HStack(spacing: 6) {
+                    Button("Previous hunk", systemImage: "chevron.up") { position.move(-1, in: diff) }
+                        .disabled(position.hunk == 0).help("Previous change")
+                    Button("Next hunk", systemImage: "chevron.down") { position.move(1, in: diff) }
+                        .disabled(position.hunk + 1 >= diff.hunks.count).help("Next change")
+                }
+                .labelStyle(.iconOnly).buttonStyle(.borderless)
             }
-            if canExpand {
-                Toggle("Full context", isOn: $expanded).toggleStyle(.button).fixedSize()
-                    .help("Include unchanged lines throughout the file")
-                    .onChange(of: expanded) {
-                        position.selection = []
-                        position.copied = false
-                    }
-            }
-            Spacer(minLength: 0)
-            if position.copied {
-                Label("Copied with line numbers", systemImage: "checkmark").foregroundStyle(.secondary)
-            } else if position.selection.isEmpty {
+            if let receipt = position.receipt {
+                Label(receipt, systemImage: "checkmark").foregroundStyle(.secondary)
+                    .lineLimit(1)
+            } else if selection.isEmpty {
                 ViewThatFits(in: .horizontal) {
-                    Text("Select lines with Shift-click. ⌘C includes the path and line numbers.")
-                    Text("Shift-click a range · ⌘C")
+                    Text("Drag or Shift-click to select lines")
+                    Text("Select lines")
+                    Color.clear.frame(width: 0, height: 0)
                 }
                 .foregroundStyle(.secondary)
+            } else if selection.count < 1000,
+                let reference = controller.selectionText(selection, in: diff, visit: visit, includeCode: false)
+            {
+                Text(verbatim: reference).font(.caption.monospaced())
+                    .lineLimit(1).truncationMode(.middle).help(reference)
             } else {
-                Text("\(position.selection.count) selected").foregroundStyle(.secondary)
+                Text("\(selection.count) selected").monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
             }
-            Button("Copy for Agent", systemImage: "doc.on.doc") { copy(position.selection, in: display) }
-                .disabled(
-                    position.selection.isEmpty || controller.selectedComparison?.problem != nil || controller.busy
-                )
-                .help("Copy selected lines with file paths and line numbers (⌘C). Nothing is sent to the terminal.")
-                .fixedSize()
+            Spacer(minLength: 0)
+            Button("Copy with line numbers", systemImage: "doc.on.doc") { copy(selection, in: diff) }
+                .labelStyle(.iconOnly).buttonStyle(.borderless).disabled(selection.isEmpty)
+                .help("Copy code with file paths and line numbers (⌘C)")
+            if chat != nil {
+                Button("Add to Chat", systemImage: "text.bubble") { insert(selection, in: diff) }
+                    .buttonStyle(.borderedProminent).disabled(selection.isEmpty)
+                    .keyboardShortcut("l")
+                    .help("Insert the selected paths and line numbers in the current prompt without submitting (⌘L)")
+                    .fixedSize()
+            }
         }
-        .font(.caption).controlSize(.small).padding(10).background(.bar)
+        .font(.caption).controlSize(.small).padding(.horizontal, 12).frame(height: 38).background(.bar)
+        .task(id: position.receipt) {
+            guard position.receipt != nil else { return }
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            position.receipt = nil
+        }
     }
 
-    private func copy(_ rows: IndexSet, in display: ReviewPatch.Display) {
-        position.copied = controller.copyLines(rows, in: display, file: file, visit: visit)
+    private func copy(_ rows: IndexSet, in diff: ReviewDiff) {
+        if controller.copyLines(rows, in: diff, visit: visit) { position.receipt = "Copied" }
+    }
+
+    private func insert(_ rows: IndexSet, in diff: ReviewDiff) {
+        guard let chat else { return }
+        Task {
+            guard controller.context?.sessionID == chat.sessionID,
+                let text = controller.selectionText(rows, in: diff, visit: visit, includeCode: false)
+            else { return }
+            let added = try? await chat.insert(text)
+            guard controller.visit == visit else { return }
+            if added == true {
+                position.receipt = "Added to chat"
+            } else {
+                controller.error = "Couldn’t add the selection. Check that the agent is attached and try again."
+            }
+        }
+    }
+}
+
+private struct ReviewFindBar: View {
+    let diff: ReviewDiff
+    let position: ReviewPosition
+    let close: () -> Void
+    @FocusState private var focused: Bool
+    @ViewState private var query = ""
+    @ViewState private var matches: [Int] = []
+    @ViewState private var index = 0
+
+    var body: some View {
+        HStack {
+            TextField("Find in displayed lines", text: $query)
+                .textFieldStyle(.roundedBorder).focused($focused).disableAutocorrection(true)
+                .onSubmit { select(index + 1) }
+                .onExitCommand(perform: close)
+            if !query.isEmpty {
+                Text(matches.isEmpty ? "No matches" : "\(index + 1) of \(matches.count)")
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            Button("Previous match", systemImage: "chevron.up") { select(index - 1) }
+                .keyboardShortcut("g", modifiers: [.command, .shift]).disabled(matches.isEmpty)
+            Button("Next match", systemImage: "chevron.down") { select(index + 1) }
+                .keyboardShortcut("g").disabled(matches.isEmpty)
+            Button("Close find", systemImage: "xmark", action: close).buttonStyle(.borderless)
+        }
+        .labelStyle(.iconOnly).controlSize(.small).padding(8)
+        .onAppear { focused = true }
+        .task(id: [query, diff.id.uuidString]) {
+            matches = []
+            guard !query.isEmpty else { return }
+            do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+            let search = Task.detached { [diff, query] in diff.matches(query) }
+            let results = await withTaskCancellationHandler {
+                await search.value
+            } onCancel: {
+                search.cancel()
+            }
+            guard !Task.isCancelled else { return }
+            matches = results
+            select(0)
+        }
+    }
+
+    private func select(_ next: Int) {
+        guard let table = position.table, !matches.isEmpty else { return }
+        index = (next + matches.count) % matches.count
+        let row = matches[index]
+        guard row < table.numberOfRows else { return }
+        table.coordinator?.reveal(row, selecting: true)
     }
 }
 
 @MainActor @Observable
-private final class ReviewPosition {
+final class ReviewPosition {
     var selection = IndexSet()
+    var document: UUID?
     var hunk = 0
-    var copied = false
-    @ObservationIgnored weak var table: NSTableView?
+    var receipt: String?
+    @ObservationIgnored weak var table: ReviewCodeTable.Table?
 
-    func move(_ delta: Int, in display: ReviewPatch.Display) {
-        guard display.hunks.indices.contains(hunk + delta), let table else { return }
+    func move(_ delta: Int, in diff: ReviewDiff) {
+        guard diff.hunks.indices.contains(hunk + delta), let table else { return }
         hunk += delta
-        table.deselectAll(nil)
-        table.scroll(table.rect(ofRow: display.hunks[hunk]).origin)
-    }
-}
-
-// Reuse just the visible rows, including when a file is entirely new or rewritten.
-private struct ReviewCodeTable: NSViewRepresentable {
-    let display: ReviewPatch.Display
-    let columns: Int
-    let position: ReviewPosition
-    let copy: (IndexSet) -> Void
-
-    final class Table: NSTableView {
-        var copyLines: ((IndexSet) -> Void)?
-
-        @objc func copy(_ sender: Any?) { copyLines?(selectedRowIndexes) }
-    }
-
-    final class Row: NSTableRowView {
-        var shade: NSColor = .clear
-
-        override func drawBackground(in dirtyRect: NSRect) {
-            super.drawBackground(in: dirtyRect)
-            shade.setFill()
-            dirtyRect.fill(using: .sourceOver)
-            NSColor.labelColor.withAlphaComponent(0.04).setFill()
-            NSRect(x: 0, y: 0, width: 110, height: bounds.height).fill(using: .sourceOver)
-        }
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
-
-    func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSScrollView()
-        scroll.hasHorizontalScroller = true
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        let table = Table()
-        table.setAccessibilityLabel("Code changes, old and new line numbers")
-        table.headerView = nil
-        table.style = .plain
-        table.rowHeight = 21
-        table.intercellSpacing = .zero
-        table.allowsMultipleSelection = true
-        table.allowsColumnReordering = false
-        table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
-        let gutter = NSTableColumn(identifier: .init("numbers"))
-        gutter.width = 116
-        gutter.resizingMask = []
-        table.addTableColumn(gutter)
-        let code = NSTableColumn(identifier: .init("code"))
-        code.minWidth = max(260, CGFloat(columns + 2) * 8)
-        code.width = code.minWidth
-        table.addTableColumn(code)
-        table.delegate = context.coordinator
-        table.dataSource = context.coordinator
-        table.copyLines = copy
-        scroll.documentView = table
-        position.table = table
-        table.reloadData()
-        table.scroll(table.rect(ofRow: display.hunks[position.hunk]).origin)
-        NotificationCenter.default.addObserver(
-            context.coordinator, selector: #selector(Coordinator.scrolled),
-            name: NSScrollView.didLiveScrollNotification, object: scroll)
-        return scroll
-    }
-
-    func updateNSView(_ scroll: NSScrollView, context: Context) {}
-
-    @MainActor
-    final class Coordinator: NSObject, NSTableViewDelegate, NSTableViewDataSource {
-        private let source: ReviewCodeTable
-        private let font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
-        private let numbers = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
-
-        init(_ source: ReviewCodeTable) { self.source = source }
-
-        func numberOfRows(in tableView: NSTableView) -> Int { source.display.lines.count }
-
-        func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-            let id = NSUserInterfaceItemIdentifier("row")
-            let view = tableView.makeView(withIdentifier: id, owner: nil) as? Row ?? Row()
-            view.identifier = id
-            switch source.display.lines[row].sign {
-            case "+": view.shade = .systemGreen.withAlphaComponent(0.14)
-            case "-": view.shade = .systemRed.withAlphaComponent(0.14)
-            case "": view.shade = .systemBlue.withAlphaComponent(0.08)
-            default: view.shade = .clear
-            }
-            return view
-        }
-
-        func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
-            guard let id = column?.identifier else { return nil }
-            let line = source.display.lines[row]
-            let label =
-                tableView.makeView(withIdentifier: id, owner: nil) as? NSTextField
-                ?? NSTextField(labelWithString: "")
-            label.identifier = id
-            label.lineBreakMode = .byClipping
-            label.maximumNumberOfLines = 1
-            if id.rawValue == "numbers" {
-                func number(_ value: Int?) -> String {
-                    let digits = value.map(String.init) ?? ""
-                    return String(repeating: " ", count: 6 - digits.count) + digits
-                }
-                label.font = numbers
-                label.stringValue = "\(number(line.old)) \(number(line.new))  \(line.sign)"
-                switch line.sign {
-                case "+": label.textColor = .systemGreen
-                case "-": label.textColor = .systemRed
-                default: label.textColor = .secondaryLabelColor
-                }
-            } else {
-                label.font = font
-                label.stringValue = line.displayText
-                label.textColor = line.isCode ? .labelColor : .systemBlue
-            }
-            return label
-        }
-
-        func tableView(_ tableView: NSTableView, selectionIndexesForProposedSelection proposed: IndexSet) -> IndexSet {
-            proposed.filteredIndexSet { source.display.lines[$0].isCode }
-        }
-
-        func tableViewSelectionDidChange(_ notification: Notification) {
-            guard let table = notification.object as? NSTableView else { return }
-            source.position.selection = table.selectedRowIndexes
-            source.position.copied = false
-        }
-
-        @objc func scrolled() {
-            guard let table = source.position.table else { return }
-            let first = table.rows(in: table.visibleRect).location
-            source.position.hunk = source.display.hunks.lastIndex { $0 <= first } ?? 0
-        }
+        table.coordinator?.reveal(diff.hunks[hunk], selecting: false)
     }
 }

@@ -37,6 +37,31 @@ func realPTYTransportsInputResizesAndDrainsOutputBeforeExit() async throws {
 }
 
 @Test @MainActor
+func resizeWhileRendererIsBusyKeepsTheLastOutputAfterExit() async throws {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/bin/sh")
+    process.arguments = ["-c", "stty -echo; printf ready; read -r answer; stty size; printf done"]
+    var output = Data()
+    var exit: Result<Int32, Error>?
+    let client = try PTYClient(
+        process: process, size: try #require(TerminalSize(columns: 90, rows: 25)),
+        render: { bytes in
+            output.append(bytes)
+            // A WebKit frame can be outstanding when Review resizes the pane and the client exits.
+            if output == Data("ready".utf8) { try await waitUntil { !process.isRunning } }
+        },
+        completion: { exit = $0 })
+    defer { client.detach() }
+    try await waitUntil { output == Data("ready".utf8) }
+    client.resize(to: try #require(TerminalSize(columns: 44, rows: 32)))
+    client.send(Data("finish\r".utf8))
+    try await waitUntil { exit != nil }
+    let result = try #require(exit)
+    #expect(try result.get() == 0)
+    #expect(String(decoding: output, as: UTF8.self).replacingOccurrences(of: "\r", with: "") == "ready32 44\ndone")
+}
+
+@Test @MainActor
 func largePasteSurvivesPartialWritesAndSlowRendering() async throws {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/bin/sh")

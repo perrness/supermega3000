@@ -76,12 +76,44 @@ final class TerminalDisplay: WKWebView {
             "term.focus(); term.paste(text)", arguments: ["text": text], in: nil, in: .page,
             completionHandler: nil)
     }
+
+    func insertReviewReference(_ text: String) async throws -> Bool {
+        guard !isHidden, window?.attachedSheet == nil, window?.makeFirstResponder(self) == true else { return false }
+        let inserted = try await callAsyncJavaScript(
+            "if (!agentInput) return false; term.focus(); term.paste(text); return true",
+            arguments: ["text": text], contentWorld: .page)
+        return inserted as? Bool == true
+    }
+}
+
+// Capture the attachment the button was shown for. A delayed click must never reach a
+// different pane, a reconnected client or a shell. Only a single printable reference is pasted.
+@MainActor
+struct ReviewChat {
+    let sessionID: UUID
+    let insert: (String) async throws -> Bool
+}
+
+extension TerminalController {
+    var reviewChat: ReviewChat? {
+        guard let session = selected, session.program != .shell, phase == .attached,
+            operation == nil, reviewContext.checkout != nil
+        else { return nil }
+        return ReviewChat(sessionID: session.id) { [weak self, connectionID, reviewContext] text in
+            guard let self, self.connectionID == connectionID, self.reviewContext == reviewContext,
+                self.selected?.matches(session) == true, self.phase == .attached, self.operation == nil,
+                let display = self.display, !text.isEmpty,
+                text.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil
+            else { return false }
+            return try await display.insertReviewReference("[\(text)] ")
+        }
+    }
 }
 
 struct TerminalView: NSViewRepresentable {
     let terminal: TerminalController
     let connectionID: UUID
-    let reviewing: Bool
+    let hidden: Bool
     @Environment(\.workspaceTheme) private var theme
 
     func makeCoordinator() -> Coordinator { Coordinator(terminal, connectionID) }
@@ -101,12 +133,12 @@ struct TerminalView: NSViewRepresentable {
 
     func updateNSView(_ view: TerminalDisplay, context: Context) {
         view.theme = theme
-        guard view.isHidden != reviewing else { return }
-        if reviewing, let responder = view.window?.firstResponder as? NSView, responder.isDescendant(of: view) {
+        guard view.isHidden != hidden else { return }
+        if hidden, let responder = view.window?.firstResponder as? NSView, responder.isDescendant(of: view) {
             view.window?.makeFirstResponder(nil)
         }
-        view.isHidden = reviewing
-        if !reviewing, terminal.phase == .attached, view.window?.attachedSheet == nil {
+        view.isHidden = hidden
+        if !hidden, terminal.phase == .attached, view.window?.attachedSheet == nil {
             view.window?.makeFirstResponder(view)
             view.evaluateJavaScript("term.focus()", completionHandler: nil)
         }

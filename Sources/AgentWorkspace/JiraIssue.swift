@@ -79,7 +79,7 @@ struct JiraCommentPage: Sendable {
     let nextStart: Int?
 }
 
-// Keep Review's plain-text representation independent of display formatting.
+// Keep the original plain text independent of display formatting.
 struct JiraText: Decodable, Sendable {
     let value: String?
     let blocks: [IssueBlock]

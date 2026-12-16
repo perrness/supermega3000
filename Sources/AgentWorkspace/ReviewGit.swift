@@ -42,7 +42,8 @@ struct ReviewTarget: Sendable {
     let checkout: ReviewCheckout
     let branch: String?
     let head: String
-    let bases: [LocalBranch]
+
+    var unborn: Bool { head.allSatisfy { $0 == "0" } }
 
     func sameBranch(as name: String?) -> Bool {
         (branch ?? "").utf8.elementsEqual((name ?? "").utf8)
@@ -51,15 +52,11 @@ struct ReviewTarget: Sendable {
 
 struct ReviewSnapshot: Sendable {
     let target: ReviewTarget
-    let base: LocalBranch
-    let mergeBase: String
     let files: [ReviewFile]
-    let checkoutID: String
     let digest: String
     let date = Date()
 
     var complete: Bool { !files.contains { $0.problem != nil } }
-    var localChanges: Bool { files.contains { $0.group != .branch && $0.group != .omitted } }
 }
 
 struct ReviewGit: Sendable {
@@ -124,16 +121,7 @@ struct ReviewGit: Sendable {
         }
         let entries = try git.trees(in: repository).filter { $0.path == checkout.path }
         guard entries.count == 1, let entry = entries.first, !entry.prunable else { throw WorkspaceError.stale }
-        let bases = try git.branches(in: repository)
-        guard entry.tip.contains(where: { $0 != "0" }), !bases.isEmpty else {
-            throw WorkspaceError("Review needs a committed HEAD and at least one committed local base branch.")
-        }
-        if let branch = entry.branch {
-            guard bases.contains(where: { $0.name.utf8.elementsEqual(branch.utf8) && $0.tip == entry.tip }) else {
-                throw WorkspaceError.changed
-            }
-        }
-        return ReviewTarget(checkout: checkout, branch: entry.branch, head: entry.tip, bases: bases)
+        return ReviewTarget(checkout: checkout, branch: entry.branch, head: entry.tip)
     }
 
     private func metadata(_ path: String) throws -> String {
@@ -178,66 +166,69 @@ struct ReviewGit: Sendable {
         }
     }
 
-    func read(_ checkout: ReviewCheckout, expecting previous: ReviewSnapshot? = nil) throws -> ReviewSnapshot {
+    func read(_ checkout: ReviewCheckout, reusing previous: ReviewSnapshot? = nil) throws -> ReviewSnapshot {
         let current = try inspect(checkout)
-        guard let main = current.bases.first(where: { $0.name == "main" }) else {
-            throw WorkspaceError("No local main branch. Create or update main in Git, then refresh Review.")
-        }
-        if let previous {
-            guard previous.target.checkout == checkout, current.sameBranch(as: previous.target.branch),
-                current.head == previous.target.head, main == previous.base
-            else { throw WorkspaceError.changed }
-        }
-        return try snapshot(current, base: main)
-    }
-
-    private func snapshot(_ current: ReviewTarget, base selected: LocalBranch) throws -> ReviewSnapshot {
         let path = current.checkout.path
-        let common = try git.reviewData(
-            ["merge-base", "--all", selected.tip, current.head], in: path, allowingOne: true)
-        guard common.last == 10, let merge = String(data: common.dropLast(), encoding: .utf8),
-            merge.utf8.count == current.head.utf8.count, merge.wholeMatch(of: /[0-9a-f]+/) != nil
-        else { throw WorkspaceError("No unique merge base with \(selected.name). Check the local history.") }
         let flags = ["--no-ext-diff", "--no-textconv", "-O/dev/null", "--ita-invisible-in-index"]
         let raw =
             flags + [
                 "--raw", "--numstat", "-z", "--no-abbrev", "--find-renames", "-l256", "--ignore-submodules=none",
             ]
-        let branch = try git.reviewData(["diff-tree", "-r"] + raw + [merge, current.head, "--"], in: path)
         let indexArgs = ["ls-files", "--stage", "-v", "-z", "--"]
         let index = try git.reviewData(indexArgs, in: path)
-        let staged = try git.reviewData(["diff-index", "--cached"] + raw + [current.head, "--"], in: path)
+        // With no explicit revision, diff --cached also handles the first commit on an unborn branch.
+        let staged = try git.reviewData(["diff", "--cached"] + raw + ["--"], in: path)
         let intent = try git.reviewData(
             ["diff-files"] + flags
                 + ["--no-renames", "--ignore-submodules=all", "--name-only", "--diff-filter=A", "-z", "--"], in: path)
         let others = try git.reviewData(["ls-files", "--others", "--exclude-standard", "-z", "--"], in: path)
 
-        var files = try ReviewFile.changes(branch, group: .branch) + ReviewFile.changes(staged, group: .staged)
+        var files = try ReviewFile.changes(staged, group: .staged)
         let disk = try ReviewDisk.scan(path: path, index: index, intent: intent, others: others, files: &files)
         let end = try inspect(current.checkout)
-        guard end.head == current.head, end.sameBranch(as: current.branch), end.bases.contains(selected),
+        guard end.head == current.head, end.sameBranch(as: current.branch),
             try git.reviewData(indexArgs, in: path) == index
         else { throw WorkspaceError.changed }
 
-        let checkoutID = try WorkflowText.hash(WorkflowText.encode(current.checkout))
         let parts = [
-            checkoutID, current.branch ?? "", current.head, selected.name, selected.tip, merge,
-            WorkflowText.hash(branch), WorkflowText.hash(index), WorkflowText.hash(staged),
+            current.branch ?? "", current.head, WorkflowText.hash(index), WorkflowText.hash(staged),
             WorkflowText.hash(intent), WorkflowText.hash(others), disk,
         ]
+        if let previous, previous.target.checkout == checkout,
+            previous.target.sameBranch(as: current.branch), previous.target.head == current.head
+        {
+            let known = Dictionary(grouping: previous.files, by: \.key)
+            for index in files.indices {
+                if let prior = known[files[index].key]?.first, prior.matches(files[index]) { files[index] = prior }
+            }
+        }
         return ReviewSnapshot(
-            target: current, base: selected, mergeBase: merge, files: files, checkoutID: checkoutID,
+            target: current, files: files,
             digest: try WorkflowText.hash(WorkflowText.encode(parts)))
     }
 
-    func patch(_ file: ReviewFile, in snapshot: ReviewSnapshot) throws -> ReviewPatch {
-        guard snapshot.files.contains(where: { $0.id == file.id }) else { throw WorkspaceError.changed }
-        if let reason = file.problem ?? file.special { return ReviewPatch(message: reason) }
+    // Validate the checkout once for a batch. Read only blobs and paths from this snapshot.
+    func patches(_ ids: Set<UUID>, in snapshot: ReviewSnapshot) throws -> [UUID: ReviewPatch] {
         let target = try inspect(snapshot.target.checkout)
-        guard target.head == snapshot.target.head, target.sameBranch(as: snapshot.target.branch),
-            target.bases.contains(snapshot.base)
+        guard target.head == snapshot.target.head, target.sameBranch(as: snapshot.target.branch)
         else { throw WorkspaceError.changed }
-        let path = target.checkout.path
+        var result: [UUID: ReviewPatch] = [:]
+        for file in snapshot.files where ids.contains(file.id) {
+            try Task.checkCancellation()
+            do {
+                result[file.id] = try patch(file, at: target.checkout.path)
+            } catch let error as WorkspaceError where error == .changed || error == .stale {
+                throw error
+            } catch {
+                result[file.id] = ReviewPatch(message: error.localizedDescription)
+            }
+        }
+        guard result.count == ids.count else { throw WorkspaceError.changed }
+        return result
+    }
+
+    private func patch(_ file: ReviewFile, at path: String) throws -> ReviewPatch {
+        if let reason = file.problem ?? file.special { return ReviewPatch(message: reason) }
         func blob(_ version: ReviewBlob?) throws -> Data {
             guard let version else { return Data() }
             let size = try git.reviewData(["cat-file", "-s", version.oid], in: path)

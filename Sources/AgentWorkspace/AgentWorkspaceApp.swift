@@ -48,7 +48,7 @@ final class WorkspaceDelegate: NSObject, NSApplicationDelegate {
     let terminal = TerminalController()
     let jira = JiraController()
     let workflows = WorkflowController()
-    lazy var reviews = ReviewController(jira: jira)
+    let reviews = ReviewController()
 
     func edit(_ action: Selector, in window: NSWindow?) {
         guard let window, window.attachedSheet == nil, let responder = window.firstResponder else { return }
@@ -75,19 +75,15 @@ final class WorkspaceDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard workflows.pending || reviews.pending else { return .terminateNow }
+        guard workflows.pending else { return .terminateNow }
         Task {
             let savedWorkflow = await workflows.flush()
-            let savedReview = await reviews.flush()
-            if savedWorkflow && savedReview && !workflows.pending && !reviews.pending {
+            if savedWorkflow && !workflows.pending {
                 sender.reply(toApplicationShouldTerminate: true)
             } else {
                 let alert = NSAlert()
                 alert.messageText = "Some local edits haven't been saved."
-                let problems = [workflows.saveProblem, reviews.saveProblem].compactMap { $0 }
-                alert.informativeText =
-                    problems.isEmpty
-                    ? "Return to Workflow or Review to preserve your changes." : problems.joined(separator: "\n")
+                alert.informativeText = workflows.saveProblem ?? "Return to Workflow to preserve your changes."
                 alert.addButton(withTitle: "Keep Editing")
                 alert.addButton(withTitle: "Quit Without Saving")
                 sender.reply(toApplicationShouldTerminate: alert.runModal() == .alertSecondButtonReturn)

@@ -25,7 +25,7 @@ struct WorkspaceView: View {
     @ViewState private var showWorkflow = false
     @ViewState private var workflowFiles: [Selection: WorkflowMarkdown] = [:]
     @ViewState private var reviewing = false
-    @ViewState private var reviewArea = ReviewArea.changes
+    @ViewState private var showReviewSession = true
     @ViewState private var columns = NavigationSplitViewVisibility.automatic
     @ViewState private var reviewColumns = NavigationSplitViewVisibility.all
     @ViewState private var observe = false
@@ -71,15 +71,15 @@ struct WorkspaceView: View {
     var body: some View {
         NavigationSplitView(columnVisibility: reviewing ? $reviewColumns : $columns) {
             Group {
-                if reviewing, reviews.context == terminal.reviewContext, !reviews.comparisons.isEmpty {
-                    ReviewFileSidebar(controller: reviews, catalog: terminal.catalog, area: $reviewArea)
+                if reviewing, terminal.reviewContext.checkout != nil {
+                    ReviewFileSidebar(controller: reviews, catalog: terminal.catalog)
                         .navigationTitle("Review")
                 } else {
                     sessionSidebar
                         .navigationTitle("Agent Workspace")
                 }
             }
-            .navigationSplitViewColumnWidth(min: 220, ideal: 280, max: 380)
+            .navigationSplitViewColumnWidth(min: 220, ideal: reviewing ? 250 : 280, max: 380)
             .scrollContentBackground(theme.palette == nil ? .automatic : .hidden)
             .background { theme.palette?.base }
             .toolbar {
@@ -90,8 +90,16 @@ struct WorkspaceView: View {
                 }
             }
         } detail: {
-            WorkspaceSplitView(selection: showWorkflow ? selection.wrappedValue : nil, terminal: terminalPane) {
-                context in
+            WorkspaceSplitView(selection: showWorkflow ? selection.wrappedValue : nil, hideInspector: reviewing) { _ in
+                ReviewSplitView(
+                    reviewing: reviewing, showSession: showReviewSession && terminal.selected != nil,
+                    terminal: terminalPane
+                ) {
+                    ReviewView(
+                        controller: reviews, context: terminal.reviewContext,
+                        chat: showReviewSession ? terminal.reviewChat : nil)
+                }
+            } inspector: { context in
                 WorkflowInspector(
                     controller: workflows, terminal: terminal, task: terminal.task, sessionID: terminal.selectedID,
                     file: $workflowFiles[context]
@@ -102,26 +110,26 @@ struct WorkspaceView: View {
                 .id(context)
                 .background { theme.palette?.base }
             }
-            // Keep the WebKit display and PTY alive at their existing size behind Review.
-            .opacity(reviewing ? 0 : 1)
-            .allowsHitTesting(!reviewing)
-            .accessibilityHidden(reviewing)
-            .disabled(reviewing)
-            .overlay {
-                if reviewing {
-                    ReviewView(controller: reviews, context: terminal.reviewContext, area: $reviewArea)
-                }
-            }
             .navigationTitle(issue?.key ?? githubIssue?.key ?? taskTitle)
             .toolbar {
                 if reviewing {
+                    if let session = terminal.selected {
+                        let panel = session.program == .shell ? "Terminal" : "Chat"
+                        Button(showReviewSession ? "Hide \(panel)" : "Show \(panel)", systemImage: "sidebar.right") {
+                            showReviewSession.toggle()
+                        }
+                        .labelStyle(.titleAndIcon)
+                    }
                     Button("Back to Terminal", systemImage: "terminal") { reviewing = false }
                         .labelStyle(.titleAndIcon)
                 } else {
                     Button("Workflow", systemImage: "sidebar.right") { showWorkflow.toggle() }
                         .labelStyle(.titleAndIcon).help("Browse prompts, mark a stage or read Markdown")
-                    Button("Review", systemImage: "doc.text.magnifyingglass") { reviewing = true }
-                        .labelStyle(.titleAndIcon).help("Review the current checkout against local main")
+                    Button("Review", systemImage: "doc.text.magnifyingglass") {
+                        showReviewSession = true
+                        reviewing = true
+                    }
+                    .labelStyle(.titleAndIcon).help("Review uncommitted work in the current checkout")
                 }
                 Menu {
                     ThemePicker(selection: $theme)
@@ -150,7 +158,6 @@ struct WorkspaceView: View {
         }
         .task { await jira.restore() }
         .task { await workflows.refreshTasks() }
-        .task { await reviews.refreshTasks() }
         .onChange(of: terminal.program) { observe = false }
         .onChange(of: terminal.selectedID) { observe = false }
         .onChange(of: terminal.sessions.map(\.id)) { previous, current in
@@ -166,14 +173,12 @@ struct WorkspaceView: View {
             showIssue = false
             jira.select(task)
             workflows.select(task)
-            if let current = reviews.task, current != task { reviews.leave() }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 if !terminal.refreshing { Task { await terminal.refresh() } }
                 Task { await terminal.reloadWorkspaces() }
                 Task { await workflows.refreshTasks() }
-                Task { await reviews.refreshTasks() }
             }
         }
         .confirmationDialog(
@@ -228,91 +233,96 @@ struct WorkspaceView: View {
         }
     }
 
-    private func terminalPane(width: CGFloat) -> some View {
+    private func terminalPane(width: CGFloat, hidden: Bool) -> some View {
         let narrow = width < 450
         let compact = width < 560
         let header =
             narrow ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 14))
         return VStack(spacing: 0) {
-            header {
-                if let selected = terminal.selected {
-                    HStack {
-                        Text(verbatim: selected.nameAndProgram).font(.headline)
-                            .lineLimit(1).truncationMode(.middle).help(selected.nameAndProgram)
-                        Label(selected.directory.path, systemImage: "folder")
-                            .lineLimit(1).truncationMode(.middle).help(selected.directory.path)
-                        Spacer(minLength: 0)
+            if reviewing, let session = terminal.selected {
+                reviewSessionHeader(session)
+                Divider()
+            } else if !reviewing {
+                header {
+                    if let selected = terminal.selected {
+                        HStack {
+                            Text(verbatim: selected.nameAndProgram).font(.headline)
+                                .lineLimit(1).truncationMode(.middle).help(selected.nameAndProgram)
+                            Label(selected.directory.path, systemImage: "folder")
+                                .lineLimit(1).truncationMode(.middle).help(selected.directory.path)
+                            Spacer(minLength: 0)
+                        }
+                        HStack(spacing: compact ? 8 : 14) { sessionControls(selected) }
+                            .controlSize(compact ? .small : .regular).fixedSize()
+                    } else {
+                        let request = terminal.launchRequest(suggestedName: suggestedName)
+                        HStack {
+                            launchFolder(request)
+                            Spacer(minLength: 0)
+                        }
+                        HStack(spacing: 14) {
+                            launchControls(request, compact: compact)
+                        }
+                        .fixedSize()
                     }
-                    HStack(spacing: compact ? 8 : 14) { sessionControls(selected) }
-                        .controlSize(compact ? .small : .regular).fixedSize()
-                } else {
-                    let request = terminal.launchRequest(suggestedName: suggestedName)
-                    HStack {
-                        launchFolder(request)
-                        Spacer(minLength: 0)
-                    }
-                    HStack(spacing: 14) {
-                        launchControls(request, compact: compact)
-                    }
-                    .fixedSize()
                 }
-            }
-            .disabled(terminal.operation != nil)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .background { theme.palette?.banner }
-            Divider()
-            if let session = terminal.selected, session.program != .shell {
-                AgentActivityView(session: session, reading: terminal.reading(session))
-                    .id(session.id)
+                .disabled(terminal.operation != nil)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background { theme.palette?.banner }
+                Divider()
+                if let session = terminal.selected, session.program != .shell {
+                    AgentActivityView(session: session, reading: terminal.reading(session))
+                        .id(session.id)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 6)
+                    Divider()
+                } else if terminal.selected == nil && terminal.program != .shell {
+                    header {
+                        Toggle("Observe activity", isOn: $observe).toggleStyle(.checkbox).fixedSize()
+                            .help(AgentActivityView.privacy)
+                            .accessibilityHint(AgentActivityView.privacy)
+                        Text(terminal.program.hookSetup).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .font(.callout).disabled(terminal.operation != nil)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 6)
-                Divider()
-            } else if terminal.selected == nil && terminal.program != .shell {
-                header {
-                    Toggle("Observe activity", isOn: $observe).toggleStyle(.checkbox).fixedSize()
-                        .help(AgentActivityView.privacy)
-                        .accessibilityHint(AgentActivityView.privacy)
-                    Text(terminal.program.hookSetup).foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Divider()
                 }
-                .font(.callout).disabled(terminal.operation != nil)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 6)
-                Divider()
-            }
-            if (terminal.selected == nil
-                && (terminal.repository != nil || terminal.workspace != nil
-                    || terminal.catalogError != nil || issue?.project != nil || !terminal.catalog.mappings.isEmpty))
-                || (terminal.workspace != nil && terminal.selected?.worktreeID == terminal.workspace?.id)
-            {
-                GitWorkspaceBar(
-                    terminal: terminal, project: issue?.project, suggestedName: suggestedName, width: width
-                )
-                .id(terminal.task)
-                .disabled(terminal.operation != nil)
-                Divider()
-            }
-            if let key = issue?.key ?? githubIssue?.key, terminal.selected != nil {
-                HStack {
-                    Text(verbatim: key).bold().lineLimit(1)
-                    Text(verbatim: issue?.summary ?? githubIssue?.title ?? "").lineLimit(1)
-                    Spacer()
-                    Button("Issue Details") { showIssue.toggle() }
-                        .fixedSize()
-                        .popover(isPresented: $showIssue) {
-                            issueDetails.frame(width: 540, height: 460)
-                        }
+                if (terminal.selected == nil
+                    && (terminal.repository != nil || terminal.workspace != nil
+                        || terminal.catalogError != nil || issue?.project != nil || !terminal.catalog.mappings.isEmpty))
+                    || (terminal.workspace != nil && terminal.selected?.worktreeID == terminal.workspace?.id)
+                {
+                    GitWorkspaceBar(
+                        terminal: terminal, project: issue?.project, suggestedName: suggestedName, width: width
+                    )
+                    .id(terminal.task)
+                    .disabled(terminal.operation != nil)
+                    Divider()
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 6)
-                Divider()
+                if let key = issue?.key ?? githubIssue?.key, terminal.selected != nil {
+                    HStack {
+                        Text(verbatim: key).bold().lineLimit(1)
+                        Text(verbatim: issue?.summary ?? githubIssue?.title ?? "").lineLimit(1)
+                        Spacer()
+                        Button("Issue Details") { showIssue.toggle() }
+                            .fixedSize()
+                            .popover(isPresented: $showIssue) {
+                                issueDetails.frame(width: 540, height: 460)
+                            }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 6)
+                    Divider()
+                }
             }
             if let error = terminal.errorMessage { errorBar(error) }
             if terminal.needsReload {
                 emptyTerminal
             } else {
-                TerminalView(terminal: terminal, connectionID: terminal.connectionID, reviewing: reviewing)
+                TerminalView(terminal: terminal, connectionID: terminal.connectionID, hidden: hidden)
                     .id(terminal.connectionID)
                     .overlay {
                         if issue != nil || githubIssue != nil, terminal.selected == nil, terminal.operation == nil {
@@ -322,10 +332,33 @@ struct WorkspaceView: View {
                         }
                     }
             }
-            Divider()
-            statusBar(narrow: narrow)
+            if !reviewing {
+                Divider()
+                statusBar(narrow: narrow)
+            }
         }
         .background { theme.palette?.base }
+    }
+
+    private func reviewSessionHeader(_ session: WorkspaceSession) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: session.program == .shell ? "terminal" : "bubble.left.and.bubble.right")
+                .foregroundStyle(.tint)
+            Text(verbatim: session.nameAndProgram).font(.headline)
+                .lineLimit(1).truncationMode(.middle)
+                .help(session.directory.path)
+            Spacer(minLength: 0)
+            if terminal.phase == .attached {
+                Circle().fill(.green).frame(width: 7, height: 7)
+                Text("Live").font(.caption).foregroundStyle(.secondary)
+            } else if !terminal.needsReload && terminal.phase == .idle {
+                Button("Resume") { terminal.resume(session) }
+                    .controlSize(.small).disabled(terminal.operation != nil)
+            }
+        }
+        .padding(.horizontal, 12).frame(height: 44)
+        .background { theme.palette?.banner }
+        .background(.bar)
     }
 
     private var taskTitle: String {
@@ -341,7 +374,7 @@ struct WorkspaceView: View {
         guard terminal.repository == nil else { return WorkspaceTask.local }
         return WorkspaceTask.local.filter { task in
             terminal.sessions.contains { $0.task == task }
-                || workflows.savedTasks.contains(task) || reviews.savedTasks.contains(task)
+                || workflows.savedTasks.contains(task)
         }
     }
 
@@ -378,10 +411,6 @@ struct WorkspaceView: View {
         let savedTasks = Set(saved.map { terminal.contextualTask($0.task) })
         let runs = workflows.savedTasks.filter {
             $0.repositoryID == terminal.repositoryTask?.id && !visible.contains($0) && !savedTasks.contains($0)
-        }
-        let drafts = reviews.savedTasks.filter {
-            $0.repositoryID == terminal.repositoryTask?.id && !visible.contains($0) && !savedTasks.contains($0)
-                && !runs.contains($0)
         }
         return List(selection: selection) {
             if !terminal.sessions.isEmpty { runningSessions }
@@ -436,13 +465,10 @@ struct WorkspaceView: View {
                     }
                 }
             }
-            if !runs.isEmpty || !drafts.isEmpty {
+            if !runs.isEmpty {
                 Section("Saved tasks") {
                     ForEach(runs) { task in
                         taskRow(task, key: taskLabel(task), title: "Saved workflow")
-                    }
-                    ForEach(drafts) { task in
-                        taskRow(task, key: taskLabel(task), title: "Saved review")
                     }
                 }
             }

@@ -101,7 +101,7 @@ struct WorkspaceSplitViewTests {
         _ = NSApplication.shared
         let terminal = TerminalController()
         func pane(_ theme: WorkspaceTheme, reviewing: Bool = false) -> some View {
-            TerminalView(terminal: terminal, connectionID: terminal.connectionID, reviewing: reviewing)
+            TerminalView(terminal: terminal, connectionID: terminal.connectionID, hidden: reviewing)
                 .environment(\.workspaceTheme, theme)
         }
 

@@ -23,27 +23,35 @@ struct ReviewFile: Identifiable, Sendable {
     }
 
     enum Group: String, CaseIterable, Sendable {
-        case branch = "Branch · merge base to HEAD"
-        case staged = "Staged · HEAD to index"
-        case unstaged = "Unstaged · index to disk"
-        case untracked = "Untracked · only on disk"
+        case unstaged = "Unstaged"
+        case staged = "Staged"
+        case untracked = "Untracked"
         case omitted = "Not compared"
 
-        var before: String {
+        var explanation: String {
             switch self {
-            case .branch: "merge base with main"
-            case .staged: "HEAD"
-            default: "index"
+            case .unstaged: "Index to working tree · git diff"
+            case .staged: "HEAD to index · git diff --cached"
+            case .untracked: "New files outside the index"
+            case .omitted: "Entries that could not be compared"
             }
         }
 
-        var after: String {
-            switch self {
-            case .branch: "HEAD"
-            case .staged: "index"
-            default: "working tree"
-            }
-        }
+        var before: String { self == .staged ? "HEAD" : "index" }
+        var after: String { self == .staged ? "index" : "working tree" }
+    }
+
+    // The same path can have two different patches, and Swift String equality folds Unicode.
+    struct Key: Hashable, Sendable {
+        let group: Group
+        let path: Data
+    }
+
+    var key: Key { Key(group: group, path: Data(name.utf8)) }
+
+    func matches(_ other: Self) -> Bool {
+        key == other.key && before == other.before && after == other.after && problem == other.problem
+            && change == other.change && oldName.map { Data($0.utf8) } == other.oldName.map { Data($0.utf8) }
     }
 
     let id = UUID()

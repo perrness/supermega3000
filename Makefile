@@ -1,4 +1,5 @@
-APP = .build/Agent Workspace.app/Contents
+BUNDLE = .build/Agent Workspace.app
+APP = $(BUNDLE)/Contents
 DEVELOPER_DIR ?= $(shell xcode-select -p)
 TEST_PLUGINS = $(wildcard $(DEVELOPER_DIR)/usr/lib/swift/host/plugins/testing)
 TEST_FRAMEWORKS = $(DEVELOPER_DIR)/Library/Developer/Frameworks
@@ -15,12 +16,14 @@ endif
 app:
 	swift build --product AgentWorkspace
 	mkdir -p "$(APP)/MacOS" "$(APP)/Resources"
-	cp .build/debug/AgentWorkspace "$(APP)/MacOS/"
+	# Replace the executable atomically so macOS doesn't reuse a prior build's signature.
+	install -S -m 755 .build/debug/AgentWorkspace "$(APP)/MacOS/AgentWorkspace"
 	cp Support/Info.plist "$(APP)/"
 	cp -R Sources/AgentWorkspace/Resources/. "$(APP)/Resources/"
+	codesign --force --sign - "$(BUNDLE)"
 
 run: app
-	open ".build/Agent Workspace.app"
+	open "$(BUNDLE)"
 
 test:
 	swift test --disable-xctest $(TEST_FLAGS)

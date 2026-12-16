@@ -69,21 +69,18 @@ creates a new, unmarked session.
 
 ### Earlier runs
 
-The sidebar still indexes saved task IDs without loading prompts. Review
-can inspect `Workflow Runs/<task-id>/runs-v1.json` and the Markdown files
-it references. Keep the original checks on task identity, records, inputs,
-approval fingerprints and file digests. No prompt or pin changes these
-records. See the [original run format](../.agent/m5-design.md).
+The sidebar indexes saved workflow task IDs without loading prompts.
+The Markdown reader can display earlier artifacts. No prompt or pin
+changes the stored run records. See the [original run format](../.agent/m5-design.md).
 
 ## Review and local handoff
 
-`WorkspaceView` replaces the session sidebar with changed files and covers
-the terminal and optional Workflow inspector with `ReviewView`. The hidden
-WebKit display loses focus but stays attached with the same connection ID.
-`ReviewController` is owned by the delegate, not a pane. It has no terminal
-client, provider connection or workflow mutation path. See
-[usage](../README.md#review-changes-and-prepare-a-pr-optional) and
-[M7 research, safety analysis and verification](../.agent/m7-design.md).
+`WorkspaceView` swaps the task sidebar for `ReviewFileSidebar`.
+`ReviewSplitView` puts a continuous diff beside the existing terminal.
+The same WebKit view, connection ID and PTY survive opening, resizing and
+closing Review. The workflow inspector stays mounted so its unsaved edits
+survive the switch. Without a session, the diff fills the detail column.
+See [Review usage](../README.md#review-local-changes).
 
 ### Read-only comparison
 
@@ -91,20 +88,18 @@ client, provider connection or workflow mutation path. See
   A worktree ID must match the saved tree, task and directory. A session
   launched in the main checkout ignores any other saved worktree for the
   same task. Without a session, use the task's selected launch checkout.
-  Never use a terminal's current directory, a mapping or a draft as a path.
+  Never use a terminal's current directory or a mapping as a path.
 - Additional comparisons are explicit. Keep the chosen checkout identities
-  in memory by `ReviewContext` across visits, not in the task's draft.
+  in memory by `ReviewContext` across visits.
   Accept trusted main checkout directories and registered app worktrees;
   don't scan neighboring folders, change the active repo or infer authorship.
   Recheck each independently on open, refresh and while active. A failed
-  comparison doesn't replace or invalidate another. Only the first
-  comparison participates in assessment, reports and PR text.
+  comparison doesn't replace or invalidate another.
 - `ReviewGit` checks directory identities, repository and admin paths,
   registration and actual branch or detached HEAD. For managed work, also
-  check the saved task association and worktree pointers. On every open,
-  resolve local `main` and HEAD to full commit IDs; recheck them and
-  the index across the read. Require exactly one `merge-base --all` result.
-  The creation tip is historical. No fetch or claim about a hosting site.
+  check the saved task association and worktree pointers. Recheck HEAD,
+  the current branch and the index across each read. Comparison requires
+  no other branch, shared history or remote.
 - Reuse the [Git process boundary](#execution-and-removal). Before discovery,
   check storage and list config keys without following includes. Refuse
   includes, redirected storage, alternates, external filters and configured
@@ -113,8 +108,8 @@ client, provider connection or workflow mutation path. See
   bounded output, never shell interpolation or a patch header as a path.
   Git itself and the local object database must be trusted; this isn't
   isolation from a malicious local writer.
-- `diff-tree` compares merge base to HEAD. `diff-index --cached` compares
-  HEAD to index. Match NUL-framed `--raw` and `--numstat` records by exact
+- `git diff --cached` compares HEAD to the index, using the empty tree
+  before the first commit. Match NUL-framed `--raw` and `--numstat` records by exact
   path bytes, including both names for renames.
   `ls-files --stage -v` identifies blobs, modes, stages and hidden entries.
   Use `diff-files` with `--ita-invisible-in-index` for intent-to-add and
@@ -131,82 +126,60 @@ client, provider connection or workflow mutation path. See
   submodule interiors, collapsed directories and unreadable entries make
   the snapshot incomplete. This does **not** replace the stricter M4
   removal check, which also protects ignored work.
-- For the selected file only, read Git blobs by full ID and verify on-disk
-  versions against the observation. `ReviewPatch` compares byte lines of
-  UTF-8 source off the main actor. Split large edits around matching lines
-  before computing bounded collection differences. Limits: 4 MiB per side,
-  64,000 lines combined and 16 KiB per line. Binary, unsafe text, links,
-  gitlinks and limits have explicit omissions.
-- Reuse visible table rows for the three-line-context hunks or full file.
-  Copy reads the selected rows' source text and old/new positions, not the
-  formatted gutters. Keep disjoint selections separate and use the original
-  path for removed lines of a rename. Filter and step across repositories,
-  retaining selection by checkout, group and exact path bytes on refresh.
-  Include the checkout and branch in multi-repository excerpts, using
-  full paths to distinguish duplicate names. No automatic paste, persistent diff
-  cache or active Markdown. A display hunk isn't an applicable patch.
+- Read Git blobs by full ID in batches and verify working files against
+  the snapshot. `ReviewPatch` compares byte lines of UTF-8 source off the
+  main actor. Split large edits around matching lines before computing
+  bounded collection differences. Limits are 4 MiB per side, 64,000 lines
+  combined and 16 KiB per line. Report binary or unsafe text, links,
+  gitlinks and unsupported sizes inline.
 
-### Evidence and decisions
+### Refresh and navigation
 
-`ReviewReport` imports **one** explicitly selected, owned, non-linked UTF-8
-XML file up to 1 MiB. `XMLParser` never resolves external entities; reject
-DTDs, entity declarations, processing instructions, unsupported outcomes
-and malformed suffixes. Accept a `testsuite` or flat `testsuites` with named
-`testcase` elements. Count observed cases with at most one failure, error
-or skip each and compare available aggregate counters. Missing suite test
-counts, conflicting totals or unfamiliar suite fields give partial evidence.
-Logs, traces and properties are not results. Bound parsing to 20,000
-elements, 32 attributes per element, depth five, 128 suite/report labels
-and 5,000 cases. Display at most 100 exception and 100 other case labels,
-truncating individual values after 320 Unicode scalars. The source digest,
-import time, reported times and Git observation are distinct; none
-authenticates the test environment, coverage or tested checkout.
+`ReviewController` refreshes on open, on activation and on request. While
+active, `ReviewMonitor` listens for filesystem events in the checkout and
+in the common Git directory of a linked worktree. Events only trigger a
+fresh read. Coalesce bursts of writes, check every 20 seconds when idle
+and retry every two seconds on errors or if monitoring is unavailable.
+Visit and request identities prevent late results from replacing another
+checkout. An unchanged snapshot leaves
+the table intact. When files change, reuse previews only for unchanged
+paths, groups and versions on the same checkout and HEAD. A failed
+checkout drops out of the diff until a read succeeds. These checks
+are observations and cannot lock out concurrent filesystem changes.
 
-`ReviewIssue` uses the current in-memory Jira details, never a cached issue.
-Keep inline description and mapped field independent (32 KiB each, at most
-64 mapped lines). Each retrieval has a new identity. `WorkflowStore`
-can list saved versions without hydrating artifacts. Reading a selected run
-checks its saved revision, accepted prefix, current attempt, producer IDs,
-approval fingerprints and files **on a copy**. Drafts and submitted results
-are labelled separately. The record and session's current mark don't change.
+`ReviewFileBrowser` groups files by checkout and Git status, filters by
+path and retains the current path across refreshes. The same path may
+have both staged and unstaged changes. Load previews near the selection
+first. When estimated preview data reaches 64 MiB, evict distant previews
+and load a window around the selected file. Keep the visible files and
+two neighbors on each side of the selection, even if they exceed that
+target. Retain line counts for evicted files. The cache is per visit.
 
-`ReviewScope` binds an explicit decision to a visit/evidence generation,
-Git snapshot, visible Jira version, selected run/attempt and task record
-revision, plus the optional XML digest and import ID. The snapshot hashes
-the task and physical identities, branch, named base and tip, HEAD, merge
-base, framed comparison and index data, paths, modes and SHA-256 disk
-content. Evidence reads run off the main actor. Ignore superseded requests
-and stale callbacks. Recheck about five seconds after the previous check
-while active, on activation and before assessment, PR preview and PR copy. This
-is an observation, not a transaction across independent writers.
+`ReviewDiff` indexes file sections, hunk offsets and original line numbers.
+A single `NSTableView` reuses visible rows. File headers float during
+scrolling. Sidebar jumps and scroll tracking are separate, so highlighting
+the visible file does not force it back to its first line. Wrapping and
+syntax color affect only rendering. A rendered diff is for reading,
+not patch application.
 
-Only an explicit **Assess** with a note can record a non-default decision.
-Changing that criterion or note resets it. Changing manual verification
-notes, evidence selections, observed sources or visits retires prior
-decisions. Retain notes but count unmatched decisions as **Unverified**.
-An incomplete Git scan, failed import or stale selected source blocks new
-decisions and PR copy until resolved or, for optional sources, deselected.
-A successfully parsed report can still be partial or show failures. These
-are visible gaps, not automatic acceptance or rejection.
+### Selection and session input
 
-### Local edits and copy
+Both copy and chat actions check the current visit and document. Split
+selections by file and contiguous code range. Removed lines use the
+old path on renames. A mixed selection includes both ranges. Include
+checkout and branch when multiple repositories are visible and use full
+paths for duplicate checkout names.
 
-Store deliberate edits, comparison metadata and assessment references in
-`Reviews-v1/<task-id>.json` under private app support, never in a checkout.
-Match drafts by physical checkout identity, branch/detached state and base
-name, not a mutable tip. No automatic issue text, XML path, logs, artifacts
-or diffs in a draft. Limit each task to 4 MiB and 64 comparisons, each
-comparison to 256 assessments, titles to one line/512 UTF-8 bytes, bodies
-to 64 KiB and manual notes to 32 KiB. Reuse owned directories, locking,
-checksums and atomic replacement with a saved-revision check. Debounce
-writes, flush on departure and defer quit for both stores. Preserve
-unsaved edits on conflict. Recovery reads text without opening a repository.
+**Copy** writes references and fenced source to the pasteboard. **Add to
+Chat** inserts only printable, single-line references through xterm's
+paste API using structured JavaScript arguments. Check the captured
+session, checkout, connection ID, live attachment and agent program at
+insertion. Focus the existing visible terminal and leave Return to the
+user. This action is unavailable for shells. The CLI controls its own
+input state. The app never interprets the terminal to detect a prompt.
 
-The Markdown template makes no passing claim. Preview is a frozen copy of
-the editor strings, not rendered output. A change invalidates it. Before
-writing one string to the pasteboard, verify the preview ID, current scope,
-visit and on-disk draft revision again. No publication, PR API, Git write
-or terminal input is involved.
+Review leaves any earlier `Reviews-v1` records on disk untouched and
+does not depend on workflow, Jira, XML or draft storage.
 
 ## Repository and issue identity
 
@@ -224,7 +197,7 @@ identifies work started with **New Session**. For a local task or issue,
 
 All digests use UTF-8 and 64 lowercase hex digits. Provider lookups use
 `task.source` so the same Jira assignment remains visible across checkouts.
-Sessions, earlier workflow runs, review drafts and worktree associations use the full ID.
+Sessions, earlier workflow runs and worktree associations use the full ID.
 Renaming an issue leaves that ID intact. A second clone of the same repo
 gets separate history. Choosing another repo preserves the Jira selection
 and clears any GitHub selection.
@@ -235,8 +208,7 @@ filters, missing issues and legacy IDs.
 Resuming resolves the saved checkout identity from the catalog when possible.
 Attachment is independent of Git, provider access and checkout availability.
 **Other worktrees** and **Saved tasks** show unlisted work in this repo.
-**No Repository** also exposes legacy runs and reviews without assigning
-them to a checkout based on a guess.
+**No Repository** also exposes legacy runs without guessing their checkout.
 
 ## GitHub issues
 
@@ -315,7 +287,7 @@ Remote token revocation remains the user's responsibility.
   without losing the description. Failed Jira reads never gate tmux discovery.
 - All issue content is untrusted. Convert [ADF](https://developer.atlassian.com/cloud/jira/platform/apis/document/structure/)
   nodes and supported marks to the same native blocks as GitHub Markdown.
-  Keep ADF text literal and retain separate plain strings for Review.
+  Keep ADF text literal and retain its plain string representation.
   The reader uses selectable native text in the workspace and the popover.
   Only HTTP(S) links with a host and no credentials are active. No HTML
   execution, remote embeds, JQL from search input, terminal input or
@@ -605,9 +577,11 @@ accessibility scripting, `attach -d` or provider-specific commands.
 
 - Use `Foundation.Process` with a real Darwin `openpty` pair for the tmux
   client. This avoids running Swift or Objective-C in a post-fork child. Connect
-  all three standard streams to the slave, close the parent's slave and use
-  nonblocking I/O on the master. Foundation manages the direct child; tmux
-  owns the independent pane process.
+  all three standard streams to the slave and use nonblocking I/O on the
+  master. Keep the parent's slave open until detach or until the client
+  exits and the master drains. Darwin can drop queued output when the last
+  slave closes while WebKit is still rendering a prior frame. Foundation
+  manages the direct child and tmux owns the independent pane process.
 - Set the starting size before spawning. Fit to WebKit layout with the xterm fit
   add-on; propagate positive cell dimensions with `TIOCSWINSZ` and explicitly
   notify the client with `SIGWINCH`. The outer PTY need not be the client's
@@ -653,7 +627,7 @@ outstanding output using its write callback. Pass keystrokes, paste and
 terminal responses back to the PTY, including binary mouse reports. Only
 user-initiated copy/paste accesses the system pasteboard. tmux's clipboard
 integration is off. `TerminalDisplay` sends the selected theme to the page
-on load and updates xterm's palette in place, including behind Review.
+on load and updates xterm's palette in place, including during Review.
 For System it resolves AppKit's effective appearance explicitly; WebKit
 media queries alone did not follow a window's dark appearance override
 during testing.

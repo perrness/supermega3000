@@ -10,14 +10,23 @@ struct ReviewPatch: Sendable {
         let old: Int?
         let new: Int?
         let text: String
+        let displayText: String
+
+        init(old: Int?, new: Int?, text: String) {
+            self.old = old
+            self.new = new
+            self.text = text
+            if text.contains(where: { $0 == "\t" || $0.isNewline }) {
+                displayText = text.replacingOccurrences(of: "\t", with: "    ")
+                    .replacingOccurrences(of: "\r", with: "\\r")
+                    .replacingOccurrences(of: "\u{2028}", with: "\\u{2028}")
+                    .replacingOccurrences(of: "\u{2029}", with: "\\u{2029}")
+            } else {
+                displayText = text
+            }
+        }
 
         var isCode: Bool { old != nil || new != nil }
-        var displayText: String {
-            text.replacingOccurrences(of: "\t", with: "    ")
-                .replacingOccurrences(of: "\r", with: "\\r")
-                .replacingOccurrences(of: "\u{2028}", with: "\\u{2028}")
-                .replacingOccurrences(of: "\u{2029}", with: "\\u{2029}")
-        }
 
         var sign: String {
             switch (old, new) {
@@ -34,10 +43,15 @@ struct ReviewPatch: Sendable {
         var hunks: [Int] = []
 
         func matches(_ query: String) -> [Int] {
-            lines.indices.filter { lines[$0].isCode && lines[$0].text.localizedCaseInsensitiveContains(query) }
+            var matches: [Int] = []
+            for (index, line) in lines.enumerated() where line.isCode {
+                if index.isMultiple(of: 256), Task.isCancelled { return [] }
+                if line.text.localizedCaseInsensitiveContains(query) { matches.append(index) }
+            }
+            return matches
         }
 
-        func excerpt(_ selection: IndexSet, file: ReviewFile) -> String? {
+        func excerpt(_ selection: IndexSet, file: ReviewFile, includeCode: Bool = true) -> String? {
             let selected = selection.filteredIndexSet { lines.indices.contains($0) && lines[$0].isCode }
             guard !selected.isEmpty else { return nil }
             return selected.rangeView.map { range in
@@ -57,6 +71,8 @@ struct ReviewPatch: Sendable {
                 if hasNew || !hasOld {
                     reference(file.name, file.group.after, rows.compactMap(\.new))
                 }
+                let location = references.joined(separator: " → ")
+                guard includeCode else { return location }
                 let source = rows.map { (mixed ? $0.sign : "") + $0.text }.joined(separator: "\n")
                 var ticks = 0
                 var length = 3
@@ -65,9 +81,9 @@ struct ReviewPatch: Sendable {
                     length = max(length, ticks + 1)
                 }
                 let fence = String(repeating: "`", count: length)
-                return references.joined(separator: " → ") + "\n" + fence + (mixed ? "diff" : "")
+                return location + "\n" + fence + (mixed ? "diff" : "")
                     + "\n" + source + "\n" + fence
-            }.joined(separator: "\n\n")
+            }.joined(separator: includeCode ? "\n\n" : ", ")
         }
     }
 
@@ -76,6 +92,7 @@ struct ReviewPatch: Sendable {
     private(set) var fullFile: Display?
     private(set) var stats = ReviewFile.Stats(added: 0, removed: 0)
     private(set) var columns = 0
+    private(set) var estimatedBytes = 0
 
     init(message: String) { self.message = message }
 
@@ -150,6 +167,8 @@ struct ReviewPatch: Sendable {
         if changes.lines.count - ranges.count < rows.count {
             fullFile = Display(lines: rows, hunks: ranges.map(\.lowerBound))
         }
+        estimatedBytes = before.count + after.count + MemoryLayout<Line>.stride
+            * (changes.lines.count + (fullFile?.lines.count ?? 0))
     }
 
     // CollectionDifference's edit trace can grow quadratically on a rewrite. Split large

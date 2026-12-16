@@ -8,7 +8,7 @@ independent sessions run in tmux with one terminal visible at a time.
 
 [Agent activity](#observe-an-agent-optional),
 [workflows](#use-a-workflow-optional) and
-[local review and PR preparation](#review-changes-and-prepare-a-pr-optional)
+[local code review](#review-local-changes)
 are optional. You can work without an issue tracker or remote.
 
 ## Build and run
@@ -27,8 +27,9 @@ make run
 ```
 
 `make run` builds and opens `.build/Agent Workspace.app`. `make app` only
-builds it. Quit the previous instance before rebuilding. `swift run AgentWorkspace`
-is also available for development without wrapping the executable in an app.
+builds it. Both use a local ad hoc signature and require no signing
+certificate. Quit the previous instance before rebuilding.
+`swift run AgentWorkspace` is also available for development without an app bundle.
 SwiftPM fetches the pinned [Yams](https://github.com/jpsim/Yams) YAML parser
 on the first build. The app includes its terminal assets and workflow examples;
 no npm setup, Node runtime, server, API key or full Xcode installation is
@@ -61,7 +62,7 @@ never starts an agent or changes a branch.
 - **New Session** (Command-N) opens launch controls for the main checkout
   without an issue. You can also select a Jira assignment, GitHub issue or
   local task. Choose a program and press **Command-Return** to start.
-- Each session, review draft and worktree belongs to a specific local
+- Each session and worktree belongs to a specific local
   checkout and task. Two clones have separate histories even for the same
   issue. Changing repos keeps the selected Jira issue and loads its work
   for the new checkout. GitHub issues follow the selected repo.
@@ -70,8 +71,7 @@ never starts an agent or changes a branch.
   repositories. Select a row to resume the process in its original repository.
   A pin shows the [workflow stage](#use-a-workflow-optional) you marked for that session.
   Switching repos detaches the display and leaves the previous pane running.
-- **No Repository** lets you browse Jira, inspect older unscoped work
-  in Review, and resume previous sessions. New launches require a repo.
+- **No Repository** lets you browse Jira and resume previous sessions. New launches require a repo.
   A legacy pane can restart only if its original folder identifies a main
   checkout or a saved worktree. Otherwise start a new session separately.
 
@@ -129,7 +129,7 @@ not an authentication scheme for distribution to customers.
 From **Jira Account**, choose **Disconnect and Forget** to clear the local
 connection and issue data without stopping sessions. This does not revoke the token at
 Atlassian. Disconnect and reconnect to change the account, token or criteria
-field. Local mappings, worktrees, workflow runs and review drafts are managed separately.
+field. Local mappings, worktrees and workflow runs are managed separately.
 On expiry, use a new approved token. For access errors, check scopes and site
 permissions; for rate limits, wait the indicated interval before refreshing.
 If Keychain access fails, unlock the login keychain and retry. If needed,
@@ -164,7 +164,7 @@ branches or files. Use it first if `main` isn't listed yet.
 Under **Current**, **Get latest** fetches the same-named
 branch from origin and fast-forwards the current branch now. To update local
 `main` from another branch, choose **Use main**, **Latest from origin** and
-**Switch now**. Review still compares against local `main`.
+**Switch now**.
 
 **All sessions in the same checkout see switches and updates.** Branching
 from the current local branch keeps staged and unstaged edits. Other
@@ -347,101 +347,61 @@ not links) in `~/Library/Application Support/Agent Workspace/Workflows/`:
 or `code-review.md`. Reopen **Workflow** to reload. No YAML is needed.
 
 Earlier runs are left intact in `Workflow Runs/<task-id>/` under the same
-support directory. To inspect saved evidence, select the task and open
-**Review → Criteria**. Use **Saved tasks** for issues no longer listed.
+support directory. Open saved Markdown files with **Open Markdown...**.
 
-## Review changes and prepare a PR (optional)
+## Review local changes
 
-Open **Review** in a session. The window switches to the file list and diff,
-reading the session's actual branch or detached HEAD against **local `main`**
-each time. No checkout or base selection is needed. Without a session, Review
-uses the task's selected checkout or saved worktree. It never changes Git,
-fetches or publishes anything. A hosted PR can differ.
+Open **Review** to see files on the left, one continuous diff in the middle
+and your running session on the right. Drag the divider to resize the
+session, double-click it to reset, or hide the pane for more reading space.
+**Back to Terminal** restores the full session and any open Workflow panel.
+Without a session, Review uses the task’s selected checkout or saved worktree.
 
-If the work spans repositories, use **Add Repository** in the file sidebar.
-Pick a known checkout or saved worktree, or use **Choose Folders...** to
-add several trusted repositories at once. Each shows its own current branch
-against its own local `main`, plus local edits, regardless of branch name
-or who made the changes. The **×** beside a repository removes it from
-Review only. The session checkout stays first. Your selections survive
-trips back to the terminal for that session until you quit the app.
-Tests, criteria and PR text stay with the original checkout.
+Review shows **uncommitted work** in each checkout. It refreshes while
+active and when you return. Press **Command-R** to refresh immediately.
+After a commit, the committed edits disappear. Any remaining edits stay
+visible, and new edits use the updated index and HEAD. You can work on
+any branch, before the first commit, or with a detached HEAD.
 
-1. **Changes** opens the first file automatically. **Committed** compares
-   the merge base with `main` to HEAD, like `git diff main...HEAD`.
-   Local work is separate: **Staged** compares HEAD to the index,
-   **Unstaged** the index to disk, and **Untracked** shows other non-ignored
-   files. A path can appear more than once. Use the info buttons to check
-   the checkout, revisions, file paths and modes.
-2. **Filter files** by repository name or path, or use Option-Command-Up/Down
-   to step through matches. The number columns show old and new lines. Jump between
-   hunks with the up/down buttons or turn on **Full context**. Use
-   **Command-F** to find code in the displayed lines. Select a
-   line, Shift-click to extend the range, then press **Command-C** or
-   **Copy for Agent**. The clipboard includes the relative path, line
-   range and code. With multiple repositories it also includes the checkout
-   name (full path for duplicate names) and branch. Mixed changes include
-   both ranges and the `+`/`-` signs.
-   Choose **Back to Terminal** and paste into the intended agent yourself,
-   not a shell. Nothing is submitted automatically.
-3. **Tests → Import XML...** reads one local, owned, non-linked JUnit XML
-   file. For example, in a trusted Swift Testing package where `swift test
-   --help` lists `--xunit-output`, add `--xunit-output` and a fresh `.xml`
-   path outside the checkout to your usual test command. Run it yourself.
-   Inspect the suites, reported timings, case names, counts, failures,
-   errors and skips. Import time isn't run time. Even a file with **no
-   failures reported** may be filtered, forged or from a different tree.
-   Record commands, tested revisions, local edits and manual checks in
-   **Manual verification notes**, not as parsed results.
-4. **Criteria** shows mapped Jira lines separately from the description.
-   **Add Local Criterion** works offline. If you have older workflow runs,
-   **Choose Saved Version** shows their saved evidence and criteria.
-   Each criterion starts **Unverified**. Enter evidence or a remaining
-   check, then use **Assess**. Only you decide. This never moves a session pin.
-5. **PR Draft** starts with a blank title and a neutral Markdown outline.
-   Check the local-only work and evidence gaps beside it. Edit the text,
-   choose **Preview PR Text**, then explicitly **Copy Title** or **Copy
-   Description**. Only the chosen text is copied, not the warnings, issue
-   details, notes or diff. Check for secrets and paste it yourself in the
-   intended PR form, **not a shell**. This is not a draft PR on a host.
+| File group | What you see |
+| --- | --- |
+| Unstaged | Edits on disk since the last stage, like `git diff` |
+| Staged | Edits in the index since HEAD, like `git diff --cached` |
+| Untracked | New, non-ignored files outside the index |
 
-### Freshness, limits and recovery
+A partially staged file appears in both relevant groups. Filter by path
+or repository name, or use the filter menu to show just **Unstaged**.
+Click a file to jump to it, or press **Option-Command-Up/Down**. Click its
+header to collapse it. Use the arrows in a file header for full context,
+**Option-Z** to toggle line wrapping, and **Command-F** to search the displayed code.
 
-- Review checks the comparison and selected sources periodically while
-  active, and again before assessment, PR preview and PR copy. A change can
-  happen between reads. **Refresh** (Command-R) rereads the current branch,
-  local `main` and working files in each included checkout. It doesn't run
-  tests. A missing or stale repository doesn't block the others. For a stale
-  report, reimport or **Clear Report**. For a changed saved run, refresh
-  and reselect it or choose **Continue Without Workflow**. These actions
-  don't delete source files. Incomplete reads or stale selected evidence
-  block assessment and PR copy, not editing.
-- Returning to Review restores your text for the same checkout and branch.
-  It does **not** restore an active decision, report, workflow
-  selection or preview. Earlier notes remain visible. Changing a criterion
-  or its note resets that assessment; changing manual verification notes
-  retires current assessments.
-- Use a recent `/usr/bin/git` supporting `--no-lazy-fetch`. Review needs a
-  committed HEAD and a unique best common ancestor with a local `main`.
-  It refuses redirected storage, config includes and external filters.
-  Disk comparisons use raw bytes and executable bits, not clean filters.
-  Repository ignores apply, not global excludes. Conflicts, hidden index
-  entries, submodule contents and unsafe or oversized reads are called out.
-  Symlinks aren't followed. Binary and oversized text previews are omitted.
-- XML support is a **subset**: plain UTF-8, up to 1 MiB, a `testsuite`
-  or flat `testsuites`, named `testcase` entries and at most one `failure`,
-  `error` or `skipped` per case. No DTDs, external entities or retry
-  extensions. Counts come from observed cases, not log text. Missing suite
-  test counts or inconsistent totals are partial evidence. See
-  [technical limits](docs/architecture.md#review-and-local-handoff).
-- Edits, comparison details and assessment fingerprints are saved in
-  plaintext under `~/Library/Application Support/Agent Workspace/Reviews-v1/`.
-  Don't enter secrets. **Recover Saved Text** works without reading a
-  missing checkout. **Saved tasks** keeps review-only tasks reachable
-  offline. **Reset Draft...** clears the title and restores the outline,
-  keeping criteria and notes. If a save fails, preserve unsaved text before
-  retrying, discarding unsaved edits or quitting without saving. Don't edit
-  the JSON in place.
+### Ask about a selection
+
+1. Click a line, drag over several lines or Shift-click to extend the range.
+2. In an attached Codex or GitHub Copilot session, choose **Add to Chat**
+   or press **Command-L**. The app pastes the selected paths and line
+   ranges at the agent’s cursor and focuses the same terminal. For example,
+   you can follow `[Sources/Editor.swift:42-46 (working tree)]` with
+   “What happens here if the file disappears?” Check that your agent is
+   at its prompt before inserting. The app never presses Return for you.
+3. To copy the code too, use **Command-C** or the copy button. Removed
+   lines reference the original path and line numbers. Mixed selections
+   include both ranges and the diff signs. Shell sessions and reviews
+   without an attached agent offer copy only.
+
+Use the folder-plus button beside **Files changed** to include more
+repositories or saved worktrees. The session stays in its own checkout.
+References include the repository and branch, with full paths for
+duplicate names. The × next to an added repository removes it from Review.
+These choices stay with the session until you quit.
+
+Review reads local files without fetching or changing Git. It compares
+raw bytes and executable bits, honors repository ignores, and excludes
+global filters and ignores. Conflicts, hidden index flags, submodules,
+links, binary data and size limits can prevent previews. See
+[technical limits](docs/architecture.md#review-and-local-handoff).
+Earlier review notes and drafts stay untouched under
+`~/Library/Application Support/Agent Workspace/Reviews-v1/`.
 
 ## Use the same pane in another terminal
 
@@ -471,14 +431,15 @@ tmux -N -L aw-UUID attach-session -t '=workspace'
 ## Verification
 
 `make test` runs Swift Testing with disposable Git repositories, synthetic
-Jira responses, a GitHub CLI stand-in, an isolated credential store and real PTY I/O. With tmux on
-PATH it also runs removal, session, switching, exit and restart tests on
-private sockets. Workflow tests use temporary libraries, Markdown files,
-run records and a private pasteboard. Activity tests use synthetic hook
-inputs, not authenticated conversations. Review tests use real local Git
-comparisons, Swift Testing XML samples, malformed reports and competing saves.
-No live accounts, network access to issue trackers or UI automation permissions are required.
-See [M7 research and isolated app verification](.agent/m7-design.md),
+Jira responses, a GitHub CLI stand-in, an isolated credential store and
+real PTY I/O. With tmux on PATH it also runs removal, session, switching,
+exit and restart tests on private sockets. Workflow tests use temporary
+libraries, Markdown files, run records and a private pasteboard.
+Activity tests use synthetic hook inputs. Review tests exercise local
+Git changes, live refresh, file navigation, selection and prompt
+insertion with local stand-ins for both agents. The tests run without
+live accounts, network access to issue trackers or UI automation permissions.
+See [Review and local handoff](docs/architecture.md#review-and-local-handoff),
 [M6 provider research, visible app checks and limits](.agent/m6-design.md),
 [M5 design and verification](.agent/m5-design.md),
 [M4 design and verification](.agent/m4-design.md),
@@ -497,9 +458,9 @@ Remaining manual checks on your Mac:
 - Pick a disposable checkout with the native panel, check macOS permission
   handling and try your own login shell setup. With authorization, compare
   the project and component choices against a known issue.
-- Try Review's file list and XML panel, keyboard navigation and VoiceOver
-  on your display. Compare a report with the actual command and its filters.
-  Use harmless draft text to check a cross-app clipboard handoff.
+- Try Review’s file list, keyboard navigation and VoiceOver on your display.
+  In a signed-in agent, select harmless lines and check the inserted
+  reference at the prompt before submitting a question.
 - Try different workflow marks on two running sessions for the same task.
   Check your keyboard layout, dead keys/IME, trackpad,
   Option-drag and real Command-C/V between native fields and apps, including
