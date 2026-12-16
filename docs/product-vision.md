@@ -18,8 +18,10 @@ together without becoming another agent, LLM client or cloud service.
 - Work freely in a terminal or choose an editable workflow. Inspect and edit
   prompts, approve or revise plans, and examine the diff and verification
   evidence. An agent's statement that it is finished is not an approval gate.
-- Choose exactly which checkout and local base to review. See committed
-  work apart from edits still on disk. Weigh test reports, plans and manual
+- Open the current session's diff against local `main`. Add other repositories
+  to the same file list without switching sessions. See committed work
+  apart from edits still on disk, and copy code with its repository, file
+  and line numbers for discussion. Weigh test reports, plans and manual
   checks against individual criteria. Keep notes when the work changes,
   without carrying yesterday's decisions into a new review.
 - Write and preview pull request text locally. Choose what to copy, where
@@ -39,8 +41,8 @@ app-owned credentials and system SQLite only when local records are needed.
 Use provider-specific signals only where supported; terminal output is
 not a protocol for agent state.
 
-**M7** puts Review in the same optional inspector as Workflow, beside the
-live terminal. Connection, agent activity, saved file integrity, reported
+Review uses the full window while keeping the terminal connected.
+Connection, agent activity, saved file integrity, reported
 test outcomes and developer acceptance answer different questions. Make
 the source and limits of each visible. A matching file isn't a test pass;
 a passing test isn't acceptance or permission to deliver.

@@ -75,6 +75,11 @@ final class TerminalController {
     }
 
     var launchWorkspace: ManagedWorktree? { launchMode == .worktree ? workspace : nil }
+    var reviewContext: ReviewContext {
+        ReviewContext(
+            task: task, repository: repository, managed: selectedID == nil ? launchWorkspace : workspace,
+            session: selected)
+    }
     var directory: URL? { launchWorkspace?.url ?? repository?.url }
     var refreshing: Bool { refreshID != nil }
     var canLaunch: Bool {

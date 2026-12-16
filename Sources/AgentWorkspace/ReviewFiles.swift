@@ -17,12 +17,33 @@ struct ReviewBlob: Equatable, Sendable {
 }
 
 struct ReviewFile: Identifiable, Sendable {
+    struct Stats: Equatable, Sendable {
+        let added: Int
+        let removed: Int
+    }
+
     enum Group: String, CaseIterable, Sendable {
         case branch = "Branch · merge base to HEAD"
         case staged = "Staged · HEAD to index"
         case unstaged = "Unstaged · index to disk"
         case untracked = "Untracked · only on disk"
         case omitted = "Not compared"
+
+        var before: String {
+            switch self {
+            case .branch: "merge base with main"
+            case .staged: "HEAD"
+            default: "index"
+            }
+        }
+
+        var after: String {
+            switch self {
+            case .branch: "HEAD"
+            case .staged: "index"
+            default: "working tree"
+            }
+        }
     }
 
     let id = UUID()
@@ -33,6 +54,7 @@ struct ReviewFile: Identifiable, Sendable {
     var before: ReviewBlob?
     var after: ReviewBlob?
     var problem: String?
+    var stats: Stats?
 
     var special: String? {
         let modes = [before?.mode, after?.mode]
@@ -82,9 +104,31 @@ struct ReviewFile: Identifiable, Sendable {
     static func changes(_ data: Data, group: Group) throws -> [ReviewFile] {
         var fields = try records(data).makeIterator()
         var result: [ReviewFile] = []
+        var statsIndex = 0
         while let raw = fields.next() {
+            // --raw --numstat -z emits all raw entries, then statistics in the same order.
+            // A rename has an empty path field followed by two separate NUL-terminated names.
+            if raw.first != 58 {
+                let parts = raw.split(separator: 9, maxSplits: 2, omittingEmptySubsequences: false)
+                guard parts.count == 3, statsIndex < result.count else { throw WorkspaceError.uncertain }
+                let file = result[statsIndex]
+                if let old = file.oldName {
+                    guard parts[2].isEmpty, fields.next() == Data(old.utf8), fields.next() == Data(file.name.utf8)
+                    else { throw WorkspaceError.uncertain }
+                } else if !parts[2].elementsEqual(file.name.utf8) {
+                    throw WorkspaceError.uncertain
+                }
+                if parts[0] != Data("-".utf8) || parts[1] != Data("-".utf8) {
+                    guard let added = UInt32(String(decoding: parts[0], as: UTF8.self)),
+                        let removed = UInt32(String(decoding: parts[1], as: UTF8.self))
+                    else { throw WorkspaceError.uncertain }
+                    result[statsIndex].stats = Stats(added: Int(added), removed: Int(removed))
+                }
+                statsIndex += 1
+                continue
+            }
             let header = String(decoding: raw.dropFirst(), as: UTF8.self).split(separator: " ")
-            guard raw.first == 58, header.count == 5, let first = fields.next() else { throw WorkspaceError.uncertain }
+            guard statsIndex == 0, header.count == 5, let first = fields.next() else { throw WorkspaceError.uncertain }
             let before = try ReviewBlob.parse(mode: header[0], oid: header[2])
             let after = try ReviewBlob.parse(mode: header[1], oid: header[3])
             let code = header[4]
@@ -110,6 +154,7 @@ struct ReviewFile: Identifiable, Sendable {
                     group: group, change: change, name: name, oldName: oldName, before: before, after: after,
                     problem: code == "U" ? "Unresolved conflict. No single staged version." : nil))
         }
+        guard statsIndex == result.count else { throw WorkspaceError.uncertain }
         return result
     }
 }
@@ -181,10 +226,15 @@ struct ReviewDisk {
                 } else {
                     change = disk.version == nil ? "Deleted" : "Modified"
                 }
+                var stats: ReviewFile.Stats?
+                if before == nil, disk.version?.mode != "120000", !disk.bytes.contains(0) {
+                    let count = disk.bytes.count { $0 == 10 } + (disk.bytes.isEmpty || disk.bytes.last == 10 ? 0 : 1)
+                    stats = ReviewFile.Stats(added: count, removed: 0)
+                }
                 files.append(
                     ReviewFile(
                         group: untracked ? .untracked : .unstaged, change: change, name: name,
-                        before: before, after: disk.version))
+                        before: before, after: disk.version, stats: stats))
             } catch {
                 files.append(
                     ReviewFile(

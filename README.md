@@ -52,7 +52,7 @@ never starts an agent or changes a branch.
 - **New Session** (Command-N) opens launch controls for the main checkout
   without an issue. You can also select a Jira assignment, GitHub issue or
   local task. Choose a program and press **Command-Return** to start.
-- Each session, workflow, review and worktree belongs to a specific local
+- Each session, workflow, review draft and worktree belongs to a specific local
   checkout and task. Two clones have separate histories even for the same
   issue. Changing repos keeps the selected Jira issue and loads its work
   for the new checkout. GitHub issues follow the selected repo.
@@ -258,9 +258,9 @@ configuration, grant trust, inspect the terminal or send workflow prompts.
 
 ## Use a workflow (optional)
 
-Freeform is the default. **Workflow** and **Review** share a panel beside the
-terminal. Drag the divider to adjust its width, or click the active toolbar
-button again to hide it. The window stays the same size.
+Freeform is the default. **Workflow** opens a panel beside the terminal.
+Drag the divider to adjust its width, or click **Workflow** again to hide it.
+**Review** uses the whole window without disconnecting the terminal.
 
 **Start Run** creates a workflow for the selected task. **Start** launches
 a program. A single workflow run can span several agent sessions.
@@ -392,26 +392,38 @@ safe before discarding or reloading. Preserve a damaged folder for recovery.
 
 ## Review changes and prepare a PR (optional)
 
-Select a task or its existing session and open **Review** in the toolbar.
-It shares the inspector with **Workflow**. You don't need a running agent,
-a workflow, Jira or a remote. Review never changes Git or publishes anything.
+Open **Review** in a session. The window switches to the file list and diff,
+reading the session's actual branch or detached HEAD against **local `main`**
+each time. No checkout or base selection is needed. Without a session, Review
+uses the task's selected checkout or saved worktree. It never changes Git,
+fetches or publishes anything. A hosted PR can differ.
 
-1. **Inspect Worktree** checks this task's saved worktree. Use **Inspect**
-   with the repo name to check the selected main checkout. **Choose
-   Checkout...** lets you explicitly inspect another trusted main checkout.
-   Neither the terminal folder nor a repository suggestion selects it for
-   you. Check the path, actual branch or detached HEAD and commit. Choose a
-   **Local base** and click **Compare**. Only the saved worktree's starting
-   branch is suggested; its tip may have moved. Use **Change...** to choose
-   again.
-2. **Changes → Comparison Details** shows the paths, starting commit if
-   managed, current base tip, HEAD, merge base and snapshot fingerprint.
-   Open a file for a selectable text diff with `+`, `-` and context.
-   **Branch** compares the merge base to HEAD. Only this group describes
-   committed work proposed for the PR. **Staged** compares HEAD to the
-   index, **Unstaged** the index to disk, and **Untracked** lists other
-   non-ignored files. One path can appear several times. No fetch occurs;
-   a hosted PR can differ.
+If the work spans repositories, use **Add Repository** in the file sidebar.
+Pick a known checkout or saved worktree, or use **Choose Folders...** to
+add several trusted repositories at once. Each shows its own current branch
+against its own local `main`, plus local edits, regardless of branch name
+or who made the changes. The **×** beside a repository removes it from
+Review only. The session checkout stays first. Your selections survive
+trips back to the terminal for that session until you quit the app.
+Tests, criteria and PR text stay with the original checkout.
+
+1. **Changes** opens the first file automatically. **Committed** compares
+   the merge base with `main` to HEAD, like `git diff main...HEAD`.
+   Local work is separate: **Staged** compares HEAD to the index,
+   **Unstaged** the index to disk, and **Untracked** shows other non-ignored
+   files. A path can appear more than once. Use the info buttons to check
+   the checkout, revisions, file paths and modes.
+2. **Filter files** by repository name or path, or use Option-Command-Up/Down
+   to step through matches. The number columns show old and new lines. Jump between
+   hunks with the up/down buttons or turn on **Full context**. Use
+   **Command-F** to find code in the displayed lines. Select a
+   line, Shift-click to extend the range, then press **Command-C** or
+   **Copy for Agent**. The clipboard includes the relative path, line
+   range and code. With multiple repositories it also includes the checkout
+   name (full path for duplicate names) and branch. Mixed changes include
+   both ranges and the `+`/`-` signs.
+   Choose **Back to Terminal** and paste into the intended agent yourself,
+   not a shell. Nothing is submitted automatically.
 3. **Tests → Import XML...** reads one local, owned, non-linked JUnit XML
    file. For example, in a trusted Swift Testing package where `swift test
    --help` lists `--xunit-output`, add `--xunit-output` and a fresh `.xml`
@@ -438,20 +450,21 @@ a workflow, Jira or a remote. Review never changes Git or publishes anything.
 ### Freshness, limits and recovery
 
 - Review checks the comparison and selected sources periodically while
-  active, and again before assessment, preview and copy. A change can happen
-  between reads. **Refresh** rereads the named comparison; it doesn't run
-  tests. If the checkout or branch changed, inspect it again. For a stale
+  active, and again before assessment, PR preview and PR copy. A change can
+  happen between reads. **Refresh** (Command-R) rereads the current branch,
+  local `main` and working files in each included checkout. It doesn't run
+  tests. A missing or stale repository doesn't block the others. For a stale
   report, reimport or **Clear Report**. For a changed saved run, refresh
   and reselect it or choose **Continue Without Workflow**. These actions
   don't delete source files. Incomplete reads or stale selected evidence
-  block assessment and copy, not editing.
-- Returning to Review restores your text after you confirm the same
-  comparison. It does **not** restore an active decision, report, workflow
+  block assessment and PR copy, not editing.
+- Returning to Review restores your text for the same checkout and branch.
+  It does **not** restore an active decision, report, workflow
   selection or preview. Earlier notes remain visible. Changing a criterion
   or its note resets that assessment; changing manual verification notes
   retires current assessments.
 - Use a recent `/usr/bin/git` supporting `--no-lazy-fetch`. Review needs a
-  committed HEAD and a unique best common ancestor with the local base.
+  committed HEAD and a unique best common ancestor with a local `main`.
   It refuses redirected storage, config includes and external filters.
   Disk comparisons use raw bytes and executable bits, not clean filters.
   Repository ignores apply, not global excludes. Conflicts, hidden index
@@ -526,7 +539,7 @@ Remaining manual checks on your Mac:
 - Pick a disposable checkout with the native panel, check macOS permission
   handling and try your own login shell setup. With authorization, compare
   the project and component choices against a known issue.
-- Try the Review checkout and XML panels, keyboard navigation and VoiceOver
+- Try Review's file list and XML panel, keyboard navigation and VoiceOver
   on your display. Compare a report with the actual command and its filters.
   Use harmless draft text to check a cross-app clipboard handoff.
 - Try **Show Files**, your preferred editor, the Markdown file picker and

@@ -20,7 +20,6 @@ struct WorkspaceSplitView<Selection, Terminal: View, Inspector: View>: View {
                 .frame(minWidth: terminalMinimum)
                 .layoutPriority(1)
                 if let selection {
-                    // Keep the divider in place when switching between Workflow and Review.
                     VStack(spacing: 0) { inspector(selection) }
                         .frame(minWidth: inspectorMinimum, idealWidth: 380, maxWidth: 520)
                         .background(.bar)

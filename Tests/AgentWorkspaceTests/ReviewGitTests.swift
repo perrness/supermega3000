@@ -3,6 +3,10 @@ import Testing
 
 @testable import AgentWorkspace
 
+extension ReviewPatch {
+    fileprivate var unified: String { changes.lines.map { $0.sign + $0.text + "\n" }.joined() }
+}
+
 struct ReviewGitTests {
     @Test func separatesDivergedBranchIndexDiskAndUntrackedWithoutTouchingGit() async throws {
         let fixture = try GitFixture()
@@ -34,16 +38,15 @@ struct ReviewGitTests {
             ]
         }
         let before = try state()
-        let target = try reader.inspect(checkout)
-        let base = try #require(target.bases.first { $0.name == "main" })
-        let snapshot = try reader.read(target, base: base)
+        let snapshot = try reader.read(checkout)
+        let base = snapshot.base
         #expect(snapshot.complete && snapshot.mergeBase == tree.base.tip && base.tip != tree.base.tip)
         #expect(!snapshot.files.contains { $0.name == "base-only" })
         let rename = try #require(snapshot.files.first { $0.oldName == ".gitignore" })
-        #expect(rename.name == odd && rename.label.hasSuffix("\\n\\t-x"))
+        #expect(rename.name == odd && rename.label.hasSuffix("\\n\\t-x") && rename.stats?.added == 0)
         func patch(_ group: ReviewFile.Group) throws -> String {
             let file = try #require(snapshot.files.first { $0.group == group && $0.oldName == nil })
-            return try reader.patch(file, in: snapshot)
+            return try reader.patch(file, in: snapshot).unified
         }
         #expect(try patch(.branch).contains("-base\n+one\n+branch\n+three"))
         #expect(try patch(.staged).contains(" one\n-branch\n+staged\n three"))
@@ -54,17 +57,17 @@ struct ReviewGitTests {
         let date = try #require(try path.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
         try write("local2")
         try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: path.path)
-        let changed = try reader.read(target, base: base)
+        let changed = try reader.read(checkout, expecting: snapshot)
         #expect(changed.digest != snapshot.digest)
         #expect(throws: WorkspaceError.changed) { try patch(.unstaged) }
         try Data("outside2\n".utf8).write(to: untracked)
-        #expect(try reader.read(target, base: base).digest != changed.digest)
+        #expect(try reader.read(checkout, expecting: snapshot).digest != changed.digest)
         try fixture.git("commit", "-qm", "base moved", "--allow-empty")
-        #expect(throws: WorkspaceError.changed) { try reader.read(target, base: base) }
-        let moved = try reader.read(target, base: base, refresh: true)
+        #expect(throws: WorkspaceError.changed) { try reader.read(checkout, expecting: snapshot) }
+        let moved = try reader.read(checkout)
         #expect(moved.mergeBase == snapshot.mergeBase && moved.base != base && moved.digest != snapshot.digest)
         try fixture.git("branch", "-m", "main", "different")
-        #expect(throws: WorkspaceError.self) { try reader.read(target, base: base, refresh: true) }
+        #expect(throws: WorkspaceError.self) { try reader.read(checkout) }
     }
 
     @Test func literalDiskReadsNeverFollowLinksOrRunConfiguredTools() throws {
@@ -84,23 +87,22 @@ struct ReviewGitTests {
         try FileManager.default.createSymbolicLink(at: repo.appendingPathComponent("link"), withDestinationURL: driver)
         try Data("not staged".utf8).write(to: repo.appendingPathComponent("intent"))
         try fixture.git("add", "-N", "intent")
-        let target = try reader.inspect(repo, task: .explore)
-        #expect(target.branch == nil)
-        let base = try #require(target.bases.first)
-        let snapshot = try reader.read(target, base: base)
+        let checkout = try reader.checkout(at: repo)
+        let snapshot = try reader.read(checkout)
+        #expect(snapshot.target.branch == nil)
         let link = try #require(snapshot.files.first { $0.name == "link" })
         let binary = try #require(snapshot.files.first { $0.name == "binary" })
         let staged = try #require(snapshot.files.first { $0.name == "tracked" })
-        #expect(try reader.patch(link, in: snapshot).contains("Target not opened"))
+        #expect(try reader.patch(link, in: snapshot).message?.contains("Target not opened") == true)
         #expect(throws: WorkspaceError.self) { try reader.patch(binary, in: snapshot) }
-        #expect(try reader.patch(staged, in: snapshot).contains("+staged"))
+        #expect(try reader.patch(staged, in: snapshot).unified.contains("+staged"))
         #expect(snapshot.files.filter { $0.name == "intent" }.map(\.group) == [.unstaged])
         try fixture.git("config", "filter.demo.clean", driver.path)
-        #expect(throws: WorkspaceError.self) { try reader.inspect(repo, task: .explore) }
+        #expect(throws: WorkspaceError.self) { try reader.read(checkout) }
         #expect(!FileManager.default.fileExists(atPath: marker.path))
         try fixture.git("config", "--unset", "filter.demo.clean")
         try fixture.git("config", "include.path", driver.path)
-        #expect(throws: WorkspaceError.self) { try reader.inspect(repo, task: .explore) }
+        #expect(throws: WorkspaceError.self) { try reader.read(checkout) }
     }
 
     @Test func stagedDeletionDoesNotHideTheSameUntrackedPathOrOversizedPreview() throws {
@@ -110,26 +112,25 @@ struct ReviewGitTests {
         try Data("new disk bytes\n".utf8).write(to: fixture.repository.appendingPathComponent("tracked"))
         try Data(repeating: 65, count: 300 * 1024).write(to: fixture.repository.appendingPathComponent("large"))
         try fixture.git("add", "--", "large")
-        let target = try reader.inspect(fixture.repository, task: .explore)
-        let snapshot = try reader.read(target, base: #require(target.bases.first))
+        let snapshot = try reader.read(reader.checkout(at: fixture.repository))
         let deleted = try #require(snapshot.files.first { $0.group == .staged && $0.name == "tracked" })
         let local = try #require(snapshot.files.first { $0.group == .untracked && $0.name == "tracked" })
         let added = try #require(snapshot.files.first { $0.group == .staged && $0.name == "large" })
-        #expect(try reader.patch(deleted, in: snapshot) == "@@ -1,1 +0,0 @@\n-base\n")
-        #expect(try reader.patch(local, in: snapshot) == "@@ -0,0 +1,1 @@\n+new disk bytes\n")
+        #expect(try reader.patch(deleted, in: snapshot).unified == "@@ -1,1 +0,0 @@\n-base\n")
+        #expect(try reader.patch(local, in: snapshot).unified == "@@ -0,0 +1,1 @@\n+new disk bytes\n")
         #expect(throws: ReviewPatch.tooLarge) { try reader.patch(added, in: snapshot) }
     }
 
     @Test func unknownAndOversizedEntriesNeverLookClean() throws {
         let fixture = try GitFixture()
         let reader = ReviewGit(store: WorkspaceStore(location: fixture.support))
-        let target = try reader.inspect(fixture.repository, task: .change)
-        let base = try #require(target.bases.first)
+        let checkout = try reader.checkout(at: fixture.repository)
+        let base = try fixture.git("rev-parse", "main")
         try fixture.git("update-index", "--assume-unchanged", "--", "tracked")
-        try fixture.git("update-index", "--add", "--cacheinfo", "160000,\(base.tip),module")
+        try fixture.git("update-index", "--add", "--cacheinfo", "160000,\(base),module")
         let huge = fixture.repository.appendingPathComponent("huge")
         try Data(repeating: 42, count: 16 * 1024 * 1024 + 1).write(to: huge)
-        let snapshot = try reader.read(target, base: base)
+        let snapshot = try reader.read(checkout)
         #expect(!snapshot.complete)
         #expect(Set(snapshot.files.filter { $0.problem != nil }.map(\.name)) == ["tracked", "module", "huge"])
         #expect(throws: WorkspaceError.self) { try ReviewFile.changes(Data(":100644".utf8), group: .staged) }
@@ -141,21 +142,20 @@ struct ReviewGitTests {
         let reader = ReviewGit(store: WorkspaceStore(location: fixture.support))
         let alias = fixture.root.appendingPathComponent("alias")
         try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: fixture.repository)
-        #expect(throws: WorkspaceError.self) { try reader.inspect(alias, task: .explore) }
+        #expect(throws: WorkspaceError.self) { try reader.checkout(at: alias) }
         let other = try fixture.git("commit-tree", "HEAD^{tree}", "-m", "independent root")
-        try fixture.git("branch", "unrelated", other)
-        let target = try reader.inspect(fixture.repository, task: .explore)
-        let base = try #require(target.bases.first { $0.name == "unrelated" })
-        #expect(throws: WorkspaceError("No unique merge base. Choose another local comparison.")) {
-            try reader.read(target, base: base)
+        try fixture.git("switch", "-qc", "unrelated", other)
+        let checkout = try reader.checkout(at: fixture.repository)
+        #expect(throws: WorkspaceError("No unique merge base with main. Check the local history.")) {
+            try reader.read(checkout)
         }
         let lock = fixture.repository.appendingPathComponent(".git/index.lock")
         try Data().write(to: lock)
-        #expect(throws: WorkspaceError.self) { try reader.inspect(fixture.repository, task: .explore) }
+        #expect(throws: WorkspaceError.self) { try reader.read(checkout) }
         try FileManager.default.removeItem(at: lock)
         let pointer = fixture.repository.appendingPathComponent(".git/commondir")
         try Data("../elsewhere\n".utf8).write(to: pointer)
-        #expect(throws: WorkspaceError.stale) { try reader.inspect(fixture.repository, task: .explore) }
+        #expect(throws: WorkspaceError.stale) { try reader.read(checkout) }
     }
 
     @Test func conflictDoesNotInventAStagedBlob() throws {
@@ -170,20 +170,70 @@ struct ReviewGitTests {
         try fixture.git("commit", "-qam", "two")
         try fixture.git("read-tree", "-m", seed, "feature", "main")
         let reader = ReviewGit(store: WorkspaceStore(location: fixture.support))
-        let target = try reader.inspect(fixture.repository, task: .explore)
-        let base = try #require(target.bases.first { $0.name == "main" })
-        let snapshot = try reader.read(target, base: base)
+        let snapshot = try reader.read(reader.checkout(at: fixture.repository))
         #expect(!snapshot.complete)
         #expect(snapshot.files.contains { $0.name == "tracked" && $0.problem?.contains("conflict") == true })
     }
 
     @Test func hunksKeepContextEmptyLinesAndByteDistinctUnicode() throws {
         let middle = String(repeating: "same\n", count: 11)
-        let patch = try ReviewPatch.render(
-            Data(("é\n\n" + middle + "end\n").utf8), Data(("e\u{301}\n\n" + middle + "end").utf8))
+        let patch = try ReviewPatch(
+            Data(("é\n\n" + middle + "end\n").utf8), Data(("e\u{301}\n\n" + middle + "end").utf8)
+        ).unified
         #expect(patch.components(separatedBy: "@@ -").count == 3)
         #expect(patch.contains("-é\n+e\u{301}\n \n"))
         #expect(patch.hasSuffix("-end\n+end\n\\ No newline at end of file\n"))
-        #expect(throws: ReviewPatch.tooLarge) { try ReviewPatch.render(Data(), Data(repeating: 10, count: 2500)) }
+        #expect(throws: ReviewPatch.tooLarge) { try ReviewPatch(Data(), Data(repeating: 10, count: 65_000)) }
+    }
+
+    @Test func largePatchesKeepOriginalLineNumbersAndDistinctHunkReferences() throws {
+        let source = (1...10_000).map { "line \($0)\n" }.joined()
+        let changed = source.replacingOccurrences(of: "line 8\n", with: "first\nsecond\n")
+            .replacingOccurrences(of: "line 9999\n", with: "last\n")
+        let patch = try ReviewPatch(Data(source.utf8), Data(changed.utf8))
+        #expect(patch.stats.added == 3 && patch.stats.removed == 2)
+        #expect(patch.changes.hunks.count == 2 && patch.changes.lines.count < 30)
+        #expect(patch.fullFile?.lines.first?.text == "line 1")
+        let file = ReviewFile(group: .branch, change: "Renamed", name: "new file", oldName: "old file")
+        let display = patch.changes
+        let first = try #require(display.lines.firstIndex { $0.old == 8 })
+        let last = try #require(display.lines.firstIndex { $0.new == 10_000 })
+        #expect(display.matches("LAST") == [last])
+        #expect(display.matches("@@").isEmpty)
+        #expect(display.matches("line 5678").isEmpty)
+        let full = try #require(patch.fullFile)
+        #expect(full.matches("line 5678").map { full.lines[$0].new } == [5679])
+        let old = display.excerpt(IndexSet(integer: first), file: file)
+        #expect(old == "old file:8 (merge base with main)\n```\nline 8\n```")
+        var rows = IndexSet(integersIn: first...(first + 2))
+        rows.insert(last)
+        let mixed = try #require(display.excerpt(rows, file: file))
+        #expect(mixed.contains("old file:8 (merge base with main) → new file:8-9 (HEAD)"))
+        #expect(mixed.contains("```diff\n-line 8\n+first\n+second\n```"))
+        #expect(mixed.hasSuffix("new file:10000 (HEAD)\n```\nlast\n```"))
+        #expect(display.excerpt(IndexSet(integer: 0), file: file) == nil)
+        let rewrite = try ReviewPatch(Data(source.utf8), Data(String(repeating: "new\n", count: 5000).utf8))
+        #expect(rewrite.stats.removed == 10_000 && rewrite.changes.lines.last?.new == 5000)
+    }
+
+    @Test func fileNavigationFiltersBothSidesOfRenamesAndRetainsTheLayerOnRefresh() {
+        var browser = ReviewFileBrowser()
+        let rename = ReviewFile(group: .branch, change: "Renamed", name: "next.swift", oldName: "prior.swift")
+        let staged = ReviewFile(group: .staged, change: "Modified", name: "next.swift")
+        browser.load([("client", [rename, staged])])
+        browser.query = "PRIOR"
+        #expect(browser.matches.count == 1 && browser.current?.id == rename.id)
+        browser.query = "next"
+        browser.step(1)
+        #expect(browser.current?.id == staged.id)
+        let refreshed = ReviewFile(group: .staged, change: "Modified", name: "next.swift")
+        let duplicate = ReviewFile(group: .staged, change: "Modified", name: "next.swift")
+        browser.load([("api", [duplicate]), ("client", [rename, refreshed])])
+        #expect(browser.current?.id == refreshed.id)
+        #expect(browser.fileCount == 2)
+        browser.query = "api/next"
+        #expect(browser.current?.id == duplicate.id && browser.root == "api" && !browser.shows("client"))
+        browser.query = "missing"
+        #expect(browser.current == nil)
     }
 }

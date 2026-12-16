@@ -1,12 +1,41 @@
 import Darwin
 import Foundation
 
-struct ReviewCheckout: Codable, Sendable {
+struct ReviewContext: Hashable, Sendable {
+    let task: WorkspaceTask
+    let sessionID: UUID?
+    let checkout: ReviewCheckout?
+
+    init(
+        task: WorkspaceTask, repository: LocalRepository? = nil, managed: ManagedWorktree? = nil,
+        session: WorkspaceSession? = nil
+    ) {
+        self.task = task
+        sessionID = session?.id
+        // A task can have both a main-checkout session and a saved worktree.
+        // A missing or mismatched session association must never fall back to the other one.
+        let tree = session != nil && session?.worktreeID == nil ? nil : managed
+        guard let repo = repository ?? tree?.repository,
+            task.repositoryID == nil || task.belongs(to: repo),
+            tree == nil || (tree?.repository == repo && tree?.matches(task) == true),
+            session == nil
+                || (session?.task == task && session?.worktreeID == tree?.id
+                    && session?.directory.path == (tree?.path ?? repo.path))
+        else {
+            checkout = nil
+            return
+        }
+        checkout = ReviewCheckout(task: task, repository: repo, managed: tree)
+    }
+}
+
+struct ReviewCheckout: Codable, Hashable, Sendable {
     let task: WorkspaceTask
     let repository: LocalRepository
     let managed: ManagedWorktree?
 
     var path: String { managed?.path ?? repository.path }
+    var name: String { managed?.url.lastPathComponent ?? repository.name }
 }
 
 struct ReviewTarget: Sendable {
@@ -42,17 +71,26 @@ struct ReviewGit: Sendable {
         self.git = git
     }
 
-    func inspect(_ url: URL, task: WorkspaceTask) throws -> ReviewTarget {
+    func checkout(at url: URL) throws -> ReviewCheckout {
         guard url.isFileURL, !url.path.utf8.contains(0), !url.pathComponents.contains("..") else {
             throw WorkspaceError.stale
         }
         let fd = open(url.path, O_DIRECTORY | O_RDONLY | O_NOFOLLOW_ANY | O_CLOEXEC)
         guard fd >= 0 else { throw WorkspaceError("Choose the checkout directly, without links or aliases.") }
         defer { close(fd) }
-        guard let repository = try? LocalRepository(path: physicalPath(url.path)) else {
-            throw WorkspaceError("Choose the root of a trusted main checkout with its own .git directory.")
+        let path = try physicalPath(url.path)
+        let catalog = try store.load()
+        if let tree = catalog.worktrees.first(where: { $0.path == path }) {
+            return ReviewCheckout(task: tree.task, repository: tree.repository, managed: tree)
         }
-        return try inspect(ReviewCheckout(task: task, repository: repository, managed: nil))
+        guard let repository = try? LocalRepository(path: path) else {
+            throw WorkspaceError("Choose the root of a trusted Git repository or a saved worktree.")
+        }
+        try store.checkLocation(of: repository)
+        if let saved = catalog.repositories.first(where: { $0.path == path }), saved != repository {
+            throw WorkspaceError.stale
+        }
+        return ReviewCheckout(task: WorkspaceTask(repository: repository), repository: repository, managed: nil)
     }
 
     func inspect(_ checkout: ReviewCheckout) throws -> ReviewTarget {
@@ -140,20 +178,31 @@ struct ReviewGit: Sendable {
         }
     }
 
-    func read(_ target: ReviewTarget, base: LocalBranch, refresh: Bool = false) throws -> ReviewSnapshot {
-        let current = try inspect(target.checkout)
-        guard current.sameBranch(as: target.branch),
-            let selected = current.bases.first(where: { $0.name.utf8.elementsEqual(base.name.utf8) })
-        else { throw WorkspaceError("Branch or local base unavailable or changed. Inspect the checkout again.") }
-        guard refresh || (selected.tip == base.tip && current.head == target.head) else { throw WorkspaceError.changed }
+    func read(_ checkout: ReviewCheckout, expecting previous: ReviewSnapshot? = nil) throws -> ReviewSnapshot {
+        let current = try inspect(checkout)
+        guard let main = current.bases.first(where: { $0.name == "main" }) else {
+            throw WorkspaceError("No local main branch. Create or update main in Git, then refresh Review.")
+        }
+        if let previous {
+            guard previous.target.checkout == checkout, current.sameBranch(as: previous.target.branch),
+                current.head == previous.target.head, main == previous.base
+            else { throw WorkspaceError.changed }
+        }
+        return try snapshot(current, base: main)
+    }
+
+    private func snapshot(_ current: ReviewTarget, base selected: LocalBranch) throws -> ReviewSnapshot {
         let path = current.checkout.path
         let common = try git.reviewData(
             ["merge-base", "--all", selected.tip, current.head], in: path, allowingOne: true)
         guard common.last == 10, let merge = String(data: common.dropLast(), encoding: .utf8),
             merge.utf8.count == current.head.utf8.count, merge.wholeMatch(of: /[0-9a-f]+/) != nil
-        else { throw WorkspaceError("No unique merge base. Choose another local comparison.") }
+        else { throw WorkspaceError("No unique merge base with \(selected.name). Check the local history.") }
         let flags = ["--no-ext-diff", "--no-textconv", "-O/dev/null", "--ita-invisible-in-index"]
-        let raw = flags + ["--raw", "-z", "--no-abbrev", "--find-renames", "-l256", "--ignore-submodules=none"]
+        let raw =
+            flags + [
+                "--raw", "--numstat", "-z", "--no-abbrev", "--find-renames", "-l256", "--ignore-submodules=none",
+            ]
         let branch = try git.reviewData(["diff-tree", "-r"] + raw + [merge, current.head, "--"], in: path)
         let indexArgs = ["ls-files", "--stage", "-v", "-z", "--"]
         let index = try git.reviewData(indexArgs, in: path)
@@ -181,10 +230,9 @@ struct ReviewGit: Sendable {
             digest: try WorkflowText.hash(WorkflowText.encode(parts)))
     }
 
-    func patch(_ file: ReviewFile, in snapshot: ReviewSnapshot) throws -> String {
+    func patch(_ file: ReviewFile, in snapshot: ReviewSnapshot) throws -> ReviewPatch {
         guard snapshot.files.contains(where: { $0.id == file.id }) else { throw WorkspaceError.changed }
-        if let problem = file.problem { return problem }
-        if let special = file.special { return special }
+        if let reason = file.problem ?? file.special { return ReviewPatch(message: reason) }
         let target = try inspect(snapshot.target.checkout)
         guard target.head == snapshot.target.head, target.sameBranch(as: snapshot.target.branch),
             target.bases.contains(snapshot.base)
@@ -210,6 +258,6 @@ struct ReviewGit: Sendable {
         } else {
             after = try blob(file.after)
         }
-        return try ReviewPatch.render(before, after)
+        return try ReviewPatch(before, after)
     }
 }

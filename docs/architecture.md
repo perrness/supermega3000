@@ -168,22 +168,32 @@ is **no edge** from an agent event or terminal exit to a check or decision.
 
 ## Review and local handoff
 
-`WorkspaceView` presents Workflow **or** Review in the optional inspector.
-It doesn't replace the terminal or change its connection ID. `ReviewController`
-is owned by the delegate, not a pane. It has no terminal client, provider
-connection or workflow mutation path. It uses the selected `WorkspaceTask`
-and, only if chosen, a managed association, saved run or report. See
+`WorkspaceView` replaces the session sidebar with changed files and covers
+the terminal and optional Workflow inspector with `ReviewView`. The hidden
+WebKit display loses focus but stays attached with the same connection ID.
+`ReviewController` is owned by the delegate, not a pane. It has no terminal
+client, provider connection or workflow mutation path. See
 [usage](../README.md#review-changes-and-prepare-a-pr-optional) and
 [M7 research, safety analysis and verification](../.agent/m7-design.md).
 
 ### Read-only comparison
 
+- `ReviewContext` follows the selected session ID and its original checkout.
+  A worktree ID must match the saved tree, task and directory. A session
+  launched in the main checkout ignores any other saved worktree for the
+  same task. Without a session, use the task's selected launch checkout.
+  Never use a terminal's current directory, a mapping or a draft as a path.
+- Additional comparisons are explicit. Keep the chosen checkout identities
+  in memory by `ReviewContext` across visits, not in the task's draft.
+  Accept trusted main checkout directories and registered app worktrees;
+  don't scan neighboring folders, change the active repo or infer authorship.
+  Recheck each independently on open, refresh and while active. A failed
+  comparison doesn't replace or invalidate another. Only the first
+  comparison participates in assessment, reports and PR text.
 - `ReviewGit` checks directory identities, repository and admin paths,
   registration and actual branch or detached HEAD. For managed work, also
-  check the saved task association and worktree pointers. Manual selection
-  requires a direct, trusted main checkout, not an arbitrary `.git` file.
-  Never infer a target from a pane, launch folder, mapping or draft. Resolve
-  the chosen local branch and HEAD to full commit IDs; recheck them and
+  check the saved task association and worktree pointers. On every open,
+  resolve local `main` and HEAD to full commit IDs; recheck them and
   the index across the read. Require exactly one `merge-base --all` result.
   The creation tip is historical. No fetch or claim about a hosting site.
 - Reuse the [Git process boundary](#execution-and-removal). Before discovery,
@@ -195,7 +205,8 @@ and, only if chosen, a managed association, saved run or report. See
   Git itself and the local object database must be trusted; this isn't
   isolation from a malicious local writer.
 - `diff-tree` compares merge base to HEAD. `diff-index --cached` compares
-  HEAD to index. Parse raw NUL records including old and new rename names.
+  HEAD to index. Match NUL-framed `--raw` and `--numstat` records by exact
+  path bytes, including both names for renames.
   `ls-files --stage -v` identifies blobs, modes, stages and hidden entries.
   Use `diff-files` with `--ita-invisible-in-index` for intent-to-add and
   `ls-files --others --exclude-standard` for other non-ignored entries.
@@ -211,12 +222,20 @@ and, only if chosen, a managed association, saved run or report. See
   submodule interiors, collapsed directories and unreadable entries make
   the snapshot incomplete. This does **not** replace the stricter M4
   removal check, which also protects ignored work.
-- For a selected file, `ReviewPatch` compares byte lines of bounded UTF-8
-  source with three lines of context. Read Git blobs by full ID, not by
-  path; verify on-disk versions against the observation. Text previews
-  are limited to 256 KiB per side and 2,400 lines combined. Binary, unsafe
-  text, links, gitlinks and limits have explicit omissions. A display hunk
-  is not an applicable patch. No raw change cache or active Markdown.
+- For the selected file only, read Git blobs by full ID and verify on-disk
+  versions against the observation. `ReviewPatch` compares byte lines of
+  UTF-8 source off the main actor. Split large edits around matching lines
+  before computing bounded collection differences. Limits: 4 MiB per side,
+  64,000 lines combined and 16 KiB per line. Binary, unsafe text, links,
+  gitlinks and limits have explicit omissions.
+- Reuse visible table rows for the three-line-context hunks or full file.
+  Copy reads the selected rows' source text and old/new positions, not the
+  formatted gutters. Keep disjoint selections separate and use the original
+  path for removed lines of a rename. Filter and step across repositories,
+  retaining selection by checkout, group and exact path bytes on refresh.
+  Include the checkout and branch in multi-repository excerpts, using
+  full paths to distinguish duplicate names. No automatic paste, persistent diff
+  cache or active Markdown. A display hunk isn't an applicable patch.
 
 ### Evidence and decisions
 
@@ -250,7 +269,7 @@ the task and physical identities, branch, named base and tip, HEAD, merge
 base, framed comparison and index data, paths, modes and SHA-256 disk
 content. Evidence reads run off the main actor. Ignore superseded requests
 and stale callbacks. Recheck about five seconds after the previous check
-while active, on activation and before assessment, preview and copy. This
+while active, on activation and before assessment, PR preview and PR copy. This
 is an observation, not a transaction across independent writers.
 
 Only an explicit **Assess** with a note can record a non-default decision.
@@ -258,7 +277,7 @@ Changing that criterion or note resets it. Changing manual verification
 notes, evidence selections, observed sources or visits retires prior
 decisions. Retain notes but count unmatched decisions as **Unverified**.
 An incomplete Git scan, failed import or stale selected source blocks new
-decisions and copy until resolved or, for optional sources, deselected.
+decisions and PR copy until resolved or, for optional sources, deselected.
 A successfully parsed report can still be partial or show failures. These
 are visible gaps, not automatic acceptance or rejection.
 
@@ -297,7 +316,7 @@ identifies work started with **New Session**. For a local task or issue,
 
 All digests use UTF-8 and 64 lowercase hex digits. Provider lookups use
 `task.source` so the same Jira assignment remains visible across checkouts.
-Sessions, workflows, reviews and worktree associations use the full ID.
+Sessions, workflows, review drafts and worktree associations use the full ID.
 Renaming an issue leaves that ID intact. A second clone of the same repo
 gets separate history. Choosing another repo preserves the Jira selection
 and clears any GitHub selection.

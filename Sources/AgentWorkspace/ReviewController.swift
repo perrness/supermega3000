@@ -1,15 +1,18 @@
 import AppKit
 import Observation
 
+struct ReviewComparison: Identifiable {
+    let checkout: ReviewCheckout
+    var snapshot: ReviewSnapshot?
+    var checked: Date?
+    var problem: String?
+
+    var id: String { checkout.path }
+}
+
 @MainActor
 @Observable
 final class ReviewController {
-    enum Source {
-        case managed(ManagedWorktree)
-        case repository(LocalRepository)
-        case folder(URL)
-    }
-
     struct Preview: Identifiable {
         let id = UUID()
         let scope: ReviewScope
@@ -23,13 +26,21 @@ final class ReviewController {
     private let jira: JiraController?
     private let pasteboard: NSPasteboard?
 
-    private(set) var task: WorkspaceTask?
+    private(set) var context: ReviewContext?
+    var task: WorkspaceTask? { context?.task }
     private(set) var visit = UUID()
     private(set) var busy = false
-    private(set) var target: ReviewTarget?
-    private(set) var snapshot: ReviewSnapshot?
-    private(set) var checked: Date?
-    private(set) var stale: String?
+    private(set) var comparisons: [ReviewComparison] = []
+    var browser = ReviewFileBrowser()
+
+    // Evidence and saved PR text always belong to the session checkout, not the highlighted file.
+    var snapshot: ReviewSnapshot? { comparisons.first?.snapshot }
+    var stale: String? { comparisons.first?.problem }
+    var selectedComparison: ReviewComparison? {
+        guard let root = browser.root else { return comparisons.first }
+        return comparisons.first { $0.id == root }
+    }
+
     private(set) var report: ReviewReport?
     private(set) var reportProblem: String?
     private(set) var versions: [ReviewVersion] = []
@@ -47,6 +58,7 @@ final class ReviewController {
     var error: String?
 
     private var evidenceID = UUID()
+    @ObservationIgnored private var additions: [ReviewContext: [ReviewCheckout]] = [:]
     @ObservationIgnored private var indexRequest: UUID?
     @ObservationIgnored private var checkRequest: UUID?
     @ObservationIgnored private var editID = UUID()
@@ -62,6 +74,11 @@ final class ReviewController {
     }
 
     var pending: Bool { dirty || writing != nil }
+
+    func label(for checkout: ReviewCheckout) -> String {
+        let duplicate = comparisons.contains { $0.id != checkout.path && $0.checkout.name == checkout.name }
+        return ReviewFile.display(duplicate ? checkout.path : checkout.name)
+    }
 
     var issue: ReviewIssue? {
         guard let task, let jira, jira.issue?.id == task.source else { return nil }
@@ -100,10 +117,8 @@ final class ReviewController {
         visit = UUID()
         busy = false
         draft = nil
-        target = nil
-        snapshot = nil
-        checked = nil
-        stale = nil
+        comparisons = []
+        browser = ReviewFileBrowser()
         report = nil
         reportProblem = nil
         versions = []
@@ -115,7 +130,7 @@ final class ReviewController {
 
     func leave() {
         resetSelection()
-        task = nil
+        context = nil
         if pending { Task { await flush() } }
     }
 
@@ -132,10 +147,11 @@ final class ReviewController {
         }
     }
 
-    func open(_ task: WorkspaceTask, discard: Bool = false) async {
+    func open(_ context: ReviewContext, discard: Bool = false) async {
         guard !Task.isCancelled else { return }
         resetSelection()
-        self.task = task
+        self.context = context
+        let task = context.task
         let request = visit
         busy = true
         defer { if request == visit { busy = false } }
@@ -153,43 +169,16 @@ final class ReviewController {
         document = nil
         do {
             let saved = try await Task.detached { [store] in try store.open(task) }.value
-            guard visit == request else { return }
+            guard visit == request, !Task.isCancelled else { return }
             if existed && saved.revision == nil {
                 throw WorkspaceError("The saved review disappeared. Restore it before continuing.")
             }
             document = saved
+            guard let checkout = context.checkout else { return }
+            comparisons = ([checkout] + (additions[context] ?? [])).map { ReviewComparison(checkout: $0) }
+            await readComparisons(visit: request)
         } catch {
             if visit == request { self.error = error.localizedDescription }
-        }
-    }
-
-    func recover(_ id: UUID, visit: UUID) {
-        guard self.visit == visit, !busy, document?.task == task,
-            let saved = document?.drafts.first(where: { $0.id == id })
-        else { return }
-        resetSelection()
-        draft = saved
-    }
-
-    func inspect(_ source: Source, visit: UUID) async {
-        guard self.visit == visit, !busy, let task, document?.task == task, saveProblem == nil else { return }
-        resetSelection()
-        let request = self.visit
-        busy = true
-        defer { if request == self.visit { busy = false } }
-        do {
-            let result = try await Task.detached { [git] in
-                switch source {
-                case .folder(let url): return try git.inspect(url, task: task)
-                case .repository(let repository):
-                    return try git.inspect(ReviewCheckout(task: task, repository: repository, managed: nil))
-                case .managed(let tree):
-                    return try git.inspect(ReviewCheckout(task: task, repository: tree.repository, managed: tree))
-                }
-            }.value
-            if request == self.visit { target = result }
-        } catch {
-            if request == self.visit { self.error = error.localizedDescription }
         }
     }
 
@@ -202,70 +191,149 @@ final class ReviewController {
         return true
     }
 
-    func compare(_ base: LocalBranch, visit: UUID) async {
-        guard let target, snapshot == nil, target.bases.contains(base), begin(visit) else { return }
+    func refresh(visit: UUID) async {
+        guard !comparisons.isEmpty, begin(visit) else { return }
         defer { if visit == self.visit { busy = false } }
-        do {
-            let result = try await Task.detached { [git] in try git.read(target, base: base) }.value
-            guard visit == self.visit else { return }
-            self.target = result.target
-            snapshot = result
-            checked = result.date
-            if let saved = document?.drafts.first(where: { $0.matches(result) }) {
-                draft = saved
-                notice = "Recovered local edits. Check the draft and reassess earlier decisions for this snapshot."
-            } else {
-                draft = ReviewDraft(result)
+        await readComparisons(visit: visit)
+    }
+
+    func addRepositories(_ urls: [URL], visit: UUID) async {
+        guard let context, !comparisons.isEmpty, !urls.isEmpty, begin(visit) else { return }
+        defer { if visit == self.visit { busy = false } }
+        var included = Set(comparisons.map(\.id))
+        var chosen: [ReviewComparison] = []
+        var problems: [String] = []
+        for url in urls {
+            do {
+                let checkout = try await Task.detached { [git] in try git.checkout(at: url) }.value
+                if included.insert(checkout.path).inserted { chosen.append(ReviewComparison(checkout: checkout)) }
+            } catch {
+                problems.append("\(ReviewFile.display(url.lastPathComponent)): \(error.localizedDescription)")
             }
-            await listVersions(visit)
-        } catch {
-            if visit == self.visit { self.error = error.localizedDescription }
+            guard self.visit == visit, !Task.isCancelled else { return }
+        }
+        if !problems.isEmpty { error = problems.joined(separator: "\n") }
+        guard !chosen.isEmpty else { return }
+        let start = comparisons.count
+        comparisons.append(contentsOf: chosen)
+        additions[context] = comparisons.dropFirst().map(\.checkout)
+        if !browser.query.isEmpty { browser.query = "" }
+        let selected = browser.selection
+        await readComparisons(visit: visit, startingAt: start)
+        guard self.visit == visit, browser.query.isEmpty, browser.selection == selected else { return }
+        let added = Set(chosen.map(\.id))
+        if let first = browser.matches.first(where: { added.contains($0.root) }) {
+            browser.selection = first.file.id
         }
     }
 
-    func refresh(visit: UUID) async {
-        guard let previous = snapshot, begin(visit) else { return }
-        defer { if visit == self.visit { busy = false } }
-        do {
-            let result = try await Task.detached { [git] in
-                try git.read(previous.target, base: previous.base, refresh: true)
-            }.value
-            guard visit == self.visit, draft?.matches(result) == true else { return }
+    func removeRepository(_ path: String, visit: UUID) {
+        guard self.visit == visit, !busy, let context,
+            let index = comparisons.firstIndex(where: { $0.id == path }), index > 0
+        else { return }
+        checkRequest = nil
+        comparisons.remove(at: index)
+        additions[context] = comparisons.count == 1 ? nil : comparisons.dropFirst().map(\.checkout)
+        updateBrowser()
+    }
+
+    private func updateBrowser() {
+        browser.load(comparisons.map { ($0.id, $0.snapshot?.files ?? []) })
+    }
+
+    private func readComparisons(visit token: UUID, startingAt start: Int = 0) async {
+        guard let context else { return }
+        for index in start..<comparisons.count {
+            let checkout = comparisons[index].checkout
+            do {
+                let result = try await Task.detached { [git] in try git.read(checkout) }.value
+                guard visit == token, !Task.isCancelled else { return }
+                if index == 0 {
+                    if let draft, !draft.matches(result) {
+                        await open(context)
+                        return
+                    }
+                    updateDraft(for: result)
+                }
+                comparisons[index] = ReviewComparison(checkout: checkout, snapshot: result, checked: result.date)
+                updateBrowser()
+            } catch {
+                guard visit == token, !Task.isCancelled else { return }
+                if comparisons[index].snapshot == nil {
+                    comparisons[index].problem = error.localizedDescription
+                } else {
+                    invalidate(error.localizedDescription, at: index)
+                }
+            }
+        }
+        guard start == 0, snapshot != nil, stale == nil else { return }
+        await listVersions(token)
+        if visit == token, report != nil || workflow != nil { _ = await checkSources(token) }
+    }
+
+    private func updateDraft(for result: ReviewSnapshot) {
+        if let previous = snapshot {
             if stale != nil || previous.digest != result.digest || !result.complete {
                 evidenceChanged()
                 if report != nil { reportProblem = "Stale report. The reviewed checkout changed or is incomplete." }
                 notice = "Snapshot refreshed. Reassess earlier decisions and check your draft."
             }
-            snapshot = result
-            target = result.target
-            checked = result.date
-            stale = nil
-            await listVersions(visit)
-            if visit == self.visit { _ = await checkSources(visit) }
-        } catch {
-            if visit == self.visit { invalidate(error.localizedDescription) }
+        } else if let existing = document?.drafts.first(where: { $0.matches(result) }) {
+            draft = existing
+            notice = "Recovered local edits. Check the draft and reassess earlier decisions for this snapshot."
+        } else {
+            draft = ReviewDraft(result)
         }
     }
 
-    private func invalidate(_ reason: String) {
+    private func invalidate(_ reason: String, at index: Int) {
+        comparisons[index].problem = "Stale snapshot. " + reason
+        guard index == 0 else { return }
         evidenceChanged()
-        stale = "Stale snapshot. " + reason
         if report != nil { reportProblem = "Stale report. Refresh the comparison and import again." }
     }
 
-    func patch(_ file: ReviewFile, visit: UUID) async -> String? {
-        guard self.visit == visit, let snapshot, stale == nil else { return nil }
+    func patch(_ file: ReviewFile, visit: UUID) async -> ReviewPatch? {
+        guard self.visit == visit, browser.current?.id == file.id, let comparison = selectedComparison,
+            let snapshot = comparison.snapshot, comparison.problem == nil
+        else { return nil }
+        let read = Task.detached { [git] in try git.patch(file, in: snapshot) }
         do {
-            let text = try await Task.detached { [git] in try git.patch(file, in: snapshot) }.value
-            guard self.visit == visit, self.snapshot?.digest == snapshot.digest, stale == nil else { return nil }
-            return text
-        } catch {
-            guard self.visit == visit, self.snapshot?.digest == snapshot.digest else { return nil }
-            if let problem = error as? WorkspaceError, problem == .changed || problem == .stale {
-                invalidate(problem.localizedDescription)
+            let result = try await withTaskCancellationHandler {
+                try await read.value
+            } onCancel: {
+                read.cancel()
             }
-            return error.localizedDescription
+            guard !Task.isCancelled, self.visit == visit, browser.current?.id == file.id,
+                selectedComparison?.problem == nil
+            else { return nil }
+            return result
+        } catch {
+            guard !Task.isCancelled, self.visit == visit, browser.current?.id == file.id else { return nil }
+            if let problem = error as? WorkspaceError, problem == .changed || problem == .stale,
+                let index = comparisons.firstIndex(where: { $0.id == comparison.id })
+            {
+                invalidate(problem.localizedDescription, at: index)
+            }
+            return ReviewPatch(message: error.localizedDescription)
         }
+    }
+
+    func copyLines(_ selection: IndexSet, in display: ReviewPatch.Display, file: ReviewFile, visit: UUID) -> Bool {
+        guard self.visit == visit, !busy, browser.current?.id == file.id, let comparison = selectedComparison,
+            comparison.problem == nil, var text = display.excerpt(selection, file: file)
+        else { return false }
+        if comparisons.count > 1 {
+            let branch = ReviewFile.display(comparison.snapshot?.target.branch ?? "Detached HEAD")
+            text = "Repository: \(label(for: comparison.checkout)) (\(branch))\n" + text
+        }
+        let board = pasteboard ?? .general
+        board.clearContents()
+        guard board.setString(text, forType: .string) else {
+            error = "Could not copy the selected lines."
+            return false
+        }
+        return true
     }
 
     private func listVersions(_ token: UUID) async {
@@ -340,25 +408,36 @@ final class ReviewController {
     }
 
     // Polling and user actions share the same checks. Only the latest request may retire evidence.
-    private func recheck(_ token: UUID) async -> Bool {
-        guard visit == token, let snapshot, stale == nil else { return false }
+    private func recheckComparison(at index: Int, visit token: UUID) async -> Bool {
+        guard visit == token, comparisons.indices.contains(index), comparisons[index].problem == nil,
+            let snapshot = comparisons[index].snapshot
+        else { return false }
         let request = UUID()
         checkRequest = request
         let result = await Task.detached { [git] in
-            try? git.read(snapshot.target, base: snapshot.base)
+            try? git.read(snapshot.target.checkout, expecting: snapshot)
         }.value
-        guard visit == token, checkRequest == request else { return false }
+        guard visit == token, checkRequest == request, !Task.isCancelled else { return false }
         guard let result, result.digest == snapshot.digest, result.complete == snapshot.complete else {
-            invalidate("Checkout, base, index or files changed or could not be read. Refresh before continuing.")
+            invalidate("Checkout, main, index or files changed or could not be read. Refresh to continue.", at: index)
             return false
         }
-        checked = result.date
+        comparisons[index].checked = result.date
+        return true
+    }
+
+    private func recheck(_ token: UUID) async -> Bool {
+        guard await recheckComparison(at: 0, visit: token) else { return false }
         return await checkSources(token)
     }
 
     func checkForChanges(visit: UUID) async {
         guard !busy else { return }
         _ = await recheck(visit)
+        for index in comparisons.indices.dropFirst() {
+            guard self.visit == visit, !busy, !Task.isCancelled else { return }
+            _ = await recheckComparison(at: index, visit: visit)
+        }
     }
 
     func assess(_ item: ReviewCriterion, as decision: ReviewAssessment.Decision, visit: UUID) async {

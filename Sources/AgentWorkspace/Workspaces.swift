@@ -289,7 +289,7 @@ enum LaunchPlan: Equatable, Sendable {
     }
 }
 
-struct ManagedWorktree: Identifiable, Codable, Equatable, Sendable {
+struct ManagedWorktree: Identifiable, Codable, Hashable, Sendable {
     let id: UUID
     let task: WorkspaceTask
     let repository: LocalRepository

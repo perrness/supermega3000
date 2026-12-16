@@ -51,7 +51,7 @@ final class WorkspaceDelegate: NSObject, NSApplicationDelegate {
         if let display = terminal.display, display.window === window,
             let focused = responder as? NSView, focused.isDescendant(of: display)
         {
-            guard terminal.phase == .attached else { return }
+            guard terminal.phase == .attached, !display.isHidden else { return }
             switch action {
             case #selector(NSText.copy(_:)): display.copySelection()
             case #selector(NSText.paste(_:)): display.pasteText()

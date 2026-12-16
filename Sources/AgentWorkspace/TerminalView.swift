@@ -28,7 +28,7 @@ final class TerminalDisplay: WKWebView {
 
     func prepare(for program: Program) async throws -> TerminalSize {
         // WebKit can finish loading after the user has begun editing a native field.
-        let focus = window?.attachedSheet == nil && !(window?.firstResponder is NSText)
+        let focus = !isHidden && window?.attachedSheet == nil && !(window?.firstResponder is NSText)
         if focus { window?.makeFirstResponder(self) }
         let result = try await callAsyncJavaScript(
             "return startTerminal(isAgent, focus)", arguments: ["isAgent": program != .shell, "focus": focus],
@@ -68,6 +68,7 @@ final class TerminalDisplay: WKWebView {
 struct TerminalView: NSViewRepresentable {
     let terminal: TerminalController
     let connectionID: UUID
+    let reviewing: Bool
 
     func makeCoordinator() -> Coordinator { Coordinator(terminal, connectionID) }
 
@@ -83,7 +84,17 @@ struct TerminalView: NSViewRepresentable {
         return display
     }
 
-    func updateNSView(_ view: TerminalDisplay, context: Context) {}
+    func updateNSView(_ view: TerminalDisplay, context: Context) {
+        guard view.isHidden != reviewing else { return }
+        if reviewing, let responder = view.window?.firstResponder as? NSView, responder.isDescendant(of: view) {
+            view.window?.makeFirstResponder(nil)
+        }
+        view.isHidden = reviewing
+        if !reviewing, terminal.phase == .attached, view.window?.attachedSheet == nil {
+            view.window?.makeFirstResponder(view)
+            view.evaluateJavaScript("term.focus()", completionHandler: nil)
+        }
+    }
 
     static func dismantleNSView(_ view: TerminalDisplay, coordinator: Coordinator) {
         view.configuration.userContentController.removeScriptMessageHandler(forName: "terminal")

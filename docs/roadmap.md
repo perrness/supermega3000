@@ -11,7 +11,7 @@ features of the terminal foundation.
 | **M4 - Git workspaces** | Optional site-scoped project/component mappings, preview and create local worktrees, restore saved associations independently of sessions, and guard explicit removal of clean, integrated trees. Keep branches. No fetch, push or merge. |
 | **M5 - Workflows** | Optional task-scoped runs with editable YAML and Markdown, manual prompt handoff, versioned results, comparison, feedback, retries, approval gates and explicit advancement. Restore independently of Jira, Git and tmux. |
 | **M6 - Agent lifecycle** | Opt-in, partial Codex and Copilot hook reports per live session. Show attention, source, age and unknowns independently of attachment. Check the exact workflow attempt's files, inputs and approvals without automating decisions. |
-| **M7 - Review and delivery** | Explicit local Git comparisons and hunks, temporary JUnit XML imports, selected workflow evidence, source-labelled criteria and developer assessments. Save local PR text; preview and copy only. No Git changes or publication from Review. |
+| **M7 - Review and delivery** | Full-window diffs against each selected repository's local `main`, file and hunk navigation, line references, temporary JUnit XML imports, selected workflow evidence, source-labelled criteria and developer assessments. Save local PR text; preview and copy only. No Git changes or publication from Review. |
 
 The [repository selector](../README.md#choose-a-repository) now connects
 these features. Jira assignments remain visible alongside the selected

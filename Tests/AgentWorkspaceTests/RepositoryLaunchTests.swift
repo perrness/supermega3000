@@ -230,9 +230,11 @@ struct RepositoryLaunchTests {
         terminal.resume(main)
         #expect(terminal.repository == repo && terminal.task == main.task)
         #expect(terminal.selected?.id == main.id && terminal.selected?.directory.path == repo.path)
+        #expect(terminal.reviewContext.checkout?.path == repo.path)
         #expect(try tmux.pid(main) == pid)
         terminal.resume(linked)
         #expect(terminal.workspace?.id == tree.id)
+        #expect(terminal.reviewContext.checkout?.managed == tree)
         let status = try await manager.inspect(tree)
         await #expect(throws: WorkspaceError.inUse) { try await manager.remove(status) }
     }
@@ -272,13 +274,12 @@ struct RepositoryLaunchTests {
         #expect(try fixture.git("branch", "--list") == "* main")
         #expect(try await manager.catalog().worktrees.isEmpty)
         let review = ReviewController(git: ReviewGit(store: WorkspaceStore(location: fixture.support)))
-        await review.open(task)
-        await review.inspect(.repository(repository), visit: review.visit)
-        #expect(review.target?.checkout.repository == repository)
+        await review.open(terminal.reviewContext)
+        #expect(review.snapshot?.target.checkout.repository == repository)
         try FileManager.default.moveItem(at: fixture.repository, to: fixture.root.appendingPathComponent("moved"))
         try fixture.git("init", "-q", "-b", "main", fixture.repository.path, at: fixture.root)
-        await review.inspect(.repository(repository), visit: review.visit)
-        #expect(review.target == nil && review.error != nil)
+        await review.open(terminal.reviewContext)
+        #expect(review.snapshot == nil && review.stale != nil)
         await #expect(throws: WorkspaceError.stale) {
             try await manager.start(task: task, program: .shell, plan: .checkout(repository), size: tmux.size)
         }

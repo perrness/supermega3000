@@ -5,7 +5,6 @@ struct WorkflowTextView: NSViewRepresentable {
     let label: String
     var text: String
     var edit: ((String) -> Bool)?
-    var diff = false
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -27,13 +26,6 @@ struct WorkflowTextView: NSViewRepresentable {
         editor.allowsUndo = true
         editor.delegate = context.coordinator
         scroll.borderType = .bezelBorder
-        if diff {
-            scroll.hasHorizontalScroller = true
-            editor.isHorizontallyResizable = true
-            editor.textContainer?.widthTracksTextView = false
-            editor.textContainer?.containerSize = NSSize(
-                width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        }
         return scroll
     }
 
@@ -46,24 +38,6 @@ struct WorkflowTextView: NSViewRepresentable {
         if !editor.string.utf8.elementsEqual(text.utf8) {
             context.coordinator.undo.removeAllActions()
             editor.string = text
-            if diff, let storage = editor.textStorage {
-                let source = text as NSString
-                var start = 0
-                storage.beginEditing()
-                while start < source.length {
-                    let line = source.lineRange(for: NSRange(location: start, length: 0))
-                    let color: NSColor
-                    switch source.character(at: start) {
-                    case 43: color = .systemGreen
-                    case 45: color = .systemRed
-                    case 64: color = .systemBlue
-                    default: color = .textColor
-                    }
-                    storage.addAttribute(.foregroundColor, value: color, range: line)
-                    start = NSMaxRange(line)
-                }
-                storage.endEditing()
-            }
             editor.scrollToBeginningOfDocument(nil)
         }
     }

@@ -4,7 +4,6 @@ import SwiftUI
 typealias ViewState<Value> = SwiftUI.State<Value>
 
 struct WorkspaceView: View {
-    private enum Inspector { case workflow, review }
     private enum Selection: Hashable {
         case task(WorkspaceTask)
         case session(UUID)
@@ -22,7 +21,11 @@ struct WorkspaceView: View {
     @Environment(\.scenePhase) private var scenePhase
     @ViewState private var confirmation: Confirmation?
     @ViewState private var showIssue = false
-    @ViewState private var inspector: Inspector?
+    @ViewState private var showWorkflow = false
+    @ViewState private var reviewing = false
+    @ViewState private var reviewArea = ReviewArea.changes
+    @ViewState private var columns = NavigationSplitViewVisibility.automatic
+    @ViewState private var reviewColumns = NavigationSplitViewVisibility.all
     @ViewState private var observe = false
     @ViewState private var github = GitHubIssues()
     @ViewState private var allJira = false
@@ -64,44 +67,50 @@ struct WorkspaceView: View {
     }
 
     var body: some View {
-        NavigationSplitView {
-            VStack(spacing: 0) {
-                RepositorySelector(terminal: terminal, project: issue?.project)
-                Divider()
-                ScrollViewReader { sidebar in
-                    tasks
-                        .disabled(terminal.operation != nil)
-                        .onChange(of: terminal.sessions.map(\.id)) { previous, current in
-                            guard let id = terminal.selectedID ?? current.first, !previous.contains(id) else { return }
-                            // Reveal the new session and as much of the section above it as fits.
-                            sidebar.scrollTo(id, anchor: .bottom)
-                        }
+        NavigationSplitView(columnVisibility: reviewing ? $reviewColumns : $columns) {
+            Group {
+                if reviewing, reviews.context == terminal.reviewContext, !reviews.comparisons.isEmpty {
+                    ReviewFileSidebar(controller: reviews, catalog: terminal.catalog, area: $reviewArea)
+                        .navigationTitle("Review")
+                } else {
+                    sessionSidebar
+                        .navigationTitle("Agent Workspace")
                 }
             }
-            .navigationTitle("Agent Workspace")
             .navigationSplitViewColumnWidth(min: 220, ideal: 280, max: 380)
             .toolbar {
-                Button("Refresh Sessions", systemImage: "arrow.clockwise") { Task { await terminal.refresh() } }
-                    .keyboardShortcut("r")
-                    .disabled(terminal.refreshing || terminal.operation != nil)
+                if !reviewing {
+                    Button("Refresh Sessions", systemImage: "arrow.clockwise") { Task { await terminal.refresh() } }
+                        .keyboardShortcut("r")
+                        .disabled(terminal.refreshing || terminal.operation != nil)
+                }
             }
         } detail: {
-            WorkspaceSplitView(selection: inspector, terminal: terminalPane, inspector: inspectorPane)
-                .navigationTitle(issue?.key ?? githubIssue?.key ?? taskTitle)
-                .toolbar {
-                    Button {
-                        inspector = inspector == .workflow ? nil : .workflow
-                    } label: {
-                        Label("Workflow", systemImage: "sidebar.right").labelStyle(.titleAndIcon)
-                    }
-                    .help("Show or hide workflows for this task")
-                    Button {
-                        inspector = inspector == .review ? nil : .review
-                    } label: {
-                        Label("Review", systemImage: "doc.text.magnifyingglass").labelStyle(.titleAndIcon)
-                    }
-                    .help("Review local changes and evidence, and prepare pull request text")
+            WorkspaceSplitView(selection: showWorkflow ? terminal.task : nil, terminal: terminalPane) { task in
+                WorkflowInspector(controller: workflows, terminal: terminal, jira: jira, github: github, task: task)
+            }
+            // Keep the WebKit display and PTY alive at their existing size behind Review.
+            .opacity(reviewing ? 0 : 1)
+            .allowsHitTesting(!reviewing)
+            .accessibilityHidden(reviewing)
+            .disabled(reviewing)
+            .overlay {
+                if reviewing {
+                    ReviewView(controller: reviews, context: terminal.reviewContext, area: $reviewArea)
                 }
+            }
+            .navigationTitle(issue?.key ?? githubIssue?.key ?? taskTitle)
+            .toolbar {
+                if reviewing {
+                    Button("Back to Terminal", systemImage: "terminal") { reviewing = false }
+                        .labelStyle(.titleAndIcon)
+                } else {
+                    Button("Workflow", systemImage: "sidebar.right") { showWorkflow.toggle() }
+                        .labelStyle(.titleAndIcon).help("Show or hide workflows for this task")
+                    Button("Review", systemImage: "doc.text.magnifyingglass") { reviewing = true }
+                        .labelStyle(.titleAndIcon).help("Review the current checkout against local main")
+                }
+            }
         }
         .task { await terminal.refresh() }
         .task(id: terminal.observedSessions) {
@@ -172,14 +181,19 @@ struct WorkspaceView: View {
         }
     }
 
-    @ViewBuilder private func inspectorPane(_ inspector: Inspector) -> some View {
-        switch inspector {
-        case .workflow:
-            WorkflowInspector(
-                controller: workflows, terminal: terminal, jira: jira, github: github, task: terminal.task)
-        case .review:
-            ReviewInspector(
-                controller: reviews, task: terminal.task, managed: terminal.workspace, repository: terminal.repository)
+    private var sessionSidebar: some View {
+        VStack(spacing: 0) {
+            RepositorySelector(terminal: terminal, project: issue?.project)
+            Divider()
+            ScrollViewReader { sidebar in
+                tasks
+                    .disabled(terminal.operation != nil)
+                    .onChange(of: terminal.sessions.map(\.id)) { previous, current in
+                        guard let id = terminal.selectedID ?? current.first, !previous.contains(id) else { return }
+                        // Reveal the new session and as much of the section above it as fits.
+                        sidebar.scrollTo(id, anchor: .bottom)
+                    }
+            }
         }
     }
 
@@ -265,7 +279,7 @@ struct WorkspaceView: View {
             if terminal.needsReload {
                 emptyTerminal
             } else {
-                TerminalView(terminal: terminal, connectionID: terminal.connectionID)
+                TerminalView(terminal: terminal, connectionID: terminal.connectionID, reviewing: reviewing)
                     .id(terminal.connectionID)
                     .overlay {
                         if issue != nil || githubIssue != nil, terminal.selected == nil, terminal.operation == nil {

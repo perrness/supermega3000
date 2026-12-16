@@ -1,4 +1,4 @@
-import AppKit
+import SwiftUI
 import Testing
 
 @testable import AgentWorkspace
@@ -6,13 +6,187 @@ import Testing
 @MainActor
 struct ReviewControllerTests {
     private func compare(
-        _ review: ReviewController, _ fixture: GitFixture, task: WorkspaceTask = .explore, base: String = "main"
+        _ review: ReviewController, _ fixture: GitFixture, task: WorkspaceTask = .explore
     ) async throws {
-        await review.open(task)
-        await review.inspect(.folder(fixture.repository), visit: review.visit)
-        let branch = try #require(review.target?.bases.first { $0.name == base })
-        await review.compare(branch, visit: review.visit)
+        let repository = try LocalRepository(path: fixture.repository.path)
+        await review.open(ReviewContext(task: task, repository: repository))
         try #require(review.snapshot != nil)
+    }
+
+    @Test func opensTheSelectedSessionAgainstMainAndCopiesOnlyCurrentLines() async throws {
+        let fixture = try GitFixture()
+        try fixture.git("branch", "release")
+        let tree = try await fixture.create(base: "release")
+        let session = WorkspaceSession(
+            id: UUID(), task: tree.task, program: .codex, directory: tree.url, worktreeID: tree.id)
+        let context = ReviewContext(task: tree.task, repository: tree.repository, managed: tree, session: session)
+        let missing = ReviewContext(task: tree.task, repository: tree.repository, session: session)
+        #expect(missing.checkout == nil)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let review = ReviewController(
+            git: ReviewGit(store: WorkspaceStore(location: fixture.support)), pasteboard: board)
+        let path = tree.url.appendingPathComponent("tracked")
+        try Data("base\nfirst\n\tsecond\n".utf8).write(to: path)
+        await review.open(context)
+        #expect(review.snapshot?.base.name == "main")
+        #expect(review.snapshot?.target.branch == tree.branch)
+        let token = review.visit
+        let file = try #require(review.browser.current)
+        let patch = try #require(await review.patch(file, visit: token))
+        let rows = IndexSet(integersIn: 2...3)
+        #expect(review.copyLines(rows, in: patch.changes, file: file, visit: token))
+        let copied = "tracked:2-3 (working tree)\n```\nfirst\n\tsecond\n```"
+        #expect(board.string(forType: .string) == copied)
+        review.leave()
+        try Data("base\nlatest\n".utf8).write(to: path)
+        try fixture.git("commit", "-qam", "agent work", at: tree.url)
+        await review.open(context)
+        let current = try #require(review.browser.current)
+        #expect(current.group == .branch && current.stats?.added == 1)
+        #expect(await review.patch(current, visit: review.visit)?.changes.lines.last?.text == "latest")
+        #expect(!review.copyLines(rows, in: patch.changes, file: file, visit: token))
+        #expect(board.string(forType: .string) == copied)
+        try fixture.git("branch", "-m", "main", "alternative")
+        await review.open(context)
+        #expect(review.snapshot == nil && review.stale?.contains("local main") == true)
+    }
+
+    @Test func additionalRepositoriesKeepIdenticalPathsAndEvidenceSeparate() async throws {
+        let primary = try GitFixture()
+        let other = try GitFixture()
+        let repo = try LocalRepository(path: primary.repository.path)
+        let task = WorkspaceTask(repository: repo)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let review = ReviewController(
+            git: ReviewGit(store: WorkspaceStore(location: primary.support)), pasteboard: board)
+        try Data("session edit\n".utf8).write(to: primary.repository.appendingPathComponent("tracked"))
+        try other.git("switch", "-qc", "api-work")
+        let file = other.repository.appendingPathComponent("tracked")
+        try Data("committed\n".utf8).write(to: file)
+        try other.git("commit", "-qam", "API change")
+        try Data("staged\n".utf8).write(to: file)
+        try other.git("add", "tracked")
+        try Data("on disk\n".utf8).write(to: file)
+        try Data("new\n".utf8).write(to: other.repository.appendingPathComponent("new"))
+
+        await review.open(ReviewContext(task: task, repository: repo))
+        let scope = try #require(review.scope)
+        let visit = review.visit
+        review.edit(.title, text: "Session PR", visit: visit)
+        await review.addRepositories([primary.repository, other.repository, other.repository], visit: visit)
+        #expect(review.comparisons.map(\.id) == [repo.path, other.repository.path])
+        #expect(review.snapshot?.target.checkout.repository == repo && review.browser.fileCount == 3)
+        let extra = try #require(review.selectedComparison?.snapshot)
+        #expect(extra.target.branch == "api-work" && extra.base.name == "main")
+        #expect(extra.files.map(\.group) == [.branch, .staged, .unstaged, .untracked])
+        let local = try #require(extra.files.first { $0.group == .unstaged })
+        review.browser.selection = local.id
+        let patch = try #require(await review.patch(local, visit: visit))
+        let selected = IndexSet(integer: try #require(patch.changes.lines.firstIndex { $0.new == 1 }))
+        #expect(review.copyLines(selected, in: patch.changes, file: local, visit: visit))
+        let copied = "Repository: \(other.repository.path) (api-work)\ntracked:1 (working tree)\n```\non disk\n```"
+        #expect(board.string(forType: .string) == copied)
+
+        try Data("updated\n".utf8).write(to: file)
+        await review.checkForChanges(visit: visit)
+        #expect(review.selectedComparison?.problem != nil && review.scope == scope)
+        #expect(!review.copyLines(selected, in: patch.changes, file: local, visit: visit))
+        await review.refresh(visit: visit)
+        let latest = try #require(review.browser.current)
+        #expect(review.browser.root == other.repository.path && latest.group == .unstaged)
+        #expect(await review.patch(latest, visit: visit)?.changes.lines.last?.text == "updated")
+        #expect(review.draft?.title == "Session PR" && review.scope == scope)
+        review.removeRepository(other.repository.path, visit: visit)
+        #expect(review.browser.root == repo.path && review.browser.fileCount == 1)
+        #expect(!review.copyLines(selected, in: patch.changes, file: local, visit: visit))
+        #expect(board.string(forType: .string) == copied)
+        #expect(await review.flush())
+    }
+
+    @Test func addedWorktreesReopenOnlyInTheirSessionAndOneUnavailableRepoDoesNotBlockTheOthers() async throws {
+        let fixture = try GitFixture()
+        let other = try GitFixture()
+        try other.git("branch", "-m", "main", "not-main")
+        let tree = try await fixture.create()
+        let source = tree.url.appendingPathComponent("new")
+        try Data("first\n".utf8).write(to: source)
+        let repo = tree.repository
+        let task = WorkspaceTask(repository: repo)
+        func session() -> ReviewContext {
+            let pane = WorkspaceSession(id: UUID(), task: task, program: .copilot, directory: repo.url, worktreeID: nil)
+            return ReviewContext(task: task, repository: repo, session: pane)
+        }
+        let original = session()
+        let review = ReviewController(git: ReviewGit(store: WorkspaceStore(location: fixture.support)))
+        await review.open(original)
+        #expect(review.comparisons.count == 1 && review.browser.current == nil)
+        let token = review.visit
+        await review.addRepositories([other.repository, tree.url], visit: token)
+        #expect(review.comparisons.count == 3)
+        #expect(review.comparisons.first { $0.id == other.repository.path }?.problem?.contains("local main") == true)
+        #expect(review.selectedComparison?.checkout.managed == tree && review.scope != nil)
+        review.leave()
+        try Data("second\n".utf8).write(to: source)
+        await review.open(session())
+        await review.addRepositories([tree.url], visit: token)
+        #expect(review.comparisons.count == 1 && review.browser.current == nil)
+        await review.open(original)
+        let current = try #require(review.browser.current)
+        #expect(await review.patch(current, visit: review.visit)?.changes.lines.last?.text == "second")
+        review.removeRepository(repo.path, visit: review.visit)
+        review.removeRepository(other.repository.path, visit: review.visit)
+        await review.open(original)
+        #expect(review.comparisons.map(\.id) == [repo.path, tree.path])
+    }
+
+    @Test func openingReviewDisplaysTheFirstFileAndStandardCopyIncludesItsLineRange() async throws {
+        _ = NSApplication.shared
+        let fixture = try GitFixture()
+        let repository = try LocalRepository(path: fixture.repository.path)
+        let contents = (1...5000).map { "let value\($0) = \($0)\n" }.joined()
+        try Data(contents.utf8).write(to: repository.url.appendingPathComponent("Values.swift"))
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let controller = ReviewController(
+            git: ReviewGit(store: WorkspaceStore(location: fixture.support)), pasteboard: board)
+        let context = ReviewContext(task: WorkspaceTask(repository: repository), repository: repository)
+        let host = NSHostingView(
+            rootView: ReviewView(controller: controller, context: context, area: .constant(.changes)))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 840, height: 620),
+            styleMask: [.resizable, .titled], backing: .buffered, defer: true)
+        window.contentView = host
+        defer { window.contentView = nil }
+        func codeTable(_ view: NSView) -> NSTableView? {
+            if let table = view as? NSTableView { return table }
+            for child in view.subviews {
+                if let table = codeTable(child) { return table }
+            }
+            return nil
+        }
+        let deadline = ContinuousClock.now + .seconds(10)
+        while codeTable(host) == nil, ContinuousClock.now < deadline {
+            window.layoutIfNeeded()
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let table = try #require(codeTable(host), "\(controller.error ?? "No code table")")
+        table.scrollRowToVisible(5000)
+        let code = try #require(table.view(atColumn: 1, row: 5000, makeIfNecessary: true) as? NSTextField)
+        #expect(code.stringValue == "let value5000 = 5000")
+        table.selectRowIndexes(IndexSet(integersIn: 4999...5000), byExtendingSelection: false)
+        try #require(window.makeFirstResponder(table))
+        #expect(window.firstResponder?.tryToPerform(#selector(NSText.copy(_:)), with: nil) == true)
+        #expect(
+            board.string(forType: .string) == """
+                Values.swift:4999-5000 (working tree)
+                ```
+                let value4999 = 4999
+                let value5000 = 5000
+                ```
+                """)
     }
 
     private func addLocal(_ review: ReviewController) throws -> ReviewCriterion {
@@ -65,11 +239,10 @@ struct ReviewControllerTests {
         #expect(await review.flush())
 
         let reopened = ReviewController(git: git, pasteboard: board)
-        await reopened.open(.explore)
+        await reopened.open(ReviewContext(task: .explore))
         #expect(reopened.snapshot == nil && reopened.report == nil)
         let saved = try #require(reopened.document?.drafts.first)
-        reopened.recover(saved.id, visit: reopened.visit)
-        #expect(reopened.draft?.body == body && reopened.scope == nil)
+        #expect(saved.body == body && reopened.scope == nil)
         try await compare(reopened, fixture)
         let assessment = try #require(reopened.draft?.assessment(item))
         #expect(assessment.decision == .manual && assessment.effective(in: reopened.scope) == .unverified)
@@ -200,20 +373,20 @@ struct ReviewControllerTests {
         review.edit(.title, text: "First comparison", visit: visit)
         let refresh = Task { await review.refresh(visit: visit) }
         await Task.yield()
-        await review.open(.investigate)
+        await review.open(ReviewContext(task: .investigate))
         await refresh.value
         #expect(review.snapshot == nil && review.task == .investigate)
         #expect(!review.edit(.title, text: "Late title", visit: visit))
         try await compare(review, fixture, task: .investigate)
         #expect(review.draft?.title == "")
-        try await compare(review, fixture, base: "other")
+        try fixture.git("switch", "-q", "other")
+        try await compare(review, fixture)
         #expect(review.draft?.title == "")
         let managed = try await fixture.create()
-        await review.inspect(.managed(managed), visit: review.visit)
-        let base = try #require(review.target?.bases.first { $0.name == "main" })
-        await review.compare(base, visit: review.visit)
+        await review.open(ReviewContext(task: .explore, managed: managed))
         #expect(review.draft?.title == "")
         review.edit(.title, text: "Worktree only", visit: review.visit)
+        try fixture.git("switch", "-q", "main")
         try await compare(review, fixture)
         #expect(review.draft?.title == "First comparison")
         let store = ReviewStore(support: git.store)
@@ -222,11 +395,11 @@ struct ReviewControllerTests {
         _ = try store.save(saved)
         review.edit(.title, text: "Unsaved here", visit: review.visit)
         #expect(!(await review.flush()))
-        await review.open(.investigate)
+        await review.open(ReviewContext(task: .investigate))
         #expect(review.dirty && review.saveProblem != nil)
         #expect(review.document?.drafts.first?.title == "Unsaved here")
         #expect(try store.open(.explore).drafts.first?.title == "Other writer")
-        await review.open(.explore, discard: true)
+        await review.open(ReviewContext(task: .explore), discard: true)
         #expect(!review.dirty && review.document?.drafts.first?.title == "Other writer")
     }
 }

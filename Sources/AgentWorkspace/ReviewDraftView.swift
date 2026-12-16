@@ -113,7 +113,7 @@ struct ReviewRecovery: View {
             Text(verbatim: ReviewFile.display(draft.path)).textSelection(.enabled)
             Text(verbatim: ReviewFile.display("\(draft.branch ?? "Detached HEAD") → \(draft.base)"))
                 .textSelection(.enabled)
-            Text("Unverified. Choose the same checkout, branch and base to resume editing.")
+            Text("Unverified. Review restores drafts for the same checkout and branch compared with main.")
                 .font(.callout).foregroundStyle(.secondary)
             Text(verbatim: draft.title).textSelection(.enabled).bold()
             WorkflowTextView(label: "Recovered PR description", text: draft.body).frame(height: 180)

@@ -1,15 +1,83 @@
 import Foundation
 
-enum ReviewPatch {
-    static let limit = 256 * 1024
-    static let tooLarge = WorkspaceError("Preview omitted. Limit: 256 KiB per side, 2,400 lines combined.")
+struct ReviewPatch: Sendable {
+    static let limit = 4 * 1024 * 1024
+    private static let lineLimit = 64_000
+    static let tooLarge = WorkspaceError(
+        "Preview omitted. Limit: 4 MiB per side, 64,000 lines combined, 16 KiB per line.")
 
-    private struct Line {
-        let left: Int
-        let right: Int
-        let sign: String
-        let bytes: Data
+    struct Line: Sendable {
+        let old: Int?
+        let new: Int?
+        let text: String
+
+        var isCode: Bool { old != nil || new != nil }
+        var displayText: String {
+            text.replacingOccurrences(of: "\t", with: "    ")
+                .replacingOccurrences(of: "\r", with: "\\r")
+                .replacingOccurrences(of: "\u{2028}", with: "\\u{2028}")
+                .replacingOccurrences(of: "\u{2029}", with: "\\u{2029}")
+        }
+
+        var sign: String {
+            switch (old, new) {
+            case (nil, nil): ""
+            case (nil, _): "+"
+            case (_, nil): "-"
+            default: " "
+            }
+        }
     }
+
+    struct Display: Sendable {
+        var lines: [Line] = []
+        var hunks: [Int] = []
+
+        func matches(_ query: String) -> [Int] {
+            lines.indices.filter { lines[$0].isCode && lines[$0].text.localizedCaseInsensitiveContains(query) }
+        }
+
+        func excerpt(_ selection: IndexSet, file: ReviewFile) -> String? {
+            let selected = selection.filteredIndexSet { lines.indices.contains($0) && lines[$0].isCode }
+            guard !selected.isEmpty else { return nil }
+            return selected.rangeView.map { range in
+                let rows = lines[range]
+                let hasOld = rows.contains { $0.new == nil }
+                let hasNew = rows.contains { $0.old == nil }
+                let mixed = hasOld && hasNew
+                var references: [String] = []
+                func reference(_ name: String, _ side: String, _ numbers: [Int]) {
+                    guard let first = numbers.first, let last = numbers.last else { return }
+                    let span = first == last ? "\(first)" : "\(first)-\(last)"
+                    references.append("\(ReviewFile.display(name)):\(span) (\(side))")
+                }
+                if hasOld {
+                    reference(file.oldName ?? file.name, file.group.before, rows.compactMap(\.old))
+                }
+                if hasNew || !hasOld {
+                    reference(file.name, file.group.after, rows.compactMap(\.new))
+                }
+                let source = rows.map { (mixed ? $0.sign : "") + $0.text }.joined(separator: "\n")
+                var ticks = 0
+                var length = 3
+                for byte in source.utf8 {
+                    ticks = byte == 96 ? ticks + 1 : 0
+                    length = max(length, ticks + 1)
+                }
+                let fence = String(repeating: "`", count: length)
+                return references.joined(separator: " → ") + "\n" + fence + (mixed ? "diff" : "")
+                    + "\n" + source + "\n" + fence
+            }.joined(separator: "\n\n")
+        }
+    }
+
+    private(set) var message: String?
+    private(set) var changes = Display()
+    private(set) var fullFile: Display?
+    private(set) var stats = ReviewFile.Stats(added: 0, removed: 0)
+    private(set) var columns = 0
+
+    init(message: String) { self.message = message }
 
     private static func lines(_ data: Data) throws -> [Data] {
         guard data.count <= limit else { throw tooLarge }
@@ -19,66 +87,127 @@ enum ReviewPatch {
         var result: [Data] = []
         var start = data.startIndex
         for end in data.indices where data[end] == 10 {
-            guard result.count < 2400 else { throw tooLarge }
+            guard result.count < lineLimit, end - start <= 16 * 1024 else { throw tooLarge }
             result.append(data[start...end])
             start = end + 1
         }
+        guard data.endIndex - start <= 16 * 1024 else { throw tooLarge }
         if start < data.endIndex { result.append(data[start...]) }
         return result
     }
 
-    static func render(_ before: Data, _ after: Data) throws -> String {
-        if before == after { return "No text changes. Check the file names and modes." }
-        let left = try lines(before)
-        let right = try lines(after)
-        guard left.count + right.count <= 2400 else { throw tooLarge }
-        var deletions = Set<Int>()
-        var additions = Set<Int>()
-        for change in right.difference(from: left) {
-            switch change {
-            case .remove(let index, _, _): deletions.insert(index)
-            case .insert(let index, _, _): additions.insert(index)
-            }
+    init(_ before: Data, _ after: Data) throws {
+        guard before != after else {
+            message = "No text changes. Check the file names and modes."
+            return
         }
+        let left = try Self.lines(before)
+        let right = try Self.lines(after)
+        guard left.count + right.count <= Self.lineLimit else { throw Self.tooLarge }
+        var removed = IndexSet()
+        var added = IndexSet()
+        try Self.compare(left[...], right[...], removed: &removed, added: &added)
+        stats = ReviewFile.Stats(added: added.count, removed: removed.count)
 
         var rows: [Line] = []
         var i = 0
         var j = 0
         while i < left.count || j < right.count {
-            if deletions.contains(i) {
-                rows.append(Line(left: i, right: j, sign: "-", bytes: left[i]))
-                i += 1
-            } else if additions.contains(j) {
-                rows.append(Line(left: i, right: j, sign: "+", bytes: right[j]))
-                j += 1
-            } else {
-                rows.append(Line(left: i, right: j, sign: " ", bytes: left[i]))
-                i += 1
-                j += 1
-            }
+            if rows.count.isMultiple(of: 1024) { try Task.checkCancellation() }
+            let deletion = removed.contains(i)
+            let insertion = !deletion && added.contains(j)
+            let old = insertion ? nil : i + 1
+            let new = deletion ? nil : j + 1
+            let bytes = old != nil ? left[i] : right[j]
+            let terminated = bytes.last == 10
+            let text = String(decoding: terminated ? bytes.dropLast() : bytes, as: UTF8.self)
+            let line = Line(old: old, new: new, text: text)
+            columns = max(columns, line.displayText.utf8.count)
+            rows.append(line)
+            if !terminated { rows.append(Line(old: nil, new: nil, text: "\\ No newline at end of file")) }
+            if old != nil { i += 1 }
+            if new != nil { j += 1 }
         }
 
-        var hunks: [Range<Int>] = []
-        for index in rows.indices where rows[index].sign != " " {
-            var range = max(0, index - 3)..<min(rows.count, index + 4)
-            if let prior = hunks.last, prior.upperBound >= range.lowerBound {
-                range = hunks.removeLast().lowerBound..<range.upperBound
+        var ranges: [Range<Int>] = []
+        for index in rows.indices where rows[index].isCode && rows[index].sign != " " {
+            var end = min(rows.count, index + 4)
+            if end < rows.count, !rows[end].isCode { end += 1 }
+            var range = max(0, index - 3)..<end
+            if let prior = ranges.last, prior.upperBound >= range.lowerBound {
+                range = ranges.removeLast().lowerBound..<range.upperBound
             }
-            hunks.append(range)
+            ranges.append(range)
         }
-        var output = ""
-        for range in hunks {
-            let first = rows[range.lowerBound]
-            let old = rows[range].filter { $0.sign != "+" }.count
-            let new = rows[range].filter { $0.sign != "-" }.count
-            output += "@@ -\(first.left + (old == 0 ? 0 : 1)),\(old) +\(first.right + (new == 0 ? 0 : 1)),\(new) @@\n"
-            for row in rows[range] {
-                output += row.sign + String(decoding: row.bytes, as: UTF8.self)
-                if row.bytes.last != 10 { output += "\n\\ No newline at end of file\n" }
+        for range in ranges {
+            let old = rows[range].compactMap(\.old)
+            let new = rows[range].compactMap(\.new)
+            let header = "@@ -\(old.first ?? 0),\(old.count) +\(new.first ?? 0),\(new.count) @@"
+            changes.hunks.append(changes.lines.count)
+            changes.lines.append(Line(old: nil, new: nil, text: header))
+            changes.lines.append(contentsOf: rows[range])
+        }
+        if changes.lines.count - ranges.count < rows.count {
+            fullFile = Display(lines: rows, hunks: ranges.map(\.lowerBound))
+        }
+    }
+
+    // CollectionDifference's edit trace can grow quadratically on a rewrite. Split large
+    // regions at a matching line near the middle, keeping the exact byte comparison bounded.
+    private static func compare(
+        _ before: ArraySlice<Data>, _ after: ArraySlice<Data>, removed: inout IndexSet, added: inout IndexSet,
+        depth: Int = 0
+    ) throws {
+        try Task.checkCancellation()
+        var left = before
+        var right = after
+        while !left.isEmpty && left.first == right.first {
+            left.removeFirst()
+            right.removeFirst()
+        }
+        while !left.isEmpty && left.last == right.last {
+            left.removeLast()
+            right.removeLast()
+        }
+        if !left.isEmpty, !right.isEmpty, left.count + right.count <= 1200 {
+            for change in right.difference(from: left) {
+                switch change {
+                case .remove(let index, _, _): removed.insert(left.startIndex + index)
+                case .insert(let index, _, _): added.insert(right.startIndex + index)
+                }
+            }
+            return
+        }
+        if !left.isEmpty, !right.isEmpty, depth < 20, let (i, j) = anchor(left, right) {
+            try compare(left[..<i], right[..<j], removed: &removed, added: &added, depth: depth + 1)
+            try compare(left[(i + 1)...], right[(j + 1)...], removed: &removed, added: &added, depth: depth + 1)
+            return
+        }
+        removed.insert(integersIn: left.indices)
+        added.insert(integersIn: right.indices)
+    }
+
+    private static func anchor(_ left: ArraySlice<Data>, _ right: ArraySlice<Data>) -> (Int, Int)? {
+        let middle = left.startIndex + left.count / 2
+        let other = right.startIndex + right.count / 2
+        // Prefer distinctive lines over a coincidental blank or closing brace at the midpoint.
+        var positions: [Data: (index: Int, count: Int)] = [:]
+        for j in right.indices {
+            let match = positions[right[j]] ?? (j, 0)
+            let closest = abs(match.index - other) <= abs(j - other) ? match.index : j
+            positions[right[j]] = (closest, match.count + 1)
+        }
+        for line in left { positions[line]?.count += 1 }
+        var best: (Int, Int)?
+        var bestScore = (Int.max, Int.max)
+        for i in left.indices {
+            guard let match = positions[left[i]] else { continue }
+            let score = (match.count, abs(i - middle) + abs(match.index - other))
+            if score < bestScore {
+                best = (i, match.index)
+                bestScore = score
             }
         }
-        return output.replacingOccurrences(of: "\r", with: "\\r")
-            .replacingOccurrences(of: "\u{2028}", with: "\\u{2028}")
-            .replacingOccurrences(of: "\u{2029}", with: "\\u{2029}")
+        return best
     }
 }
