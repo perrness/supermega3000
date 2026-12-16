@@ -15,8 +15,18 @@ struct WorkflowCheck: Identifiable, Sendable {
 @MainActor
 @Observable
 final class WorkflowController {
+    private static let recentMarkdownKey = "recentWorkflowMarkdownPaths"
+    private static let recentMarkdownLimit = 10
     private let store: WorkflowStore
     private let pasteboard: NSPasteboard?
+    private let defaults: UserDefaults
+    private(set) var recentMarkdown: [URL] {
+        didSet {
+            if recentMarkdown != oldValue {
+                defaults.set(recentMarkdown.map(\.path), forKey: Self.recentMarkdownKey)
+            }
+        }
+    }
     private(set) var library = WorkflowLibrary()
     private(set) var savedTasks: [WorkspaceTask] = []
     private(set) var indexProblem: String?
@@ -46,9 +56,17 @@ final class WorkflowController {
     @ObservationIgnored private var outputRequest: UUID?
     @ObservationIgnored private var following = Set<String>()
 
-    init(store: WorkflowStore = WorkflowStore(), pasteboard: NSPasteboard? = nil) {
+    init(store: WorkflowStore = WorkflowStore(), pasteboard: NSPasteboard? = nil, defaults: UserDefaults = .standard) {
         self.store = store
         self.pasteboard = pasteboard
+        self.defaults = defaults
+        let paths = defaults.stringArray(forKey: Self.recentMarkdownKey) ?? []
+        var seen = Set<String>()
+        recentMarkdown = paths.prefix(Self.recentMarkdownLimit).compactMap { path in
+            guard path.hasPrefix("/"), seen.insert(path).inserted else { return nil }
+            let url = URL(fileURLWithPath: path, isDirectory: false)
+            return WorkflowDirectory.isMarkdownFile(url) ? url : nil
+        }
     }
 
     var busy: Bool { loading || deciding }
@@ -76,6 +94,16 @@ final class WorkflowController {
 
     func examples() async -> [WorkflowStep: String] {
         await Task.detached { [store] in store.examples() }.value
+    }
+
+    func updateRecentMarkdown(_ url: URL, opened: Bool) {
+        var files = recentMarkdown.filter { $0.path != url.path }
+        if opened { files.insert(url, at: 0) }
+        recentMarkdown = Array(files.prefix(Self.recentMarkdownLimit))
+    }
+
+    func clearRecentMarkdown() {
+        recentMarkdown = []
     }
 
     func copyPrompt(

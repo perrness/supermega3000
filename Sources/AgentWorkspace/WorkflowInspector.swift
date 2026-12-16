@@ -23,6 +23,23 @@ struct WorkflowInspector: View {
                 }
                 Spacer()
                 Button("Open Markdown...", systemImage: "doc.text") { chooseFile() }
+                if !controller.recentMarkdown.isEmpty {
+                    Menu("Recent") {
+                        ForEach(controller.recentMarkdown, id: \.path) { url in
+                            let folder = (url.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath
+                            Button {
+                                openFile(url)
+                            } label: {
+                                Text(verbatim: "\(url.lastPathComponent)  (\(folder))")
+                            }
+                            .help(url.path)
+                        }
+                        Divider()
+                        Button("Clear Recent Markdown") { controller.clearRecentMarkdown() }
+                    }
+                    .menuStyle(.borderlessButton).fixedSize()
+                    .help("Open recent Markdown from any repository")
+                }
             }
             .controlSize(.small).padding(12)
             Divider()
@@ -30,8 +47,14 @@ struct WorkflowInspector: View {
                 fileBar(file)
                 Divider()
             }
-            if let file, file.expanded {
-                WorkflowMarkdownReader(file: file).id(file.id)
+            if let document = file, document.expanded {
+                WorkflowMarkdownReader(file: document) { opened in
+                    // Redisplaying a session's document shouldn't reorder or repopulate a cleared list.
+                    guard file?.id == document.id, !document.hasOpened else { return }
+                    if opened { file?.hasOpened = true }
+                    controller.updateRecentMarkdown(document.url, opened: opened)
+                }
+                .id(document.id)
             } else {
                 stages
             }
@@ -52,11 +75,13 @@ struct WorkflowInspector: View {
         panel.directoryURL = file?.url.deletingLastPathComponent() ?? terminal.selected?.directory ?? terminal.directory
         panel.message = "Choose a local UTF-8 Markdown file (up to \(WorkflowText.resultLimit / 1024) KiB)."
         panel.beginSheetModal(for: window) { result in
-            guard result == .OK, let url = panel.url, terminal.task == task, terminal.selectedID == sessionID else {
-                return
-            }
-            file = WorkflowMarkdown(url: url)
+            if result == .OK, let url = panel.url { openFile(url) }
         }
+    }
+
+    private func openFile(_ url: URL) {
+        guard terminal.task == task, terminal.selectedID == sessionID else { return }
+        file = WorkflowMarkdown(url: url)
     }
 
     private func fileBar(_ document: WorkflowMarkdown) -> some View {
@@ -157,6 +182,7 @@ struct WorkflowInspector: View {
 
 private struct WorkflowMarkdownReader: View {
     let file: WorkflowMarkdown
+    let onRead: (Bool) -> Void
     @ViewState private var blocks: [IssueBlock]?
     @ViewState private var problem: String?
 
@@ -178,9 +204,13 @@ private struct WorkflowMarkdownReader: View {
         .task {
             do {
                 let parsed = try await file.read()
-                if !Task.isCancelled { blocks = parsed }
+                guard !Task.isCancelled else { return }
+                blocks = parsed
+                onRead(true)
             } catch {
-                if !Task.isCancelled { problem = error.localizedDescription }
+                guard !Task.isCancelled else { return }
+                problem = error.localizedDescription
+                onRead(false)
             }
         }
     }

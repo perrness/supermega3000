@@ -429,7 +429,9 @@ struct WorkflowControllerTests {
     @Test func inspectorOpensTheMarkedPromptAndKeepsEditsWhileReadingMarkdownWithoutARun() async throws {
         _ = NSApplication.shared
         let fixture = try WorkflowFixture()
-        let flows = WorkflowController(store: fixture.store)
+        let defaults = try #require(UserDefaults(suiteName: fixture.root.lastPathComponent))
+        defer { defaults.removePersistentDomain(forName: fixture.root.lastPathComponent) }
+        let flows = WorkflowController(store: fixture.store, defaults: defaults)
         let folder = try #require(try fixture.store.directory("Workflows", create: true))
         let example = "Review the error handling."
         try #require(try folder.publish(Data(example.utf8), as: "code-review.md"))
@@ -468,12 +470,42 @@ struct WorkflowControllerTests {
         var plan = WorkflowMarkdown(url: fixture.root.appendingPathComponent("plan.md"))
         try Data("# Plan\n\n- Check timeouts".utf8).write(to: plan.url)
         host.rootView = inspector(plan)
-        try await waitUntil { visibleEditor()?.isEditable != true }
+        try await waitUntil { visibleEditor()?.isEditable != true && flows.recentMarkdown == [plan.url] }
         plan.expanded = false
         host.rootView = inspector(plan)
         try await waitUntil { visibleEditor()?.string == edit }
+
+        let recent = try #require(flows.recentMarkdown.first)
+        try FileManager.default.removeItem(at: recent)
+        host.rootView = inspector(WorkflowMarkdown(url: recent))
+        try await waitUntil { visibleEditor()?.isEditable != true && flows.recentMarkdown.isEmpty }
         #expect(terminal.workflowStep == .review)
         #expect(try fixture.store.savedTasks().isEmpty)
+    }
+
+    @Test func recentMarkdownKeepsDistinctPlansAcrossRepositoriesAndRelaunch() throws {
+        let a = try GitFixture()
+        let b = try GitFixture()
+        let defaults = try #require(UserDefaults(suiteName: a.root.lastPathComponent))
+        defer { defaults.removePersistentDomain(forName: a.root.lastPathComponent) }
+        let flows = WorkflowController(defaults: defaults)
+        let first = a.repository.appendingPathComponent("plan.md")
+        let second = b.repository.appendingPathComponent("plan.md")
+        flows.select(WorkspaceTask(repository: try LocalRepository(path: a.repository.path)))
+        flows.updateRecentMarkdown(first, opened: true)
+        flows.select(WorkspaceTask(repository: try LocalRepository(path: b.repository.path)))
+        #expect(flows.recentMarkdown == [first])
+        flows.updateRecentMarkdown(second, opened: true)
+        #expect(flows.recentMarkdown == [second, first])
+        flows.updateRecentMarkdown(first, opened: true)
+
+        let reopened = WorkflowController(defaults: defaults)
+        #expect(reopened.recentMarkdown == [first, second])
+        let newer = (1...9).map { b.repository.appendingPathComponent("notes-\($0).md") }
+        for url in newer { reopened.updateRecentMarkdown(url, opened: true) }
+        #expect(reopened.recentMarkdown == Array(newer.reversed()) + [first])
+        reopened.clearRecentMarkdown()
+        #expect(WorkflowController(defaults: defaults).recentMarkdown.isEmpty)
     }
 
     @Test func standalonePromptsCopyInAnyOrderWithOnlyTheOptedInVisibleIssueLink() async throws {

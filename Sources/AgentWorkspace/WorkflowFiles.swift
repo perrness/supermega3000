@@ -95,12 +95,13 @@ final class WorkflowDirectory {
         return try Self.decode(data, name: name, limit: limit)
     }
 
+    static func isMarkdownFile(_ url: URL) -> Bool {
+        url.isFileURL && url.pathExtension.lowercased() == "md" && !url.path.utf8.contains(0)
+            && !url.pathComponents.contains("..")
+    }
+
     static func importMarkdown(_ url: URL) throws -> String {
-        guard url.isFileURL, url.pathExtension.lowercased() == "md", !url.path.utf8.contains(0),
-            !url.pathComponents.contains("..")
-        else {
-            throw WorkflowError("Choose a local Markdown (.md) file.")
-        }
+        guard isMarkdownFile(url) else { throw WorkflowError("Choose a local Markdown (.md) file.") }
         let limit = WorkflowText.resultLimit
         let data = try readFile(url.path, name: "Markdown file", limit: limit)
         return try decode(data, name: "Markdown file", limit: limit)
@@ -169,6 +170,7 @@ struct WorkflowMarkdown: Identifiable, Sendable {
     let id = UUID()
     let url: URL
     var expanded = true
+    var hasOpened = false
 
     func read() async throws -> [IssueBlock] {
         try await Task.detached { [url] in

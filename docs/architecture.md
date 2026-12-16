@@ -51,6 +51,13 @@ rules as GitHub issues. Replacing, closing or reloading a file retires the
 old view and its read. Neither the file path nor the content goes to tmux,
 the prompt or a saved run.
 
+**Recent** is shared across repositories and sessions. `WorkflowController`
+keeps the last ten distinct Markdown paths in local preferences, not the
+contents or session associations. Opening a recent path reuses the picker’s
+read checks and only changes the current selection. Failed opens remove
+stale entries. Redisplaying an already open file doesn't reorder the list
+or undo a clear.
+
 The optional mark is a session-local `@aw-workflow-v1` tmux option. Its
 only value is a known step ID, never a prompt or issue link. A pre-launch
 mark travels with the exact `LaunchRequest`. For live changes, check the

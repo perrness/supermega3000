@@ -316,8 +316,14 @@ and code blocks beside the terminal. **Back to Prompts** returns to your
 edits. Click the filename to read it again. Use the refresh button to
 reread changes from disk, or the × to close the file. Each session
 remembers its selection until you quit. The app never edits the file
-or adds it to prompts.
-Choose a regular UTF-8 file you own, up to 64 KiB, not a link.
+or adds it to prompts. Choose a regular UTF-8 file you own, up to 64 KiB,
+not a link.
+
+For a plan that spans repositories, switch to another repository or
+session and use **Workflow → Recent** to reopen it there. The menu shows
+filenames and folders, newest first. It remembers the last 10 paths across
+app launches, not the file contents. **Clear Recent Markdown** forgets
+the list without closing or deleting any files.
 
 To customize examples, put plain UTF-8 files you own (up to 32 KiB each,
 not links) in `~/Library/Application Support/Agent Workspace/Workflows/`:
