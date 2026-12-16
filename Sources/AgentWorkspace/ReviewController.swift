@@ -31,7 +31,24 @@ final class ReviewController {
     }
 
     @ObservationIgnored private var additions: [ReviewContext: [ReviewCheckout]] = [:]
+    @ObservationIgnored private var savedViewed: [ReviewContext: [ReviewCheckout: ViewedFiles]] = [:]
     @ObservationIgnored private var checkRequest: UUID?
+
+    // Keep only change metadata between visits. A fresh snapshot gets new file IDs.
+    private struct ViewedFiles {
+        let target: ReviewTarget
+        let files: [ReviewFile.Key: ReviewFile]
+
+        func matchingIDs(in snapshot: ReviewSnapshot) -> Set<UUID> {
+            guard target.sameBranch(as: snapshot.target.branch),
+                target.branch != nil || target.head == snapshot.target.head
+            else { return [] }
+            return Set(
+                snapshot.files.compactMap { file in
+                    files[file.key]?.matches(file) == true ? file.id : nil
+                })
+        }
+    }
 
     init(git: ReviewGit = ReviewGit(), pasteboard: NSPasteboard? = nil) {
         self.git = git
@@ -44,6 +61,7 @@ final class ReviewController {
     }
 
     func leave() {
+        for comparison in comparisons { rememberViewed(comparison) }
         visit = UUID()
         checkRequest = nil
         context = nil
@@ -51,6 +69,17 @@ final class ReviewController {
         comparisons = []
         browser = ReviewFileBrowser()
         error = nil
+    }
+
+    private func rememberViewed(_ comparison: ReviewComparison) {
+        guard let context, comparison.problem == nil, let snapshot = comparison.snapshot, !browser.viewed.isEmpty
+        else { return }
+        var marked: [ReviewFile.Key: ReviewFile] = [:]
+        for file in snapshot.files where file.problem == nil && browser.viewed.contains(file.id) {
+            marked[file.key] = file
+        }
+        guard !marked.isEmpty else { return }
+        savedViewed[context, default: [:]][comparison.checkout] = ViewedFiles(target: snapshot.target, files: marked)
     }
 
     func open(_ context: ReviewContext) async {
@@ -101,8 +130,7 @@ final class ReviewController {
         let start = comparisons.count
         comparisons.append(contentsOf: chosen)
         additions[context] = comparisons.dropFirst().map(\.checkout)
-        if !browser.query.isEmpty { browser.query = "" }
-        if browser.group != nil { browser.group = nil }
+        browser.clearFilters()
         let selection = browser.selection
         await readComparisons(visit: visit, startingAt: start)
         guard self.visit == visit, !browser.filtering, browser.selection == selection else { return }
@@ -117,13 +145,14 @@ final class ReviewController {
             let index = comparisons.firstIndex(where: { $0.id == path }), index > 0
         else { return }
         checkRequest = nil
-        comparisons.remove(at: index)
+        let removed = comparisons.remove(at: index)
+        savedViewed[context]?[removed.checkout] = nil
         additions[context] = comparisons.count == 1 ? nil : comparisons.dropFirst().map(\.checkout)
         updateBrowser()
     }
 
-    private func updateBrowser() {
-        browser.load(comparisons.map { ($0.id, $0.problem == nil ? $0.snapshot?.files ?? [] : []) })
+    private func updateBrowser(restoring marks: Set<UUID> = []) {
+        browser.load(comparisons.map { ($0.id, $0.problem == nil ? $0.snapshot?.files ?? [] : []) }, restoring: marks)
     }
 
     // Polls never block interaction. A user refresh, changed repository list or new visit supersedes them.
@@ -146,9 +175,12 @@ final class ReviewController {
                 if comparisons[index].problem == nil, comparison.snapshot?.digest == snapshot.digest {
                     comparisons[index].checked = snapshot.date
                 } else {
+                    // A commit renews every file ID, even for unrelated working tree edits.
+                    if comparison.snapshot?.target.head != snapshot.target.head { rememberViewed(comparison) }
+                    let saved = context.flatMap { savedViewed[$0]?.removeValue(forKey: comparison.checkout) }
                     comparisons[index] = ReviewComparison(
                         checkout: comparison.checkout, snapshot: snapshot, checked: snapshot.date)
-                    updateBrowser()
+                    updateBrowser(restoring: saved?.matchingIDs(in: snapshot) ?? [])
                 }
             case .failure(let error):
                 invalidate(error.localizedDescription, at: index)
@@ -158,6 +190,7 @@ final class ReviewController {
 
     private func invalidate(_ reason: String, at index: Int) {
         guard comparisons[index].problem != reason else { return }
+        rememberViewed(comparisons[index])
         comparisons[index].problem = reason
         updateBrowser()
     }

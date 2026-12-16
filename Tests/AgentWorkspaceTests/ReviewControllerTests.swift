@@ -113,6 +113,56 @@ struct ReviewControllerTests {
         #expect(board.string(forType: .string) == copied)
     }
 
+    @Test func viewedChangesFollowTheSessionAndReopenWhenEitherSideChanges() async throws {
+        let fixture = try GitFixture()
+        let repo = try LocalRepository(path: fixture.repository.path)
+        let task = WorkspaceTask(repository: repo)
+        let session = WorkspaceSession(id: UUID(), task: task, program: .shell, directory: repo.url, worktreeID: nil)
+        let context = ReviewContext(task: task, repository: repo, session: session)
+        let review = ReviewController(git: ReviewGit(store: WorkspaceStore(location: fixture.support)))
+        let tracked = repo.url.appendingPathComponent("tracked")
+        let extra = repo.url.appendingPathComponent("notes")
+        try Data("staged\n".utf8).write(to: tracked)
+        try fixture.git("add", "tracked")
+        try Data("disk A\n".utf8).write(to: tracked)
+        try Data("notes\n".utf8).write(to: extra)
+
+        await review.open(context)
+        await load(review)
+        let original = review.browser.diff
+        try #require(original.sections.count == 3)
+        for section in original.sections { review.browser.setViewed(true, for: section.file.id) }
+        review.browser.hideViewed = true
+        await review.refresh(visit: review.visit)
+        #expect(review.browser.viewedCount == 3 && review.browser.diff.count == 0)
+        try Data("disk B\n".utf8).write(to: tracked)
+        await review.checkForChanges(visit: review.visit)
+        await load(review)
+        #expect(review.browser.viewedCount == 2 && review.browser.changeCount == 3)
+        #expect(review.browser.diff.matches("disk B").count == 1 && review.browser.current?.group == .unstaged)
+        review.browser.setViewed(true, for: try #require(review.browser.selection))
+
+        await review.open(ReviewContext(task: task, repository: repo))
+        #expect(review.browser.viewedCount == 0)
+        await review.open(context)
+        #expect(review.browser.viewedCount == 3 && review.browser.diff.sections.allSatisfy(\.collapsed))
+        #expect(review.browser.nextBatch == nil && review.browser.previews.isEmpty)
+        review.leave()
+        // Change just the index while away, leaving the same bytes on disk.
+        try Data("new index\n".utf8).write(to: tracked)
+        try fixture.git("add", "tracked")
+        try Data("disk B\n".utf8).write(to: tracked)
+        await review.open(context)
+        #expect(review.browser.diff.sections.map(\.collapsed) == [false, false, true])
+        #expect(review.browser.viewedCount == 1)
+        try fixture.git("commit", "-qm", "partial commit")
+        await review.checkForChanges(visit: review.visit)
+        #expect(review.browser.diff.sections.map(\.collapsed) == [false, true])
+        try fixture.git("switch", "-qc", "different-branch")
+        await review.checkForChanges(visit: review.visit)
+        #expect(review.browser.viewed.isEmpty && review.browser.diff.sections.allSatisfy { !$0.collapsed })
+    }
+
     @Test func additionalRepositoriesKeepIdenticalPathsSeparateAndRecoverAfterTransientErrors() async throws {
         let primary = try GitFixture()
         let other = try GitFixture()
@@ -160,15 +210,19 @@ struct ReviewControllerTests {
         #expect(review.browser.current?.group == .unstaged && review.browser.matches.first?.file.id == primaryID)
         await load(review)
         #expect(review.browser.diff.matches("updated").count == 1)
+        let otherID = try #require(review.browser.selection)
+        review.browser.setViewed(true, for: otherID)
         let lock = other.repository.appendingPathComponent(".git/index.lock")
         try Data().write(to: lock)
         await review.checkForChanges(visit: visit)
         #expect(review.comparisons.last?.problem != nil && review.browser.selection == primaryID)
+        #expect(review.browser.viewed.isEmpty)
         try FileManager.default.removeItem(at: lock)
         await review.checkForChanges(visit: visit)
         #expect(review.comparisons.last?.problem == nil && review.browser.fileCount == 3)
+        #expect(review.browser.viewed == [otherID])
         review.removeRepository(other.repository.path, visit: visit)
-        #expect(review.browser.root == repo.path && review.browser.fileCount == 1)
+        #expect(review.browser.root == repo.path && review.browser.fileCount == 1 && review.browser.viewed.isEmpty)
         #expect(board.string(forType: .string) == copied)
     }
 
@@ -204,6 +258,41 @@ struct ReviewControllerTests {
         review.removeRepository(repo.path, visit: review.visit)
         await review.open(original)
         #expect(review.comparisons.map(\.id) == [repo.path, tree.path])
+    }
+
+    @Test func markingViewedFromInsideAWrappedLineKeepsTheNextFileInView() async throws {
+        _ = NSApplication.shared
+        let review = ReviewController()
+        let first = ReviewFile(group: .untracked, change: "Added", name: "long.txt")
+        let second = ReviewFile(group: .untracked, change: "Added", name: "next.txt")
+        review.browser.load([("project", [first, second])])
+        review.browser.apply([
+            first.id: try ReviewPatch(Data(), Data(String(repeating: "word ", count: 1000).utf8)),
+            second.id: try ReviewPatch(Data(), Data(String(repeating: "next\n", count: 200).utf8)),
+        ])
+        let position = ReviewPosition()
+        func document() -> ReviewCodeTable {
+            ReviewCodeTable(
+                controller: review, diff: review.browser.diff, navigation: review.browser.navigation,
+                position: position, width: 500, wrap: true, copy: { _ in }, ask: nil)
+        }
+        let host = NSHostingView(rootView: document())
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 500, height: 400),
+            styleMask: [.titled], backing: .buffered, defer: true)
+        window.contentView = host
+        defer { window.contentView = nil }
+        window.layoutIfNeeded()
+        host.layoutSubtreeIfNeeded()
+        let table = try #require(position.table)
+        let line = table.rect(ofRow: 2)
+        try #require(line.height > table.visibleRect.height)
+        table.scroll(NSPoint(x: 0, y: line.midY))
+        try #require(table.visibleRect.minY >= line.midY - 1)
+        review.browser.setViewed(true, for: first.id)
+        host.rootView = document()
+        try await waitUntil { table.numberOfRows == review.browser.diff.count }
+        #expect(table.visibleRect.minY == 0 && table.visibleRect.intersects(table.rect(ofRow: 1)))
     }
 
     @Test func continuousReviewNavigatesFilesAndCopiesTheRightLinesWithoutReplacingTheTable() async throws {
@@ -278,5 +367,25 @@ struct ReviewControllerTests {
         controller.browser.jump(to: controller.browser.matches[0].file.id)
         try await waitUntil { table.visibleRect.minY == 0 }
         #expect(table.selectedRowIndexes.isEmpty)
+        let first = try #require(controller.browser.selection)
+        table.coordinator?.reveal(3000, selecting: true)
+        controller.browser.setViewed(true, for: first)
+        try await waitUntil { table.numberOfRows == 4 && table.selectedRowIndexes.isEmpty }
+        #expect(table === codeTable(host) && table.visibleRect.intersects(table.rect(ofRow: 3)))
+        controller.browser.setViewed(false, for: first)
+        try await waitUntil { table.numberOfRows == 5005 }
+        #expect(table.visibleRect.intersects(table.rect(ofRow: 0)))
+        func advance() throws {
+            let key = try #require(
+                NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [.command, .shift],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+            try #require(window.performKeyEquivalent(with: key))
+        }
+        try advance()
+        try await waitUntil { table.numberOfRows == 4 && controller.browser.current?.name == "Z.txt" }
+        try advance()
+        try await waitUntil { table.numberOfRows == 2 && controller.browser.viewedCount == 2 }
     }
 }

@@ -50,6 +50,12 @@ struct ReviewDiffTests {
         #expect(browser.nextBatch == nil && browser.previews.count == 5)
         #expect(browser.diff.sections.suffix(5).allSatisfy { $0.message == nil })
         #expect(browser.previews[files[0].id] == nil && browser.stats(for: files[0]) == patch.stats)
+
+        browser.setViewed(true, for: files[14].id)
+        browser.hideViewed = true
+        #expect(browser.selection == files[0].id && browser.nextBatch?.ids == [files[0].id])
+        browser.markViewedAndAdvance()
+        #expect(browser.selection == files[1].id && browser.nextBatch?.ids == [files[1].id])
     }
 
     @Test func filtersByStatusAndRemapsSelectionsAcrossSectionsAsPreviewsArrive() throws {
@@ -91,6 +97,78 @@ struct ReviewDiffTests {
         #expect(browser.current?.id == added.id && browser.diff.matches("new").count == 1)
         browser.query = ""
         #expect(browser.current?.id == added.id)
+    }
+
+    @Test func viewingAPatchFoldsOnlyThatVersionAndIsIndependentOfManualDisclosure() throws {
+        let staged = ReviewFile(group: .staged, change: "Modified", name: "editor.swift")
+        let unstaged = ReviewFile(group: .unstaged, change: "Modified", name: staged.name)
+        let other = ReviewFile(group: .unstaged, change: "Modified", name: staged.name)
+        let patch = try ReviewPatch(Data("before\n".utf8), Data("after\n".utf8))
+        var browser = ReviewFileBrowser()
+        browser.load([("client", [staged, unstaged]), ("server", [other])])
+        browser.apply([staged.id: patch, unstaged.id: patch, other.id: patch])
+        let original = browser.diff
+        let selection = IndexSet(original.matches("after"))
+        #expect(browser.fileCount == 2 && browser.changeCount == 3)
+        browser.setViewed(true, for: unstaged.id)
+        #expect(browser.viewed == [unstaged.id] && browser.viewedCount == 1)
+        #expect(browser.diff.sections.map(\.collapsed) == [true, false, false])
+        #expect(browser.diff.hunks.count == 2 && browser.diff.matches("after").count == 2)
+        #expect(browser.diff.remapSelection(selection, from: original) == IndexSet(browser.diff.matches("after")))
+
+        browser.jump(to: unstaged.id)
+        #expect(browser.viewedCount == 1 && browser.diff.matches("after").count == 3)
+        browser.toggleFile(unstaged.id)
+        browser.toggleFile(staged.id)
+        #expect(browser.viewed == [unstaged.id])
+        browser.setViewed(false, for: unstaged.id)
+        #expect(browser.diff.sections.map(\.collapsed) == [false, true, false])
+        #expect(browser.viewedCount == 0)
+
+        browser.setViewed(true, for: unstaged.id)
+        let edited = ReviewFile(group: .unstaged, change: "Modified", name: staged.name)
+        browser.load([("client", [staged, edited]), ("server", [other])])
+        // A recycled header can still reference the prior version.
+        browser.setViewed(true, for: unstaged.id)
+        #expect(browser.viewed.isEmpty && browser.viewedCount == 0)
+        #expect(browser.selection == edited.id && browser.nextBatch?.ids == [edited.id])
+    }
+
+    @Test func hideViewedKeepsFilteredProgressAndAdvancesThroughRemainingChanges() throws {
+        let files = (0..<5).map { ReviewFile(group: .unstaged, change: "Modified", name: "file\($0)") }
+        let extra = ReviewFile(group: .untracked, change: "Added", name: "extra")
+        var browser = ReviewFileBrowser()
+        browser.load([("project", files + [extra])])
+        browser.setViewed(true, for: files[2].id)
+        browser.setViewed(true, for: extra.id)
+        browser.group = .unstaged
+        #expect(browser.changeCount == 5 && browser.viewedCount == 1)
+        browser.jump(to: files[1].id)
+        browser.markViewedAndAdvance()
+        #expect(browser.selection == files[3].id)
+        #expect(browser.nextBatch?.ids == [files[0].id, files[3].id, files[4].id])
+        browser.track(files[2].id)
+        browser.hideViewed = true
+        #expect(browser.selection == files[3].id)
+        #expect(browser.matches.map(\.file.id) == [files[0].id, files[3].id, files[4].id])
+        #expect(browser.fileCount == 3 && browser.changeCount == 5 && browser.viewedCount == 2)
+        browser.setViewed(true, for: files[3].id)
+        #expect(browser.selection == files[4].id)
+        browser.markViewedAndAdvance()
+        #expect(browser.selection == files[0].id)
+        browser.setViewed(true, for: files[0].id)
+        #expect(browser.selection == nil && browser.diff.count == 0 && browser.nextBatch == nil)
+        #expect(browser.viewedCount == 5 && browser.changeCount == 5)
+        browser.query = "file3"
+        #expect(browser.changeCount == 1 && browser.viewedCount == 1)
+        browser.hideViewed = false
+        #expect(browser.selection == files[3].id && browser.diff.count == 1 && browser.nextBatch == nil)
+        let request = browser.loadRequest
+        browser.setViewed(false, for: files[3].id)
+        #expect(browser.loadRequest != request && browser.nextBatch?.ids == [files[3].id])
+        browser.query = ""
+        browser.group = nil
+        #expect(!browser.filtering && browser.changeCount == 6 && browser.viewedCount == 5)
     }
 
     @Test func referencesEscapeControlCharactersAndKeepRenameSidesAndSeparateRanges() throws {

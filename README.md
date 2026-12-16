@@ -420,6 +420,22 @@ Click a file to jump to it, or press **Option-Command-Up/Down**. Click its
 header to collapse it. Use the arrows in a file header for full context,
 **Option-Z** to toggle line wrapping, and **Command-F** to search the displayed code.
 
+### Work through a large review
+
+- Check **Viewed** in a file header to collapse that change. Uncheck it
+  to reopen it, or click the filename to take another look while keeping
+  the checkmark. You can also right-click a file in the sidebar.
+- Press **Shift-Command-Return** to mark the current change viewed and
+  jump to the next unviewed one. It wraps around to earlier changes you
+  skipped. On a checked file, the shortcut just moves on.
+- Turn on **Hide viewed** to keep only the remaining changes in the sidebar
+  and diff. The progress bar follows your path and status filters. Staged
+  and unstaged changes to the same file count separately.
+
+Review remembers checkmarks for the same session and checkout until you
+quit. If either side of a diff changes, it reappears unchecked on refresh.
+These marks stay local to Agent Workspace.
+
 ### Ask about a selection
 
 1. Click a line, drag over several lines or Shift-click to extend the range.

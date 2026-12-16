@@ -10,6 +10,8 @@ struct ReviewFileBrowser {
     private(set) var sections: [String: [Section]] = [:]
     private(set) var matches: [(root: String, file: ReviewFile)] = []
     private(set) var fileCount = 0
+    private(set) var viewed: Set<UUID> = []
+    private(set) var viewedCount = 0
     private(set) var diff = ReviewDiff()
     private(set) var selection: UUID?
     private(set) var navigation = UUID()
@@ -22,10 +24,17 @@ struct ReviewFileBrowser {
     private var expanded: Set<UUID> = []
     var query = "" { didSet { filter() } }
     var group: ReviewFile.Group? { didSet { filter() } }
-    var filtering: Bool { group != nil || !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var hideViewed = false { didSet { filter() } }
+    var hasPathOrStatusFilter: Bool { group != nil || !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var filtering: Bool { hideViewed || hasPathOrStatusFilter }
+
+    // Progress counts patches in the current path/status filter, including hidden ones.
+    // A partially staged path can have two independently reviewable changes.
+    var changeCount: Int { matches.count + (hideViewed ? viewedCount : 0) }
 
     var index: Int? { matches.firstIndex { $0.file.id == selection } }
     var current: ReviewFile? { index.map { matches[$0].file } }
+    var currentIsViewed: Bool { selection.map(viewed.contains) ?? false }
     var root: String? { index.map { matches[$0].root } }
 
     init(cacheBudget: Int = 64 * 1024 * 1024) {
@@ -48,14 +57,23 @@ struct ReviewFileBrowser {
     }
 
     func shows(_ root: String) -> Bool {
-        !filtering || sections[root]?.isEmpty == false
+        !hasPathOrStatusFilter || sections[root]?.isEmpty == false
     }
 
-    mutating func load(_ sources: [(root: String, files: [ReviewFile])]) {
+    mutating func clearFilters() {
+        if !query.isEmpty { query = "" }
+        if group != nil { group = nil }
+        if hideViewed { hideViewed = false }
+    }
+
+    mutating func load(_ sources: [(root: String, files: [ReviewFile])], restoring marks: Set<UUID> = []) {
         self.sources = sources
         let ids = Set(sources.flatMap { $0.files.map(\.id) })
         previews = previews.filter { ids.contains($0.key) }
         previewStats = previewStats.filter { ids.contains($0.key) }
+        viewed.formUnion(marks)
+        viewed.formIntersection(ids)
+        collapsed.formUnion(marks)
         collapsed.formIntersection(ids)
         expanded.formIntersection(ids)
         filter()
@@ -87,6 +105,39 @@ struct ReviewFileBrowser {
             if previews[id] == nil { loadRequest = UUID() }
         }
         rebuildDiff()
+    }
+
+    mutating func setViewed(_ value: Bool, for id: UUID) {
+        guard value != viewed.contains(id), matches.contains(where: { $0.file.id == id }) else { return }
+        if value {
+            viewed.insert(id)
+            collapsed.insert(id)
+        } else {
+            viewed.remove(id)
+            collapsed.remove(id)
+            if previews[id] == nil { loadRequest = UUID() }
+        }
+        if hideViewed {
+            filter()
+        } else {
+            viewedCount += value ? 1 : -1
+            rebuildDiff()
+        }
+    }
+
+    mutating func markViewedAndAdvance() {
+        guard let selection else { return }
+        setViewed(true, for: selection)
+        if !hideViewed, let nextUnviewed { jump(to: nextUnviewed) }
+    }
+
+    private var nextUnviewed: UUID? {
+        guard let index else { return nil }
+        for offset in 1..<matches.count {
+            let id = matches[(index + offset) % matches.count].file.id
+            if !viewed.contains(id) { return id }
+        }
+        return nil
     }
 
     mutating func toggleContext(_ id: UUID) {
@@ -157,22 +208,33 @@ struct ReviewFileBrowser {
 
     private mutating func filter() {
         let previous = index.map { matches[$0] }
+        // When hiding the current file, continue from here even if earlier files are still open.
+        let next = hideViewed && currentIsViewed ? nextUnviewed : nil
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
         sections = [:]
         matches = []
         fileCount = 0
+        viewedCount = 0
         for (root, files) in sources {
             let name = ReviewFile.display((root as NSString).lastPathComponent)
-            let filtered = files.filter {
-                (group == nil || group == $0.group)
-                    && (search.isEmpty || (name + "/" + $0.label).localizedCaseInsensitiveContains(search))
+            let filtered = files.filter { file in
+                guard group == nil || group == file.group,
+                    search.isEmpty || (name + "/" + file.label).localizedCaseInsensitiveContains(search)
+                else { return false }
+                if !viewed.contains(file.id) { return true }
+                viewedCount += 1
+                return !hideViewed
             }
             let groups = Self.group(filtered)
             sections[root] = groups
             for group in groups { matches.append(contentsOf: group.files.map { (root, $0) }) }
             fileCount += Set(filtered.map { Data($0.name.utf8) }).count
         }
-        if let previous,
+        if let next, matches.contains(where: { $0.file.id == next }) {
+            selection = next
+            collapsed.remove(next)
+            navigation = UUID()
+        } else if let previous,
             let same = matches.first(where: {
                 $0.root == previous.root && $0.file.group == previous.file.group
                     && $0.file.name.utf8.elementsEqual(previous.file.name.utf8)
@@ -182,7 +244,8 @@ struct ReviewFileBrowser {
         } else {
             selection = matches.first?.file.id
         }
-        viewport = nil
+        // Filtering invalidates row offsets, but a large review should stay in windowed loading mode.
+        if viewport != nil { viewport = index.map { $0..<($0 + 1) } }
         loadRequest = UUID()
         rebuildDiff()
     }
@@ -216,11 +279,11 @@ struct ReviewFileSidebar: View {
 
     var body: some View {
         let browser = controller.browser
-        let visible = controller.comparisons.filter { browser.shows($0.id) }
+        let visible = controller.comparisons.filter { $0.problem != nil || browser.shows($0.id) }
         let visit = controller.visit
         VStack(spacing: 0) {
             HStack {
-                Text("Files changed").font(.headline)
+                Text(browser.hideViewed ? "Files left" : "Files changed").font(.headline)
                 Text("\(browser.fileCount)").font(.caption.monospacedDigit().weight(.medium))
                     .padding(.horizontal, 6).padding(.vertical, 2).background(.quaternary, in: Capsule())
                 Spacer(minLength: 2)
@@ -259,6 +322,9 @@ struct ReviewFileSidebar: View {
                 .font(.caption).padding(.horizontal, 8).padding(.vertical, 4)
                 .background(Color.accentColor.opacity(0.14), in: Capsule())
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.bottom, 10)
+            }
+            if browser.changeCount > 0 || browser.hideViewed {
+                reviewProgress
             }
             Divider()
             ScrollViewReader { list in
@@ -316,6 +382,28 @@ struct ReviewFileSidebar: View {
             .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 14).frame(height: 38)
         }
         .background(.bar)
+    }
+
+    private var reviewProgress: some View {
+        let browser = controller.browser
+        return VStack(spacing: 6) {
+            HStack(spacing: 4) {
+                ViewThatFits(in: .horizontal) {
+                    Text("\(browser.viewedCount) of \(browser.changeCount) viewed")
+                    Text("\(browser.viewedCount)/\(browser.changeCount)")
+                }
+                .font(.caption.monospacedDigit().weight(.medium))
+                .accessibilityLabel("\(browser.viewedCount) of \(browser.changeCount) changes viewed")
+                .help("Staged and unstaged changes count separately. Progress follows your file filters.")
+                Spacer(minLength: 0)
+                Toggle("Hide viewed", isOn: $controller.browser.hideViewed)
+                    .toggleStyle(.checkbox).controlSize(.small).fixedSize()
+                    .help("Show only unviewed changes in the file list and diff")
+            }
+            ProgressView(value: Double(browser.viewedCount), total: Double(max(1, browser.changeCount)))
+                .progressViewStyle(.linear).controlSize(.small).accessibilityHidden(true)
+        }
+        .padding(.horizontal, 14).padding(.bottom, 10)
     }
 
     private func repositoryMenu(visit: UUID) -> some View {
@@ -408,10 +496,12 @@ struct ReviewFileSidebar: View {
     private func fileRow(_ file: ReviewFile) -> some View {
         let name = file.name as NSString
         let parent = name.deletingLastPathComponent
+        let viewed = controller.browser.viewed.contains(file.id)
         return HStack(spacing: 8) {
-            icon(file).frame(width: 15)
+            icon(file, viewed: viewed).frame(width: 15)
             VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: ReviewFile.display(name.lastPathComponent)).fontWeight(.medium).foregroundStyle(.primary)
+                Text(verbatim: ReviewFile.display(name.lastPathComponent)).fontWeight(.medium)
+                    .foregroundStyle(viewed ? .secondary : .primary)
                 if let old = file.oldName {
                     Text(verbatim: "from " + ReviewFile.display(old)).font(.caption).foregroundStyle(.secondary)
                 } else if !parent.isEmpty {
@@ -424,12 +514,20 @@ struct ReviewFileSidebar: View {
         }
         .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
+        .accessibilityValue(viewed ? "Viewed" : "Not viewed")
         .help("\(file.change): \(file.label)")
+        .contextMenu {
+            Button(viewed ? "Mark as Unviewed" : "Mark as Viewed") {
+                controller.browser.setViewed(!viewed, for: file.id)
+            }
+        }
     }
 
-    @ViewBuilder private func icon(_ file: ReviewFile) -> some View {
+    @ViewBuilder private func icon(_ file: ReviewFile, viewed: Bool) -> some View {
         if file.problem != nil {
             Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+        } else if viewed {
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.accentColor)
         } else if file.oldName != nil {
             Image(systemName: "arrow.right").foregroundStyle(.purple)
         } else if file.before == nil {

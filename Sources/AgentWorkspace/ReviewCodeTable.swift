@@ -165,7 +165,14 @@ struct ReviewCodeTable: NSViewRepresentable {
                 table.deselectAll(nil)
                 if let target { table.scroll(table.rect(ofRow: target.header).origin) }
             } else if let row = next.diff.remap(first, from: old.diff) {
-                table.scroll(NSPoint(x: origin.x, y: max(0, table.rect(ofRow: row).minY + offset)))
+                // A wrapped line can be taller than the window. Its offset would skip
+                // past the entire next file when the pinned header collapses this one.
+                let rect = table.rect(ofRow: row)
+                let becameHeader =
+                    next.diff.section(at: row)?.header == row
+                    && old.diff.section(at: first)?.header != first
+                let inset = becameHeader || offset >= rect.height ? 0 : offset
+                table.scroll(NSPoint(x: origin.x, y: max(0, rect.minY + inset)))
             } else if let target {
                 table.scroll(table.rect(ofRow: target.header).origin)
             }
@@ -369,27 +376,41 @@ private struct ReviewFileHeader: View {
         let repo = controller.comparisons.first { $0.id == section.root }
         let prefix = controller.comparisons.count > 1 ? repo.map { controller.label(for: $0.checkout) + " / " } ?? "" : ""
         let path = prefix + file.label
-        HStack(spacing: 9) {
+        let name = Text(verbatim: path).font(.callout.monospaced().weight(.medium))
+            .lineLimit(1).truncationMode(.head)
+        let status = Text(file.group.rawValue).font(.caption2.weight(.medium))
+            .foregroundStyle(.secondary).fixedSize()
+            .padding(.vertical, 2).padding(.horizontal, 6)
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
+            .help(file.group.explanation)
+        HStack(spacing: 8) {
             Button {
                 controller.browser.toggleFile(file.id)
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: section.collapsed ? "chevron.right" : "chevron.down")
                         .font(.caption.weight(.semibold)).foregroundStyle(.secondary).frame(width: 12)
-                    Text(verbatim: path).font(.callout.monospaced().weight(.medium))
-                        .lineLimit(1).truncationMode(.middle)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            name
+                            status
+                            Spacer(minLength: 0)
+                            if let stats = section.stats { ReviewLineCounts(stats: stats) }
+                        }
+                        VStack(alignment: .leading, spacing: 1) {
+                            name
+                            HStack(spacing: 8) {
+                                status
+                                if let stats = section.stats { ReviewLineCounts(stats: stats) }
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain).help(path)
             .accessibilityValue(section.collapsed ? "Collapsed" : "Expanded")
-            Text(file.group.rawValue).font(.caption2.weight(.medium))
-                .foregroundStyle(.secondary).fixedSize()
-                .padding(.vertical, 2).padding(.horizontal, 6)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
-                .help(file.group.explanation)
-            Spacer(minLength: 0)
-            if let stats = section.stats { ReviewLineCounts(stats: stats) }
             if section.canExpand && !section.collapsed {
                 Button("Full context", systemImage: section.expanded
                     ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
@@ -407,6 +428,15 @@ private struct ReviewFileHeader: View {
                     }
                     .font(.callout.monospaced()).textSelection(.enabled).padding().frame(width: 460)
                 }
+            Toggle(
+                "Viewed",
+                isOn: Binding(
+                    get: { controller.browser.viewed.contains(file.id) },
+                    set: { controller.browser.setViewed($0, for: file.id) })
+            )
+            .toggleStyle(.checkbox).controlSize(.small).fixedSize()
+            .accessibilityLabel(Text(verbatim: "Viewed, \(file.group.rawValue) \(path)"))
+            .help("Check to collapse this change. Uncheck to reopen it.")
         }
         .buttonStyle(.borderless).labelStyle(.iconOnly).padding(.horizontal, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

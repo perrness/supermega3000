@@ -161,6 +161,16 @@ and load a window around the selected file. Keep the visible files and
 two neighbors on each side of the selection, even if they exceed that
 target. Retain line counts for evicted files. The cache is per visit.
 
+**Viewed** marks apply to individual changes. Checking a file collapses
+it, and disclosing it again leaves the mark intact. Path and status
+filters set the scope for progress before **Hide viewed** removes marked
+changes from navigation and the diff. To resume a review, the controller
+keeps only marked file metadata in memory by context and checkout.
+Restore marks on the same branch (or the same detached HEAD) only when
+the group, exact path bytes, rename source, change type, modes and both
+versions match. Entries with a comparison error have no restorable mark.
+No patches or marks are written to disk.
+
 `ReviewDiff` indexes file sections, hunk offsets and original line numbers.
 A single `NSTableView` reuses visible rows. File headers float during
 scrolling. Sidebar jumps and scroll tracking are separate, so highlighting

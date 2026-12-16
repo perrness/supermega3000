@@ -70,6 +70,8 @@ struct ReviewView: View {
             }
             Spacer(minLength: 0)
             if let index = browser.index {
+                let viewed = browser.currentIsViewed
+                let action = viewed ? "Next unviewed change" : "Mark viewed and go to next unviewed change"
                 HStack(spacing: 6) {
                     Button("Previous file", systemImage: "chevron.left") { controller.browser.step(-1) }
                         .keyboardShortcut(.upArrow, modifiers: [.option, .command])
@@ -78,6 +80,12 @@ struct ReviewView: View {
                     Button("Next file", systemImage: "chevron.right") { controller.browser.step(1) }
                         .keyboardShortcut(.downArrow, modifiers: [.option, .command])
                         .disabled(index + 1 == browser.matches.count).help("Next file (⌥⌘↓)")
+                    Button(action, systemImage: viewed ? "arrow.right.circle" : "checkmark.circle") {
+                        controller.browser.markViewedAndAdvance()
+                    }
+                    .keyboardShortcut(.return, modifiers: [.shift, .command])
+                    .disabled(browser.viewedCount == browser.changeCount)
+                    .help("\(action) (⇧⌘↩)")
                 }
                 Divider().frame(height: 16)
                 Button("Wrap lines", systemImage: "return") { wrap.toggle() }
@@ -134,14 +142,19 @@ struct ReviewView: View {
             ContentUnavailableView(
                 "Cannot read changes", systemImage: "exclamationmark.triangle",
                 description: Text(verbatim: problem))
+        } else if browser.hideViewed && browser.viewedCount > 0 {
+            ContentUnavailableView {
+                Label(
+                    browser.hasPathOrStatusFilter ? "All matching changes viewed" : "All changes viewed",
+                    systemImage: "checkmark.circle")
+            } actions: {
+                Button("Show viewed changes") { controller.browser.hideViewed = false }
+            }
         } else if browser.filtering && controller.comparisons.contains(where: { $0.snapshot?.files.isEmpty == false }) {
             ContentUnavailableView {
                 Label("No matching files", systemImage: "magnifyingglass")
             } actions: {
-                Button("Clear filters") {
-                    controller.browser.query = ""
-                    controller.browser.group = nil
-                }
+                Button("Clear filters") { controller.browser.clearFilters() }
             }
         } else {
             ContentUnavailableView {
