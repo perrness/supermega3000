@@ -18,6 +18,7 @@ struct WorkspaceView: View {
     let jira: JiraController
     let workflows: WorkflowController
     let reviews: ReviewController
+    @Binding var theme: WorkspaceTheme
     @Environment(\.scenePhase) private var scenePhase
     @ViewState private var confirmation: Confirmation?
     @ViewState private var showIssue = false
@@ -78,6 +79,8 @@ struct WorkspaceView: View {
                 }
             }
             .navigationSplitViewColumnWidth(min: 220, ideal: 280, max: 380)
+            .scrollContentBackground(theme.palette == nil ? .automatic : .hidden)
+            .background { theme.palette?.base }
             .toolbar {
                 if !reviewing {
                     Button("Refresh Sessions", systemImage: "arrow.clockwise") { Task { await terminal.refresh() } }
@@ -88,6 +91,7 @@ struct WorkspaceView: View {
         } detail: {
             WorkspaceSplitView(selection: showWorkflow ? terminal.task : nil, terminal: terminalPane) { task in
                 WorkflowInspector(controller: workflows, terminal: terminal, jira: jira, github: github, task: task)
+                    .background { theme.palette?.base }
             }
             // Keep the WebKit display and PTY alive at their existing size behind Review.
             .opacity(reviewing ? 0 : 1)
@@ -110,8 +114,18 @@ struct WorkspaceView: View {
                     Button("Review", systemImage: "doc.text.magnifyingglass") { reviewing = true }
                         .labelStyle(.titleAndIcon).help("Review the current checkout against local main")
                 }
+                Menu {
+                    ThemePicker(selection: $theme)
+                } label: {
+                    Label("Themes", systemImage: "paintpalette").labelStyle(.iconOnly)
+                }
+                .help("Theme: \(theme.title)")
+                .accessibilityValue(theme.title)
             }
         }
+        .environment(\.workspaceTheme, theme)
+        .preferredColorScheme(theme.colorScheme)
+        .tint(theme.palette?.accent)
         .task { await terminal.refresh() }
         .task(id: terminal.observedSessions) {
             guard !terminal.observedSessions.isEmpty else { return }
@@ -228,6 +242,7 @@ struct WorkspaceView: View {
             .disabled(terminal.operation != nil)
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
+            .background { theme.palette?.banner }
             Divider()
             if let session = terminal.selected, session.program != .shell {
                 AgentActivityView(session: session, reading: terminal.reading(session))
@@ -292,6 +307,7 @@ struct WorkspaceView: View {
             Divider()
             statusBar(narrow: narrow)
         }
+        .background { theme.palette?.base }
     }
 
     private var taskTitle: String {
@@ -559,7 +575,7 @@ struct WorkspaceView: View {
         .multilineTextAlignment(.center)
         .padding(.horizontal, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.background)
+        .background { WorkspaceCanvas() }
     }
 
     private func statusBar(narrow: Bool) -> some View {

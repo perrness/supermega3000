@@ -9,6 +9,12 @@ enum Assets {
 
 @MainActor
 final class TerminalDisplay: WKWebView {
+    var theme = WorkspaceTheme.system {
+        didSet {
+            if theme != oldValue && url != nil && !isLoading { applyAppearance() }
+        }
+    }
+
     func loadTerminal() {
         guard let page = Assets.page else { return }
         loadFileURL(page, allowingReadAccessTo: page.deletingLastPathComponent())
@@ -16,12 +22,19 @@ final class TerminalDisplay: WKWebView {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        if url != nil && !isLoading { applyAppearance() }
+        if theme == .system && url != nil && !isLoading { applyAppearance() }
     }
 
     func applyAppearance(onFailure: (() -> Void)? = nil) {
-        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        callAsyncJavaScript("setTerminalTheme(dark)", arguments: ["dark": dark], in: nil, in: .page) { result in
+        let resolved: WorkspaceTheme
+        if theme == .system {
+            resolved = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .dark : .light
+        } else {
+            resolved = theme
+        }
+        callAsyncJavaScript(
+            "setTerminalTheme(themeName)", arguments: ["themeName": resolved.rawValue], in: nil, in: .page
+        ) { result in
             if case .failure = result { onFailure?() }
         }
     }
@@ -69,6 +82,7 @@ struct TerminalView: NSViewRepresentable {
     let terminal: TerminalController
     let connectionID: UUID
     let reviewing: Bool
+    @Environment(\.workspaceTheme) private var theme
 
     func makeCoordinator() -> Coordinator { Coordinator(terminal, connectionID) }
 
@@ -80,11 +94,13 @@ struct TerminalView: NSViewRepresentable {
         display.navigationDelegate = context.coordinator
         guard connectionID == terminal.connectionID else { return display }
         terminal.display = display
+        display.theme = theme
         display.loadTerminal()
         return display
     }
 
     func updateNSView(_ view: TerminalDisplay, context: Context) {
+        view.theme = theme
         guard view.isHidden != reviewing else { return }
         if reviewing, let responder = view.window?.firstResponder as? NSView, responder.isDescendant(of: view) {
             view.window?.makeFirstResponder(nil)

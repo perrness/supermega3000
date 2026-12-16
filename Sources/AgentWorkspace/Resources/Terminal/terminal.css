@@ -2,14 +2,43 @@
     color-scheme: light;
     --background: #ffffff;
     --foreground: #202328;
+    --cursor: var(--foreground);
     --selection: #b9d9fc;
 }
 
-:root.dark {
+:root[data-theme="dark"] {
     color-scheme: dark;
     --background: #1c1d20;
     --foreground: #e6e7eb;
     --selection: #365777;
+}
+
+:root[data-theme="christmas"] {
+    color-scheme: dark;
+    --background: #0a1f1a;
+    --foreground: #fff5dd;
+    --cursor: var(--yellow);
+    --selection: #713747;
+    --red: #ff7785;
+    --green: #76e5a6;
+    --yellow: #ffcc66;
+    --blue: #95caff;
+    --magenta: #f5a2d0;
+    --cyan: #86e3d4;
+}
+
+:root[data-theme="gta6"] {
+    color-scheme: dark;
+    --background: #1a0f2e;
+    --foreground: #fff1ff;
+    --cursor: var(--cyan);
+    --selection: #633276;
+    --red: #ff776d;
+    --green: #51efb1;
+    --yellow: #ffb477;
+    --blue: #94aaff;
+    --magenta: #ff72d4;
+    --cyan: #59f0e8;
 }
 
 body {

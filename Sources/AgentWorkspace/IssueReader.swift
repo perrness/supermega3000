@@ -56,7 +56,7 @@ struct IssueReader<Content: View>: View {
             .frame(maxWidth: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.background)
+        .background { WorkspaceCanvas() }
         .id(issue)
     }
 }

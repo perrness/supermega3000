@@ -14,17 +14,21 @@ enum WorkspaceMain {
 
 struct AgentWorkspaceApp: App {
     @NSApplicationDelegateAdaptor(WorkspaceDelegate.self) private var delegate
+    @AppStorage("workspaceTheme") private var theme = WorkspaceTheme.system
 
     var body: some Scene {
         Window("Agent Workspace", id: "workspace") {
             WorkspaceView(
                 terminal: delegate.terminal, jira: delegate.jira, workflows: delegate.workflows,
-                reviews: delegate.reviews)
+                reviews: delegate.reviews, theme: $theme)
         }
         .defaultSize(width: 1120, height: 720)
         .windowResizability(.contentMinSize)
         .commands {
             SidebarCommands()
+            CommandMenu("Themes") {
+                ThemePicker(selection: $theme)
+            }
             CommandGroup(replacing: .pasteboard) {
                 Button("Cut") { delegate.edit(#selector(NSText.cut(_:)), in: NSApp.keyWindow) }
                     .keyboardShortcut("x")

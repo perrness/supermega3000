@@ -5,13 +5,18 @@ const send = message => window.webkit.messageHandlers.terminal.postMessage(messa
 function theme() {
     const style = getComputedStyle(document.documentElement);
     const color = key => style.getPropertyValue(key).trim();
-    return {
+    const palette = {
         foreground: color("--foreground"),
         background: color("--background"),
-        cursor: color("--foreground"),
+        cursor: color("--cursor"),
         cursorAccent: color("--background"),
         selectionBackground: color("--selection"),
     };
+    for (const name of ["red", "green", "yellow", "blue", "magenta", "cyan"]) {
+        const value = color(`--${name}`);
+        if (value) palette[name] = value;
+    }
+    return palette;
 }
 
 const term = new Terminal({
@@ -51,8 +56,8 @@ function fitTerminal() {
 new ResizeObserver(fitTerminal).observe(container);
 document.fonts.ready.then(fitTerminal);
 
-function setTerminalTheme(dark) {
-    document.documentElement.classList.toggle("dark", dark);
+function setTerminalTheme(themeName) {
+    document.documentElement.dataset.theme = themeName;
     term.options.theme = theme();
 }
 

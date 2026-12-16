@@ -1,5 +1,6 @@
 import SwiftUI
 import Testing
+import WebKit
 
 @testable import AgentWorkspace
 
@@ -94,5 +95,47 @@ struct WorkspaceSplitViewTests {
                 #expect(original.frame.width == width)
             }
         }
+    }
+
+    @Test func switchingThemesPreservesTerminalOutputEvenBehindReview() async throws {
+        _ = NSApplication.shared
+        let terminal = TerminalController()
+        func pane(_ theme: WorkspaceTheme, reviewing: Bool = false) -> some View {
+            TerminalView(terminal: terminal, connectionID: terminal.connectionID, reviewing: reviewing)
+                .environment(\.workspaceTheme, theme)
+        }
+
+        let host = NSHostingView(rootView: pane(.light))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+            styleMask: [.titled], backing: .buffered, defer: true)
+        window.contentView = host
+        defer { window.contentView = nil }
+        window.layoutIfNeeded()
+        host.layoutSubtreeIfNeeded()
+        try await waitUntil { terminal.size != nil && terminal.display?.isLoading == false }
+        let display = try #require(terminal.display)
+        try await display.render(Data("keep this line".utf8))
+
+        func background(_ theme: WorkspaceTheme, reviewing: Bool = false) async throws -> String {
+            host.rootView = pane(theme, reviewing: reviewing)
+            host.layoutSubtreeIfNeeded()
+            try await waitUntil { display.theme == theme && display.isHidden == reviewing }
+            let color = try await display.evaluateJavaScript("term.options.theme.background")
+            return try #require(color as? String)
+        }
+
+        let light = try await background(.light)
+        let dark = try await background(.dark)
+        let christmas = try await background(.christmas, reviewing: true)
+        let sunset = try await background(.gta6, reviewing: true)
+        #expect(Set([light, dark, christmas, sunset]).count == 4)
+        display.appearance = NSAppearance(named: .darkAqua)
+        #expect(try await background(.system) == dark)
+        display.appearance = NSAppearance(named: .aqua)
+        #expect(try await background(.system) == light)
+        #expect(terminal.display === display)
+        let line = try await display.evaluateJavaScript("term.buffer.active.getLine(0).translateToString(true)")
+        #expect(line as? String == "keep this line")
     }
 }

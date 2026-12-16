@@ -12,6 +12,7 @@ struct ReviewView: View {
     let context: ReviewContext
     @Binding var area: ReviewArea
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.workspaceTheme) private var theme
     @ViewState private var discard = false
     @ViewState private var recovered: ReviewDraft?
     @ViewState private var details = false
@@ -68,7 +69,7 @@ struct ReviewView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(.background)
+        .background { WorkspaceCanvas() }
         .task(id: context) {
             area = .changes
             await controller.open(context)
@@ -154,7 +155,9 @@ struct ReviewView: View {
             }
             .keyboardShortcut("r").help("Read the latest local changes against main (⌘R)")
         }
-        .controlSize(.small).padding(12).background(.bar).disabled(controller.busy)
+        .controlSize(.small).padding(12)
+        .background { theme.palette?.banner }
+        .background(.bar).disabled(controller.busy)
     }
 
     @ViewBuilder private var unavailable: some View {

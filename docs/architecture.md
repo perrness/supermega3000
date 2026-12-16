@@ -721,9 +721,11 @@ source or HTML. xterm decodes the byte stream across chunk boundaries. Bound
 outstanding output using its write callback. Pass keystrokes, paste and
 terminal responses back to the PTY, including binary mouse reports. Only
 user-initiated copy/paste accesses the system pasteboard. tmux's clipboard
-integration is off. `TerminalDisplay` explicitly sends AppKit's effective
-appearance to the page; WebKit media queries alone did not follow a window's
-dark appearance override during testing.
+integration is off. `TerminalDisplay` sends the selected theme to the page
+on load and updates xterm's palette in place, including behind Review.
+For System it resolves AppKit's effective appearance explicitly; WebKit
+media queries alone did not follow a window's dark appearance override
+during testing.
 
 This local developer app is not App Sandbox isolation. Commands have the
 user's normal permissions and macOS privacy controls still apply. Select

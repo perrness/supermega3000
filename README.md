@@ -43,6 +43,13 @@ for tmux and the agents on its inherited PATH, then in `~/.local/bin`,
 files to find tools or launch agents. If a CLI needs your shell setup,
 run it from a **Shell** session instead.
 
+## Choose a theme
+
+Use **Themes** in the menu bar or the palette button in the toolbar to pick
+**Light**, **Dark**, **Christmas** or **GTA 6 Vibes**. **System** (the default)
+follows macOS. The workspace and terminal update without restarting the
+session, and the app remembers your choice across launches.
+
 ## Choose a repository
 
 Press **Command-O** or use the folder button at the top of the sidebar.
