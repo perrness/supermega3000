@@ -45,6 +45,8 @@ final class TerminalController {
     var latestFromOrigin = false
     private(set) var task: WorkspaceTask = .explore
     private(set) var sessions: [WorkspaceSession] = []
+    private(set) var sessionBranches: [UUID: String] = [:]
+    @ObservationIgnored private var branchRead: Task<Void, Never>?
     private var activity: [UUID: AgentReading] = [:]
     private(set) var panes = [TerminalPane()]
     private(set) var activeIndex = 0
@@ -109,9 +111,7 @@ final class TerminalController {
     }
 
     var workspace: ManagedWorktree? {
-        if let selected, let id = selected.worktreeID {
-            return catalog.worktrees.first { $0.id == id && $0.matches(selected.task) }
-        }
+        if let selected { return catalog.workspace(for: selected) }
         guard repository != nil else { return nil }
         return catalog.workspace(for: task, in: repository)
     }
@@ -187,6 +187,7 @@ final class TerminalController {
     func applyCatalog(_ saved: WorkspaceCatalog) {
         catalogRequest = nil
         catalog = saved
+        refreshSessionBranches()
         catalogLoaded = true
         catalogError = nil
         // A catalog reload must never move a live session or replace a more recent selection.
@@ -307,6 +308,7 @@ final class TerminalController {
             notice = nil
         }
         await refreshCheckout()
+        refreshSessionBranches()
         if operationIndex == activeIndex { gitNotice = notice }
         operation = nil
     }
@@ -354,6 +356,7 @@ final class TerminalController {
                 observedSince[old.id] = Date()
             }
             sessions = live
+            refreshSessionBranches()
         } catch {
             if request == refreshID {
                 errorMessage = error.localizedDescription
@@ -362,6 +365,18 @@ final class TerminalController {
                     observedSince[session.id] = Date()
                 }
             }
+        }
+    }
+
+    private func refreshSessionBranches() {
+        branchRead?.cancel()
+        guard !sessions.isEmpty else {
+            sessionBranches = [:]
+            return
+        }
+        branchRead = Task(priority: .utility) { [weak self, manager, sessions, catalog] in
+            let labels = await manager.sessionBranches(sessions, in: catalog)
+            if !Task.isCancelled { self?.sessionBranches = labels }
         }
     }
 
@@ -622,6 +637,7 @@ final class TerminalController {
                 if case .branch = request.plan { await refreshCheckout() }
             }
             sessions.append(live)
+            refreshSessionBranches()
             if panes.indices.contains(destination) { show(live, at: destination) }
             operation = nil
         } catch {
@@ -650,6 +666,7 @@ final class TerminalController {
                 replacePane(at: index, with: TerminalPane())
             }
             remove(session)
+            refreshSessionBranches()
             operation = nil
         } catch {
             operation = nil

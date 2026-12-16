@@ -5,6 +5,68 @@ import Testing
 
 @MainActor
 struct SidebarTasksTests {
+    @Test func runningSessionsUseIssueKeysFromTheMatchingProvider() throws {
+        let repo = try #require(GitHubRepository(remote: "https://github.com/team/app"))
+        let other = try #require(GitHubRepository(remote: "https://github.com/another/app"))
+        let issue = GitHubIssue(repository: repo, number: 42, title: "Test", body: "")
+        let assignment = JiraIssue(
+            id: WorkspaceTask(cloudID: UUID(), issueID: 42), number: 42, key: "DEV-7",
+            summary: "Test", status: "Open", project: nil)
+        let checkout = try #require(WorkspaceTask(metadata: "repo-v1-" + String(repeating: "a", count: 64)))
+        func key(_ task: WorkspaceTask) -> String? {
+            task.scoped(to: checkout).issueKey(jira: [assignment], github: [issue])
+        }
+        #expect(key(issue.id) == "#42")
+        #expect(key(assignment.id) == "DEV-7")
+        #expect(key(WorkspaceTask(github: other, number: 42)) == nil)
+        #expect(key(WorkspaceTask(cloudID: UUID(), issueID: 42)) == nil)
+        #expect(key(.explore) == nil)
+        #expect(issue.id.issueKey(jira: [], github: []) == nil)
+    }
+
+    @Test(.enabled(if: PrivateTmux.available))
+    func sessionBranchesFollowEachCheckoutAndMissingFoldersDoNotBlockResume() async throws {
+        let fixture = try GitFixture()
+        let other = try GitFixture()
+        let tmux = try PrivateTmux()
+        defer { tmux.cleanup() }
+        let manager = fixture.manager(environment: tmux.environment)
+        let tree = try await fixture.create(.change)
+        let terminal = TerminalController(manager: manager)
+        defer { terminal.detachAll() }
+        let plan = LaunchPlan.checkout(tree.repository)
+        let main = try await manager.start(task: tree.task, program: .shell, plan: plan, size: tmux.size)
+        let shared = try await manager.start(task: tree.task, program: .shell, plan: plan, size: tmux.size)
+        let linked = try await manager.start(task: tree.task, program: .shell, plan: .saved(tree), size: tmux.size)
+        try other.git("switch", "-qc", "feature/other")
+        await terminal.selectRepository(at: other.repository)
+        let repo = try #require(terminal.repository)
+        let separate = try await manager.start(
+            task: WorkspaceTask(repository: repo), program: .shell, plan: .checkout(repo), size: tmux.size)
+        await terminal.refresh()
+        try await waitUntil { terminal.sessionBranches.count == 4 }
+        #expect(terminal.sessionBranches[main.id] == "main")
+        #expect(terminal.sessionBranches[shared.id] == "main")
+        #expect(terminal.sessionBranches[linked.id] == tree.branch)
+        #expect(terminal.sessionBranches[separate.id] == "feature/other")
+        terminal.resume(main)
+        #expect(terminal.workspace == nil)
+        terminal.resume(linked)
+        #expect(terminal.workspace == tree)
+
+        try fixture.git("switch", "-qc", "feature/shared")
+        try fixture.git("switch", "-q", "--detach", at: tree.url)
+        try FileManager.default.moveItem(at: other.repository, to: other.root.appendingPathComponent("moved"))
+        await terminal.refresh()
+        try await waitUntil { terminal.sessionBranches[linked.id] == "Detached HEAD" }
+        #expect(terminal.sessionBranches[main.id] == "feature/shared")
+        #expect(terminal.sessionBranches[shared.id] == "feature/shared")
+        #expect(terminal.sessionBranches[separate.id] == nil)
+        terminal.resume(separate)
+        await terminal.connect(terminal.connectionID, size: tmux.size) { _ in }
+        #expect(terminal.selectedID == separate.id && terminal.phase == .attached)
+    }
+
     @Test func hiddenIssuesFollowTheirProviderAndLocalTasksStayInTheirCheckout() throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))

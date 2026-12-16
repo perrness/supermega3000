@@ -68,7 +68,10 @@ never starts an agent or changes a branch.
   for the new checkout. GitHub issues follow the selected repo.
 - **Running sessions** appears just below the repository picker whenever
   a session is open. It lists attached and detached sessions across all
-  repositories. Select a row to resume the process in its original repository.
+  repositories. Each row shows the repository, the branch when Git can read
+  it, and the GitHub number or Jira key when the issue is loaded. Hover over
+  the repository for the full session path. **Refresh Sessions** (Command-R)
+  updates branch names after external changes.
   A pin shows the [workflow stage](#use-a-workflow-optional) you marked for that session.
   Switching repos opens launch controls in an empty pane or replaces the
   selected display. The previous process keeps running.
@@ -156,10 +159,10 @@ If Keychain access fails, unlock the login keychain and retry. If needed,
 quit and remove only `local.agentworkspace.app.jira-cloud.v1` for this
 connection in Keychain Access. A failed disconnect isn't a confirmed deletion.
 
-There is no offline issue cache. **Running sessions** lists live sessions
-by program and short ID when issues are filtered out, reassigned, inaccessible
-or offline, including after relaunch or disconnect. Select the session, not
-**Start**, to return to the existing process. Refresh issues when access returns.
+There is no offline issue cache. Searching the issue lists keeps loaded
+issue keys in **Running sessions**. When an issue is no longer available,
+use the session name and short ID to return to the process. Refresh issues
+when access returns.
 
 ## Choose how to start
 
@@ -248,9 +251,10 @@ choose another repository or resume an existing session.
 2. Select the same or another task to open launch controls again. Each
    session has a row with a short ID and connection state. A task can have
    several live sessions.
-3. Select a **session row** to switch to that running process. **Detach**
-   disconnects just the app; **Resume** reconnects. Switching, closing the
-   window, quitting and losing the display leave the pane running.
+3. Select a **session row** to switch to that running process. The toolbar
+   shows the session folder. Open **Issue Details** there to read the issue
+   or use **Manage Worktree** to inspect a linked checkout. Switching,
+   closing the window, quitting and losing the display leave the pane running.
 4. Reopen the app and select a discovered session to return to it. Use
    **Refresh Sessions** (Command-R) to reconcile external changes. The app
    also checks when it becomes active and when a client exits. It never
@@ -262,10 +266,14 @@ Type a name and press Return. Escape cancels; **Use Default** restores the
 program name. You can rename a detached session without switching to it.
 The name stays with that pane when you quit and reopen the app.
 
-**Stop** ends only the selected session, for *all* connected terminals.
-**Restart** checks the original folder, shell and tools first, then ends that
-session and starts a fresh process with a new ID. It does not resume a CLI
-conversation. Both actions require confirmation. If a folder or CLI has gone
+Right-click the selected row in **Running sessions** to **Detach** or
+**Restart**. Detach disconnects just the app. **Resume** reconnects.
+Restart checks the original folder, shell and tools first, then ends the
+session and starts a fresh process with a new ID. Agent conversations do
+not resume on restart.
+
+**Stop** in the toolbar ends only the selected session, for *all* connected
+terminals. Stop and Restart require confirmation. If a folder or CLI has gone
 away you can still attach to a running session with tmux. Detached processes
 use resources until they exit or are stopped. Sessions do not survive reboot.
 
@@ -286,9 +294,8 @@ Choose **2**, **3** or **4** beside the toggle. Two panes stack when the
 terminal is narrow. Drag a divider to resize panes or double-click to reset it.
 
 - Click a terminal to type there. The outline marks the selected pane.
-  The sidebar shows the matching pane number. Session controls, Workflow
-  and Review follow that selection. Use the info button for activity,
-  worktree or issue details.
+  The sidebar shows the matching pane number. The toolbar, Workflow
+  and Review follow that selection.
 - Use the **⇄** menu in a pane header to pick another session, swap with
   an open pane or choose **New Session**. Selecting a sidebar row focuses
   its open pane, fills an empty pane or replaces the selected session.
@@ -303,8 +310,8 @@ terminal is narrow. Drag a divider to resize panes or double-click to reset it.
 Choose **Codex** or **GitHub Copilot**, check **Observe activity**, then
 **Start**. This applies to one launch. Shell and earlier sessions are
 unchanged. The sidebar shows connection and activity separately. A detached
-agent can still be working. Hover over a report or open **Activity Details**
-in the selected workspace for the source, time and limitations.
+agent can still be working. Click or hover over its activity badge in
+**Running sessions** for the source, time and limitations of the report.
 
 **Running sessions** shows the status of the current turn.
 

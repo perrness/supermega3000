@@ -220,7 +220,12 @@ and clears any GitHub selection.
 
 The sidebar lists each live pane once by session ID under **Running sessions**,
 above the issue and task lists. Sessions remain reachable across repositories,
-filters, missing issues and legacy IDs.
+filters, missing issues and legacy IDs. Session rows resolve issue keys from
+the loaded provider lists before search and status filters. Branch labels
+come from Git's worktree list, grouped by saved repository and matched by
+the session's launch directory. A linked checkout must also match its saved
+worktree ID and task. The read runs outside the tmux actor and a later
+refresh supersedes earlier results. Missing labels never block attachment.
 Resuming resolves the saved checkout identity from the catalog when possible.
 Attachment is independent of Git, provider access and checkout availability.
 **Other worktrees** and **Saved tasks** show unlisted work in this repo.

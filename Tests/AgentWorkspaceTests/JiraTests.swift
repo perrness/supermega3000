@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 
 @testable import AgentWorkspace
@@ -76,6 +77,68 @@ private final class Gate {
 }
 
 struct JiraTests {
+    @Test(.enabled(if: PrivateTmux.available))
+    @MainActor func issueAgentInAWorktreeUsesOnlyTheToolbarAboveTheTerminal() async throws {
+        _ = NSApplication.shared
+        let fixture = try GitFixture()
+        let tmux = try PrivateTmux()
+        defer { tmux.cleanup() }
+        var env = tmux.environment
+        env["PATH"] = tmux.folder.path + ":" + (env["PATH"] ?? "")
+        try fixture.script(tmux.folder.appendingPathComponent("codex"), "exec /bin/cat")
+        let manager = fixture.manager(environment: env)
+        let terminal = TerminalController(manager: manager)
+        defer { terminal.detachAll() }
+        let jira = JiraController(
+            client: JiraClient { request in
+                switch request.url?.lastPathComponent {
+                case "myself": try reply(request, user)
+                case "jql": try reply(request, assigned)
+                case "field": try reply(request, "[]")
+                case "17": try reply(request, #"{"id":"17","fields":{"description":"Example"}}"#)
+                default: try reply(request, #"{"startAt":0,"total":0,"comments":[]}"#)
+                }
+            }, store: TestStore())
+        await jira.restore()
+        try await waitUntil { jira.visibleIssues.count == 2 }
+        let issue = try #require(jira.visibleIssues.first)
+        let tree = try await fixture.create(issue.id)
+        let agent = try await manager.start(task: tree.task, program: .codex, plan: .saved(tree), size: tmux.size)
+        let support = WorkspaceStore(location: fixture.support)
+        let workspace = WorkspaceView(
+            terminal: terminal, jira: jira, workflows: WorkflowController(store: WorkflowStore(support: support)),
+            reviews: ReviewController(git: ReviewGit(store: support)), theme: .constant(.system))
+        let host = NSHostingController(rootView: workspace)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1120, height: 720),
+            styleMask: [.titled, .resizable], backing: .buffered, defer: true)
+        window.contentViewController = host
+        defer { window.contentViewController = nil }
+        func layout() {
+            window.layoutIfNeeded()
+            host.view.layoutSubtreeIfNeeded()
+        }
+        try await waitUntil {
+            layout()
+            return terminal.catalogLoaded && terminal.sessions.contains(where: agent.matches)
+        }
+        terminal.resume(agent)
+        try await waitUntil {
+            layout()
+            return terminal.phase == .attached && jira.issue?.id == issue.id
+        }
+        let display = try #require(terminal.display)
+        for width: CGFloat in [1120, 918] {
+            window.setContentSize(NSSize(width: width, height: 620))
+            layout()
+            #expect(window.title == agent.directory.lastPathComponent)
+            let labels = try #require(window.toolbar?.items.map(\.label))
+            #expect(labels.contains("Issue Details") && labels.contains("Stop"))
+            #expect(!labels.contains("Restart") && !labels.contains("Detach"))
+            #expect(display.convert(display.bounds, to: nil).maxY == window.contentLayoutRect.maxY)
+        }
+    }
+
     @MainActor @Test func hidingIsLocalAndDeletingTheSavedTaskKeepsTheAssignment() async throws {
         let fixture = try GitFixture()
         let defaults = try #require(UserDefaults(suiteName: fixture.root.lastPathComponent))

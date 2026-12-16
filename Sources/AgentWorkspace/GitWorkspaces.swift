@@ -33,6 +33,34 @@ extension SessionManager {
             originBranches: originID == nil ? [] : try git.branches(in: repository, remote: .origin))
     }
 
+    // A sidebar refresh must not queue a tmux attachment behind Git. Read each checkout
+    // once, even when several sessions share it or use different linked worktrees.
+    nonisolated func sessionBranches(_ sessions: [WorkspaceSession], in catalog: WorkspaceCatalog) async
+        -> [UUID: String]
+    {
+        let groups = Dictionary(grouping: sessions) { session -> LocalRepository? in
+            if session.worktreeID != nil { return catalog.workspace(for: session)?.repository }
+            guard let repo = catalog.repository(for: session.task) else { return nil }
+            return repo.path == session.directory.path ? repo : nil
+        }
+        var labels = [UUID: String]()
+        for (repo, group) in groups {
+            guard !Task.isCancelled else { break }
+            guard let repo, (try? git.repository(at: repo.url, expecting: repo)) != nil,
+                let trees = try? git.trees(in: repo)
+            else { continue }
+            for session in group {
+                let path = session.directory.path
+                guard let tree = trees.first(where: { $0.path == path && !$0.prunable }) else { continue }
+                if let saved = catalog.workspace(for: session), (try? DirectoryID(path)) != saved.directory {
+                    continue
+                }
+                labels[session.id] = tree.branch ?? "Detached HEAD"
+            }
+        }
+        return labels
+    }
+
     func fetchOrigin(in repository: LocalRepository, expecting originID: Data) throws {
         try store.locked { _ in
             try store.checkLocation(of: repository)

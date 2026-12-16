@@ -1,12 +1,15 @@
 import SwiftUI
 
-struct RunningSessionRow: View {
+struct RunningSessionRow<Actions: View>: View {
     let session: WorkspaceSession
     let reading: AgentReading
-    let context: String
+    let folder: String
+    let issueKey: String?
+    let branch: String?
     let connection: String
     let attachedHere: Bool
     let rename: (String) -> Void
+    @ViewBuilder let actions: () -> Actions
     @Environment(\.backgroundProminence) private var prominence
     @ViewState private var hovering = false
     @ViewState private var renaming = false
@@ -23,7 +26,7 @@ struct RunningSessionRow: View {
 
     @ViewBuilder private var activity: some View {
         if session.program != .shell {
-            AgentActivityView(session: session, reading: reading, compact: true)
+            AgentActivityView(session: session, reading: reading)
         }
     }
 
@@ -100,23 +103,54 @@ struct RunningSessionRow: View {
         .padding(14).frame(width: 300)
     }
 
-    private var location: some View {
+    private func branchLabel(_ name: String) -> some View {
         HStack(spacing: 4) {
-            Text(verbatim: context)
-                .truncationMode(session.task.isRepository ? .middle : .tail)
-                .help("\(context)\n\(session.directory.path)")
+            Image(systemName: "arrow.triangle.branch")
+            Text(verbatim: name).truncationMode(.middle)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Branch: \(name)")
+        .help(name)
+    }
+
+    private func location(inlineBranch: String? = nil) -> some View {
+        HStack(spacing: 5) {
+            if !session.task.isRepository {
+                Text(verbatim: issueKey ?? session.task.shortLabel)
+                    .fontWeight(.semibold).monospacedDigit()
+                    .layoutPriority(2)
+                Text("·").foregroundStyle(.secondary)
+            }
+            Text(verbatim: folder)
+                .truncationMode(.middle)
+                .help(session.directory.path)
+                .layoutPriority(1)
+            if let inlineBranch { branchLabel(inlineBranch).padding(.leading, 3) }
             if let step = session.workflowStep {
                 Spacer(minLength: 0)
-                HStack(spacing: 3) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 3) {
+                        Image(systemName: "pin.fill")
+                        Text(step.title)
+                    }
                     Image(systemName: "pin.fill")
-                    Text(step.title)
                 }
                 .font(.caption2.weight(.medium))
                 .padding(.horizontal, 5).padding(.vertical, 2)
                 .background(.quaternary, in: Capsule())
-                .fixedSize()
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Workflow: \(step.title)")
+                .help("Workflow: \(step.title)")
+            }
+        }
+    }
+
+    private var context: some View {
+        ViewThatFits(in: .horizontal) {
+            if let branch { location(inlineBranch: branch) }
+            VStack(alignment: .leading, spacing: 4) {
+                location()
+                if let branch { branchLabel(branch) }
             }
         }
         .font(.caption)
@@ -133,6 +167,7 @@ struct RunningSessionRow: View {
                 }
             }
             .accessibilityLabel(connection)
+            .layoutPriority(1)
             Divider().frame(height: 9)
             Text(verbatim: String(session.id.uuidString.prefix(6)))
                 .font(.system(.caption2, design: .monospaced)).fixedSize()
@@ -142,7 +177,6 @@ struct RunningSessionRow: View {
                     Text(date, style: .time).monospacedDigit()
                     Color.clear.frame(width: 0, height: 0)
                 }
-                .layoutPriority(1)
             }
         }
         .font(.caption2)
@@ -153,7 +187,7 @@ struct RunningSessionRow: View {
         let tint = prominence == .increased ? Color.white : reading.indicator.tint
         VStack(alignment: .leading, spacing: 4) {
             heading
-            location
+            context
             metadata
         }
         .lineLimit(1)
@@ -172,7 +206,10 @@ struct RunningSessionRow: View {
         .accessibilityElement(children: .combine)
         .accessibilityAction(named: "Rename Session", editName)
         .onHover { hovering = $0 }
-        .contextMenu { Button("Rename Session...", systemImage: "pencil", action: editName) }
+        .contextMenu {
+            Button("Rename Session...", systemImage: "pencil", action: editName)
+            actions()
+        }
         .popover(isPresented: $renaming, arrowEdge: .trailing) { nameEditor }
         .padding(.vertical, 2)
     }

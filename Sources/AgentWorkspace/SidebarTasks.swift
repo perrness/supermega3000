@@ -2,12 +2,17 @@ import Foundation
 import Observation
 
 extension WorkspaceTask {
+    func issueKey(jira: [JiraIssue], github: [GitHubIssue]) -> String? {
+        let source = self.source
+        if isJira { return jira.first { $0.id == source }?.key }
+        if isGitHub { return github.first { $0.id == source }?.key }
+        return nil
+    }
+
     func sidebarLabel(jira: [JiraIssue], github: [GitHubIssue]) -> String {
         if isRepository { return "Repository" }
-        let source = self.source
-        if isJira, let issue = jira.first(where: { $0.id == source }) { return issue.key }
-        if isGitHub, let issue = github.first(where: { $0.id == source }) { return "GitHub \(issue.key)" }
-        return shortLabel
+        guard let key = issueKey(jira: jira, github: github) else { return shortLabel }
+        return isGitHub ? "GitHub \(key)" : key
     }
 }
 

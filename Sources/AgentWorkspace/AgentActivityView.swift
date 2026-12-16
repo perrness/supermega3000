@@ -39,7 +39,6 @@ struct AgentActivityView: View {
 
     let session: WorkspaceSession
     let reading: AgentReading
-    var compact = false
     @Environment(\.backgroundProminence) private var prominence
     @ViewState private var showingDetails = false
 
@@ -148,44 +147,30 @@ struct AgentActivityView: View {
         let message = message
         let detail = detail(message)
         let color = prominence == .increased ? Color.white : reading.indicator.tint
-        HStack(spacing: 8) {
+        Button {
+            showingDetails.toggle()
+        } label: {
             HStack(spacing: 4) {
                 Image(systemName: message.symbol).foregroundStyle(color)
-                if !compact || reading.indicator != .quiet { Text(message.title) }
+                if reading.indicator != .quiet { Text(message.title) }
             }
             .font(.caption.weight(.semibold))
             .padding(.horizontal, 7).padding(.vertical, 3)
             .background(color.opacity(0.13), in: Capsule())
             .fixedSize()
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(message.title)
-            .accessibilityHint(detail)
-            if !compact {
-                if let date = reading.observed {
-                    ViewThatFits(in: .horizontal) {
-                        Text("Last hook at \(date, style: .time)")
-                        Text(date, style: .time)
-                        Color.clear.frame(width: 0, height: 0)
-                    }
-                    .monospacedDigit().foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-                Button {
-                    showingDetails.toggle()
-                } label: {
-                    ViewThatFits(in: .horizontal) {
-                        Label("Activity Details", systemImage: "info.circle")
-                        Image(systemName: "info.circle")
-                    }
-                }
-                .accessibilityLabel("Activity Details")
-                .buttonStyle(.borderless).layoutPriority(1)
-                .popover(isPresented: $showingDetails) {
-                    Text(verbatim: detail).font(.callout).padding(16).frame(width: 330)
-                }
-            }
         }
-        .font(.caption)
-        .help(detail)
+        .buttonStyle(.plain)
+        .accessibilityLabel("Activity Details")
+        .accessibilityValue(message.title)
+        .accessibilityHint(detail)
+        .popover(isPresented: $showingDetails) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(message.title).font(.headline)
+                Text(verbatim: detail).font(.callout)
+            }
+            .lineLimit(nil).foregroundStyle(.primary)
+            .padding(16).frame(width: 330)
+        }
+        .help("\(message.title)\n\(detail)")
     }
 }

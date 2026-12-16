@@ -22,6 +22,25 @@ private final class WorktreeInspection {
     }
 }
 
+struct SessionWorktreeButton: View {
+    let terminal: TerminalController
+    let project: JiraProject?
+    @ViewState private var showing = false
+    @ViewState private var inspection = WorktreeInspection()
+
+    var body: some View {
+        Button("Manage Worktree…", systemImage: "slider.horizontal.3") { showing = true }
+            .labelStyle(.iconOnly)
+            .help("Manage worktree and Jira mappings")
+            .sheet(isPresented: $showing) {
+                GitWorkspacePanel(terminal: terminal, task: terminal.task, project: project, inspection: inspection)
+                    .task(id: terminal.workspace) {
+                        await inspection.refresh(terminal.workspace, using: terminal.manager)
+                    }
+            }
+    }
+}
+
 struct GitWorkspaceBar: View {
     @Bindable var terminal: TerminalController
     let project: JiraProject?
@@ -33,7 +52,7 @@ struct GitWorkspaceBar: View {
     @ViewState private var inspection = WorktreeInspection()
     @Environment(\.scenePhase) private var scenePhase
 
-    private var configuring: Bool { terminal.repository != nil && terminal.selected == nil }
+    private var configuring: Bool { terminal.repository != nil }
     private var compact: Bool { width < 430 }
     private var shared: Bool {
         guard configuring, terminal.launchWorkspace == nil, let repository = terminal.repository else { return false }
@@ -41,7 +60,7 @@ struct GitWorkspaceBar: View {
     }
     private var summary: String {
         if let error = terminal.catalogError { return error }
-        if let tree = terminal.workspace, !configuring || terminal.launchMode == .worktree {
+        if let tree = terminal.launchWorkspace {
             if let error = inspection.error { return error }
             guard let state = inspection.state, state.workspace == tree else { return "Checking \(tree.branch)..." }
             let detail = state.problem ?? "\(state.changeSummary)  ·  \(state.integrationSummary)"

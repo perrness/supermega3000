@@ -91,6 +91,11 @@ struct WorkspaceCatalog: Codable, Sendable {
         return matches.count == 1 ? matches.first : nil
     }
 
+    func workspace(for session: WorkspaceSession) -> ManagedWorktree? {
+        guard let id = session.worktreeID else { return nil }
+        return worktrees.first { $0.id == id && $0.path == session.directory.path && $0.matches(session.task) }
+    }
+
     func repository(for task: WorkspaceTask) -> LocalRepository? {
         guard task.repositoryID != nil else { return nil }
         return repositories.first(where: task.belongs)
