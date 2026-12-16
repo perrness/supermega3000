@@ -61,16 +61,17 @@ never starts an agent or changes a branch.
 - **New Session** (Command-N) opens launch controls for the main checkout
   without an issue. You can also select a Jira assignment, GitHub issue or
   local task. Choose a program and press **Command-Return** to start.
-- Each session, workflow, review draft and worktree belongs to a specific local
+- Each session, review draft and worktree belongs to a specific local
   checkout and task. Two clones have separate histories even for the same
   issue. Changing repos keeps the selected Jira issue and loads its work
   for the new checkout. GitHub issues follow the selected repo.
 - **Running sessions** appears just below the repository picker whenever
   a session is open. It lists attached and detached sessions across all
   repositories. Select a row to resume the process in its original repository.
+  A pin shows the [workflow stage](#use-a-workflow-optional) you marked for that session.
   Switching repos detaches the display and leaves the previous pane running.
-- **No Repository** lets you browse Jira, open older unscoped workflows
-  and reviews, and resume previous sessions. New launches require a repo.
+- **No Repository** lets you browse Jira, inspect older unscoped work
+  in Review, and resume previous sessions. New launches require a repo.
   A legacy pane can restart only if its original folder identifies a main
   checkout or a saved worktree. Otherwise start a new session separately.
 
@@ -292,137 +293,40 @@ configuration, grant trust, inspect the terminal or send workflow prompts.
 
 ## Use a workflow (optional)
 
-Freeform is the default. **Workflow** opens a panel beside the terminal.
-Drag the divider to adjust its width, or click **Workflow** again to hide it.
-**Review** uses the whole window without disconnecting the terminal.
+Open **Workflow** beside the terminal. Expand **Investigate**, **Design**,
+**Plan**, **Implement**, **Verify** or **Review** in any order. Each has an
+editable example prompt. You don't have to start a run, submit a response
+or approve anything to use another prompt.
 
-**Start Run** creates a workflow for the selected task. **Start** launches
-a program. A single workflow run can span several agent sessions.
+- **Copy Prompt** copies the text you see. Paste it into the intended agent,
+  not a shell. Nothing is sent automatically. Edits stay in the open panel
+  until you hide it or switch tasks or sessions.
+- **Add Link to Issue** adds the visible Jira or GitHub issue's URL to
+  this prompt only. It leaves out the title, description and comments.
+  Use the × to remove the link. Filtering the issue out also clears it.
+- **Mark Current** pins the stage to that row in **Running sessions**. You
+  can mark a different stage or clear the pin with ×. Browsing and copying
+  never move it. Two sessions on the same task can have different marks.
+  A mark survives detaching and reopening the app until the session ends.
+  Before starting, **Mark for Next Session** applies to that launch only.
 
-### Same chat or a fresh agent?
+**Open Markdown...** shows a local `.md` file in the same panel. For
+example, open a plan your agent wrote and read its headings, lists, tables
+and code blocks beside the terminal. **Back to Prompts** returns to your
+edits. Click the filename to read it again. Use the refresh button to
+reread changes from disk, or the × to close the file. Each session
+remembers its selection until you quit. The app never edits the file
+or adds it to prompts.
+Choose a regular UTF-8 file you own, up to 64 KiB, not a link.
 
-For **Investigate, plan, implement and verify**, try keeping one conversation
-through implementation and starting a fresh agent in the same checkout for
-verification. Pick the same task and run when switching sessions.
+To customize examples, put plain UTF-8 files you own (up to 32 KiB each,
+not links) in `~/Library/Application Support/Agent Workspace/Workflows/`:
+`investigate.md`, `architecture.md`, `plan.md`, `implement.md`, `verify.md`
+or `code-review.md`. Reopen **Workflow** to reload. No YAML is needed.
 
-- **Already investigated in this conversation?** Choose **Chat only** on the
-  investigation stage, then **Continue in Same Chat**. You can skip copying
-  the investigation prompt entirely. The plan prompt asks the agent to use
-  the investigation above. The app records that choice without saving the
-  answer or requiring `investigation.md`. Stay in that conversation for
-  stages that need the investigation.
-- **Want to keep a file?** Leave **Save Markdown** selected. After review,
-  the next prompt includes the accepted text. If the same agent already has
-  it, turn off **Include investigation.md in prompt**. Turn it back on for
-  a fresh conversation. This leaves the saved investigation intact.
-- **Switching agents?** The new chat gets only the prompt you paste. Include
-  any task details missing from the saved results. If an earlier result was
-  chat only, you can add that context yourself or use **History → Reopen…**
-  to save it and redo the later stages.
-
-Chat only is available for intermediate stages without an approval requirement
-while their results are empty. The plan still needs explicit approval. The
-app keeps approved inputs in the next prompt and leaves your edits to quoted
-excerpts alone.
-
-### Run a stage
-
-1. Select a task, open **Workflow** and expand a filename to inspect its
-   stages. Choose **Start Run** for investigation only, implement/verify,
-   architecture and design review, or **Investigate, plan, implement and verify**.
-2. In **Prompt**, review the goal, required results, criteria and draft.
-   Add the goal and constraints specific to your task. Expand **File
-   instructions included on copy** to see exactly where the agent is asked
-   to save each result. For a visible GitHub or Jira issue, **Add Link to Issue**
-   previews the URL below the draft. **Copy Prompt** appends that line once.
-   The title, description, criteria and comments stay out of the prompt.
-   Use the × beside the link to remove it. Filtering the issue out also
-   clears the link.
-3. Choose a session. The app displays session, model and effort suggestions
-   and leaves your CLI settings alone. **Copy Prompt** copies the preview,
-   including the result instructions. Paste and submit it yourself **in the
-   intended CLI**. Pasting into a shell could run commands.
-4. For **Chat only**, read the response and choose **Continue in Same Chat**.
-   For **Save Markdown**, open **Results**. When the agent writes a file
-   such as `investigation.md`, its text appears here as a draft. Wait for the
-   agent to finish, review the text, then choose **Submit for Review**. If the
-   CLI needs permission to write outside the checkout, review the exact path
-   in its request. You can also paste Markdown or use **Import .md...**.
-   Import appends to an existing draft.
-5. To reject a plan, enter feedback and choose **Request Changes**. The new
-   prompt includes the rejected text and feedback. Bring back the revised
-   plan and use **History** to compare versions. **Approve** applies only to
-   this version and its inputs. Separately choose **Advance** to accept it
-   for implementation, or **Finish** on the last stage. You judge the criteria.
-6. **Revise** starts an unapproved copy; **Retry Stage** starts with empty
-   results. **History → Reopen...** returns to an earlier stage and retires
-   all later decisions. Previous attempts remain readable. No copy, file,
-   CLI response or process exit advances a run.
-
-### Find your Markdown
-
-**Results → Show Folder** opens the current attempt's working folder in
-Finder. Each stage, retry and revision gets its own folder under
-`~/Library/Application Support/Agent Workspace/Workflow Runs/<task-id>/<run-id>/`.
-The files stay outside your repository. You can leave the workflow and
-return to it after the CLI finishes.
-
-While editing a Markdown stage, the app checks the expected filenames every
-two seconds. **Check Results** reads them immediately. The app keeps drafts
-you edit or reopen. If the working file and draft differ, **Use File…**
-lets you replace your draft. **Submit for Review** always saves the text in
-the editor. For a manual result it creates the named file if absent. It
-preserves any existing working file and makes a separate checked copy for
-the workflow. Later edits to working files leave reviewed versions intact.
-
-### Check workflow results
-
-In **Workflow → Results**, choose **Check Results**, with or without an
-agent. Confirm the task, run and stage attempt in the report. It saves any
-pending drafts, rechecks the saved revision, accepted inputs and approval
-fingerprints, and compares each submitted file with its saved SHA-256.
-You'll see missing, changed and unreadable files separately from drafts
-and matching files. A draft isn't a submission.
-
-The report is temporary. Edits, decisions, revisits and detected file
-changes invalidate it. Restore exact bytes and check again, or explicitly
-retry or reopen the affected stage. **Check Results** never links a turn to
-a run, runs tests, evaluates criteria, approves or advances. Even matching
-bytes don't prove correctness. You still review the work, **Approve** when
-required and separately **Advance** or **Finish**.
-
-### Customize and recover
-
-Use **Show Files** to open `~/Library/Application Support/Agent Workspace/Workflows/`.
-Edit the YAML and Markdown in your preferred editor, then **Reload**. The app
-installs examples on first use. **More → Install Missing Examples** restores
-absent files without replacing edits. It never discovers workflows in a checkout.
-Existing runs keep their original instructions. Use **New Run...** for changed
-files; **Switch Run** returns to other runs for this task.
-
-Start with [structured.yaml](Sources/AgentWorkspace/Resources/Workflows/structured.yaml)
-and the [format example](.agent/m5-design.md#proposed-experience-and-format).
-Use lowercase names such as `my-workflow.yaml` and `plan.md` in one folder.
-Inputs name unique outputs of earlier stages. Write `approval: true` or
-`false` and `session: choice`, `reuse` or `new`. Keep `!`, `&` and `*` in
-Markdown, not YAML. Use plain UTF-8 files you own, not links. Definitions
-and templates are limited to 32 KiB each; each result to 64 KiB.
-
-Return to the repository and task and open **Workflow** to resume, even
-without a process. If an issue is unavailable, use **Running sessions**,
-**Other worktrees** or **Saved tasks**. Use **No Repository** for runs
-saved before repository-specific identities.
-
-**More → Show Saved Runs** opens `Workflow Runs/<task-id>/` under the same
-app support directory. Drafts, feedback and results are saved locally in
-plain text. Don't enter secrets. The temporary issue link isn't saved.
-Anything you type, paste or import into a saved editor **is**. A copied
-link can remain on the system clipboard.
-
-Don't edit the saved JSON or reviewed Markdown in place. For a missing or
-changed result, restore its exact bytes and **Reload**, or explicitly retry
-or reopen that stage. For a save conflict, copy your unsaved work somewhere
-safe before discarding or reloading. Preserve a damaged folder for recovery.
+Earlier runs are left intact in `Workflow Runs/<task-id>/` under the same
+support directory. To inspect saved evidence, select the task and open
+**Review → Criteria**. Use **Saved tasks** for issues no longer listed.
 
 ## Review changes and prepare a PR (optional)
 
@@ -468,12 +372,10 @@ Tests, criteria and PR text stay with the original checkout.
    Record commands, tested revisions, local edits and manual checks in
    **Manual verification notes**, not as parsed results.
 4. **Criteria** shows mapped Jira lines separately from the description.
-   **Add Local Criterion** works offline. Use **Choose Saved Version** to
-   inspect a run's active attempts, approval, inputs, plan, verification
-   and stage criteria. Retired attempts remain in **Workflow → History**.
+   **Add Local Criterion** works offline. If you have older workflow runs,
+   **Choose Saved Version** shows their saved evidence and criteria.
    Each criterion starts **Unverified**. Enter evidence or a remaining
-   check, then use **Assess**. Only you decide. This never approves or
-   advances a workflow.
+   check, then use **Assess**. Only you decide. This never moves a session pin.
 5. **PR Draft** starts with a blank title and a neutral Markdown outline.
    Check the local-only work and evidence gaps beside it. Edit the text,
    choose **Preview PR Text**, then explicitly **Copy Title** or **Copy
@@ -576,8 +478,8 @@ Remaining manual checks on your Mac:
 - Try Review's file list and XML panel, keyboard navigation and VoiceOver
   on your display. Compare a report with the actual command and its filters.
   Use harmless draft text to check a cross-app clipboard handoff.
-- Try **Show Files**, your preferred editor, the Markdown file picker and
-  macOS privacy prompts. Check your keyboard layout, dead keys/IME, trackpad,
+- Try different workflow marks on two running sessions for the same task.
+  Check your keyboard layout, dead keys/IME, trackpad,
   Option-drag and real Command-C/V between native fields and apps, including
   a harmless multiline paste.
 - With authorization, compare plain and observed launches in each signed-in

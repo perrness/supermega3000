@@ -1,227 +1,269 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct WorkflowInspector: View {
     let controller: WorkflowController
     let terminal: TerminalController
-    let jira: JiraController
-    let github: GitHubIssues
     let task: WorkspaceTask
-    @ViewState private var choosing = false
-    @ViewState private var confirmDiscard = false
+    let sessionID: UUID?
+    @Binding var file: WorkflowMarkdown?
+    let availableLink: () -> IssueLink?
+    @ViewState private var expanded: WorkflowStep?
+    @ViewState private var prompts: [WorkflowStep: String] = [:]
+    @ViewState private var issueLinks: [WorkflowStep: IssueLink] = [:]
 
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("Workflow").font(.headline)
-                Spacer()
-                Button("Show Files") { controller.showFiles() }
-                    .help(controller.library.folder?.path ?? "Edit YAML and Markdown in your editor, then reload")
-                Button("Reload") { Task { await controller.load(task) } }
-                Menu("More", systemImage: "ellipsis.circle") {
-                    Button("Install Missing Examples") {
-                        Task { await controller.load(task, installMissing: true) }
-                    }
-                    Button("Show Saved Runs") { controller.showFiles(saved: true) }
-                        .disabled(controller.run == nil && !controller.savedTasks.contains(task))
-                }
-                .labelStyle(.iconOnly).menuStyle(.borderlessButton).fixedSize()
-            }
-            .controlSize(.small).padding(12).disabled(controller.busy)
-            Divider()
-            if controller.loading {
-                ProgressView("Opening workflows...").padding()
-            } else {
-                if let message = controller.saveProblem {
-                    VStack(alignment: .leading, spacing: 6) {
-                        problem("Unsaved edits: " + message)
-                        HStack {
-                            Button("Retry Save") { Task { await controller.load(task) } }
-                            Button("Discard Unsaved Edits...") { confirmDiscard = true }
-                        }
-                        if let pending = controller.document?.task, pending != task {
-                            Button("Return to Unsaved Task") { terminal.select(pending) }
-                        }
-                    }
-                    .padding(12).controlSize(.small)
-                }
-                if let error = controller.error {
-                    HStack(alignment: .top) {
-                        problem(error)
-                        Spacer()
-                        Button("Dismiss", systemImage: "xmark") { controller.error = nil }
-                            .labelStyle(.iconOnly).buttonStyle(.borderless)
-                    }
-                    .padding(12)
-                }
-                if controller.document?.task == task, let run = controller.run, !choosing {
-                    runHeader(run, visit: controller.visit)
-                    Divider()
-                    WorkflowStageView(
-                        controller: controller, run: run, visit: controller.visit, terminal: terminal,
-                        jira: jira, github: github
-                    )
-                    .id(controller.visit)
-                    .disabled(controller.deciding)
+                if file?.expanded == true {
+                    Button("Back to Prompts", systemImage: "chevron.left") { file?.expanded = false }
+                        .buttonStyle(.borderless)
                 } else {
-                    library
+                    Text("Workflow").font(.headline)
                 }
+                Spacer()
+                Button("Open Markdown...", systemImage: "doc.text") { chooseFile() }
+            }
+            .controlSize(.small).padding(12)
+            Divider()
+            if let file {
+                fileBar(file)
+                Divider()
+            }
+            if let file, file.expanded {
+                WorkflowMarkdownReader(file: file).id(file.id)
+            } else {
+                stages
+            }
+        }
+        .task {
+            expanded = terminal.workflowStep ?? .investigate
+            let examples = await controller.examples()
+            if !Task.isCancelled { prompts.merge(examples) { edit, _ in edit } }
+        }
+        .onChange(of: availableLink()) { issueLinks.removeAll() }
+    }
+
+    private func chooseFile() {
+        guard let window = NSApp.keyWindow else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
+        panel.resolvesAliases = false
+        panel.directoryURL = file?.url.deletingLastPathComponent() ?? terminal.selected?.directory ?? terminal.directory
+        panel.message = "Choose a local UTF-8 Markdown file (up to \(WorkflowText.resultLimit / 1024) KiB)."
+        panel.beginSheetModal(for: window) { result in
+            guard result == .OK, let url = panel.url, terminal.task == task, terminal.selectedID == sessionID else {
+                return
+            }
+            file = WorkflowMarkdown(url: url)
+        }
+    }
+
+    private func fileBar(_ document: WorkflowMarkdown) -> some View {
+        HStack {
+            let name = Text(verbatim: document.url.lastPathComponent).lineLimit(1).truncationMode(.middle)
+            if document.expanded {
+                name.fontWeight(.medium)
+            } else {
+                Button {
+                    file?.expanded = true
+                } label: {
+                    Label {
+                        name
+                    } icon: {
+                        Image(systemName: "doc.text")
+                    }
+                }
+                .buttonStyle(.link)
             }
             Spacer(minLength: 0)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .task(id: task) {
-            choosing = false
-            await controller.load(task)
-        }
-        .task(id: controller.resultCheck?.id) {
-            while !Task.isCancelled, controller.resultCheck != nil {
-                do { try await Task.sleep(for: .seconds(2)) } catch { return }
-                await controller.invalidateChangedResults()
+            if document.expanded {
+                Button("Reload Markdown", systemImage: "arrow.clockwise") {
+                    file = WorkflowMarkdown(url: document.url)
+                }
+                .labelStyle(.iconOnly).help("Reload from disk")
             }
+            Button("Close Markdown", systemImage: "xmark.circle.fill") { file = nil }
+                .labelStyle(.iconOnly).help("Close without changing the file")
         }
-        .onDisappear { controller.leave() }
-        .confirmationDialog("Discard unsaved edits?", isPresented: $confirmDiscard, titleVisibility: .visible) {
-            Button("Discard and Reload", role: .destructive) {
-                Task { await controller.load(task, discard: true) }
-            }
-        } message: {
-            Text("Copy any edits you need to keep first. Only the saved versions will remain.")
-        }
+        .buttonStyle(.borderless).help(document.url.path).padding(12)
     }
 
-    private func problem(_ message: String) -> some View {
-        Label {
-            Text(verbatim: message).textSelection(.enabled)
-        } icon: {
-            Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
-        }
-        .font(.callout).fixedSize(horizontal: false, vertical: true)
-    }
-
-    private func runHeader(_ run: WorkflowRun, visit: UUID) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack {
-                Text(verbatim: run.definition.title).font(.headline).lineLimit(2)
-                Spacer()
-                Button("New Run...") { choosing = true }
-            }
-            HStack {
-                let runs = controller.document?.otherRuns ?? []
-                if !runs.isEmpty {
-                    Menu("Switch Run") {
-                        ForEach(runs.reversed()) { other in
-                            Button("\(other.definition.title) · \(other.id.uuidString.prefix(8))") {
-                                Task { await controller.perform(.select(other.id), visit: visit) }
-                            }
-                        }
+    @ViewBuilder private var stages: some View {
+        ScrollViewReader { reader in
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(WorkflowStep.allCases, id: \.self) { step in
+                        row(step).id(step)
+                        Divider()
                     }
-                    .fixedSize()
-                }
-                Text("Run \(run.id.uuidString.prefix(8))").monospacedDigit()
-                Spacer()
-                if controller.saveProblem != nil {
-                    Text("Unsaved")
-                } else {
-                    Text(controller.dirty ? "Saving..." : "Saved locally")
                 }
             }
-            .font(.caption).foregroundStyle(.secondary)
-            if controller.definitionChanged {
-                problem("Files changed or unavailable. Using the saved definition. Start a new run for updates.")
-            } else if !controller.library.problems.isEmpty || controller.indexProblem != nil {
-                Text("Some workflows are unavailable. See New Run for details.").font(.caption)
+            .onChange(of: expanded, initial: true) {
+                if let expanded { reader.scrollTo(expanded) }
             }
         }
-        .disabled(controller.busy)
-        .controlSize(.small).padding(12)
+        Divider()
+        Text("Prompt edits are temporary. Paste into your agent, not a shell.")
+            .font(.caption).foregroundStyle(.secondary).padding(14)
     }
 
-    private var library: some View {
+    private func row(_ step: WorkflowStep) -> some View {
+        let open = expanded == step
+        let marked = terminal.workflowStep == step
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Button {
+                    expanded = open ? nil : step
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: open ? "chevron.down" : "chevron.right")
+                            .font(.caption.bold()).foregroundStyle(.secondary).frame(width: 12)
+                        Text(step.title).fontWeight(.medium)
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(open ? "Expanded" : "Collapsed")
+                if marked {
+                    Label(sessionID == nil ? "Next session" : "Current", systemImage: "pin.fill")
+                        .font(.callout.weight(.medium)).foregroundStyle(.tint)
+                    Button("Clear Mark", systemImage: "xmark.circle.fill") { mark(nil) }
+                        .labelStyle(.iconOnly).buttonStyle(.borderless).help("Clear workflow mark")
+                        .disabled(terminal.operation != nil)
+                } else if open {
+                    Button(sessionID == nil ? "Mark for Next Session" : "Mark Current", systemImage: "pin") {
+                        mark(step)
+                    }
+                    .controlSize(.small).disabled(terminal.operation != nil)
+                }
+            }
+            .frame(minHeight: 22)
+            if open {
+                WorkflowPromptEditor(
+                    controller: controller, task: task, step: step, availableLink: availableLink,
+                    prompt: Binding(get: { prompts[step] ?? "" }, set: { prompts[step] = $0 }),
+                    selectedLink: $issueLinks[step])
+            }
+        }
+        .padding(12)
+    }
+
+    private func mark(_ step: WorkflowStep?) {
+        Task { await terminal.markWorkflowStep(step, task: task, sessionID: sessionID) }
+    }
+}
+
+private struct WorkflowMarkdownReader: View {
+    let file: WorkflowMarkdown
+    @ViewState private var blocks: [IssueBlock]?
+    @ViewState private var problem: String?
+
+    var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                if controller.run != nil {
-                    Button("Back to Current Run") { choosing = false }
-                    Text("Starting a new run keeps the previous one in Switch Run.")
+            Group {
+                if let blocks {
+                    IssueBody(blocks: blocks, placeholder: "No visible Markdown content.")
+                } else if let problem {
+                    Label(problem, systemImage: "exclamationmark.triangle")
+                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 } else {
-                    Text("Freeform").font(.title3.bold())
-                    Text("Use the terminal on its own or choose a workflow. Starting a run never starts a program.")
-                }
-                Text("Edit the files in your preferred editor, then Reload. Only new runs use your changes.")
-                    .font(.callout).foregroundStyle(.secondary)
-                if let problem = controller.indexProblem { self.problem(problem) }
-                ForEach(controller.library.problems.indices, id: \.self) { index in
-                    problem(controller.library.problems[index])
-                }
-                if controller.library.definitions.isEmpty {
-                    Text("Add a YAML definition or choose More > Install Missing Examples.")
-                }
-                ForEach(controller.library.definitions) { definition in
-                    choice(definition, visit: controller.visit)
+                    ProgressView("Opening Markdown...").controlSize(.small)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading).padding(16)
         }
-        .disabled(controller.busy || controller.document?.task != task)
-    }
-
-    private func choice(_ definition: WorkflowDefinition, visit: UUID) -> some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(verbatim: definition.title).font(.headline)
-                Text(verbatim: definition.stages.map(\.id).joined(separator: " → "))
-                    .font(.callout).foregroundStyle(.secondary)
-                DisclosureGroup(definition.source) {
-                    ForEach(definition.stages) { stage in
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(verbatim: "\(stage.id) · \(stage.prompt)").bold()
-                            Text(verbatim: stage.goal)
-                            StageRequirements(stage: stage)
-                            WorkflowTextView(label: stage.prompt, text: stage.template).frame(height: 140)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4)
-                    }
-                }
-                Button("Start Run") {
-                    Task {
-                        await controller.perform(.start(definition), visit: visit)
-                        if controller.visit != visit { choosing = false }
-                    }
-                }
-                .accessibilityLabel("Start \(definition.title)")
+        .background { WorkspaceCanvas() }
+        .task {
+            do {
+                let parsed = try await file.read()
+                if !Task.isCancelled { blocks = parsed }
+            } catch {
+                if !Task.isCancelled { problem = error.localizedDescription }
             }
-            .padding(6)
         }
     }
 }
 
-struct StageRequirements: View {
-    let stage: WorkflowStage
-    var chatInputs: [String] = []
-    var chatOnly = false
+private struct WorkflowPromptEditor: View {
+    let controller: WorkflowController
+    let task: WorkspaceTask
+    let step: WorkflowStep
+    let availableLink: () -> IssueLink?
+    @Binding var prompt: String
+    @Binding var selectedLink: IssueLink?
+    @ViewState private var copied = false
+    @ViewState private var problem: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text("Inputs: \(stage.inputs.isEmpty ? "None" : names(stage.inputs))")
-            if !chatOnly {
-                Text("Required: \(names(stage.outputs))\(stage.approval ? " + approval" : "")")
-            }
-            Text("Criteria: \(stage.criteria)")
-            if chatInputs.isEmpty {
-                Text(verbatim: stage.session.advice + " (manual).")
-            } else {
-                Text("Use the same conversation. For a fresh chat, add the earlier findings to the prompt.")
-                    .foregroundStyle(.primary)
-            }
-            if stage.model != nil || stage.effort != nil {
-                Text("Model: \(stage.model ?? "default") · Effort: \(stage.effort ?? "default").")
-                Text("Not applied. Set preferences in your CLI.")
+        let visibleLink = availableLink()
+        WorkflowTextView(label: "\(step.title) prompt", text: prompt, edit: edit)
+            .frame(height: 160)
+        if let selectedLink, selectedLink == visibleLink {
+            HStack(alignment: .firstTextBaseline) {
+                Text(verbatim: selectedLink.promptLine)
+                    .font(.callout.monospaced()).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Button("Remove Issue Link", systemImage: "xmark.circle.fill") { self.selectedLink = nil }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless).help("Remove issue link")
             }
         }
-        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        HStack {
+            Button(copied ? "Copied" : "Copy Prompt", systemImage: copied ? "checkmark" : "doc.on.doc") {
+                copy()
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Spacer()
+            if task.isIssue {
+                if selectedLink == nil {
+                    Button("Add Link to Issue", systemImage: "link") { selectedLink = availableLink() }
+                        .disabled(visibleLink == nil)
+                        .help(visibleLink?.url.absoluteString ?? "No link available for this issue.")
+                }
+            } else if !task.isRepository {
+                Button("Add Task Title") { _ = edit(prompt + "\n\nTask: \(task.title)") }
+                    .disabled(prompt.contains("Task: \(task.title)"))
+            }
+        }
+        .controlSize(.small)
+        .onChange(of: selectedLink) {
+            copied = false
+            problem = nil
+        }
+        .task(id: copied) {
+            guard copied else { return }
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            copied = false
+        }
+        if let problem {
+            Text(verbatim: problem).font(.callout).foregroundStyle(.orange).textSelection(.enabled)
+        }
     }
 
-    private func names(_ values: [String]) -> String {
-        values.map { chatInputs.contains($0) ? "\($0) (chat only)" : "\($0).md" }.joined(separator: ", ")
+    private func edit(_ text: String) -> Bool {
+        do {
+            try WorkflowText.check(text, limit: WorkflowText.promptLimit, field: "Prompt", allowEmpty: true)
+            prompt = text
+            copied = false
+            problem = nil
+            return true
+        } catch {
+            problem = error.localizedDescription
+            return false
+        }
+    }
+
+    private func copy() {
+        do {
+            try controller.copyPrompt(prompt, for: task, selectedLink: selectedLink, availableLink: availableLink())
+            copied = true
+            problem = nil
+        } catch {
+            copied = false
+            problem = error.localizedDescription
+        }
     }
 }

@@ -92,6 +92,7 @@ struct WorkspaceSession: Identifiable, Sendable {
     let worktreeID: UUID?
     var clients = 0
     var observation = ObservationMode.off
+    var workflowStep: WorkflowStep?
 
     var socket: String { "aw-" + id.uuidString.lowercased() }
 
@@ -111,18 +112,20 @@ struct WorkspaceSession: Identifiable, Sendable {
         ]
         if let worktreeID { options.append(("@aw-worktree-v1", worktreeID.uuidString)) }
         if observation != .off { options.append(("@aw-activity-v1", observation.rawValue)) }
+        if let workflowStep { options.append(("@aw-workflow-v1", workflowStep.rawValue)) }
         return options.flatMap { [";", "set-option", "-t", "=workspace:", $0.0, $0.1] }
     }
 
     static let query = [
         "list-sessions", "-f", "#{==:#{session_name},workspace}", "-F",
-        "#{session_name}\t#{session_attached}\t#{pane_dead}\t#{@agent-workspace-v1}\t#{@aw-task}\t#{@aw-program}\t#{@aw-directory}\t#{@aw-worktree-v1}\t#{@aw-activity-v1}",
+        "#{session_name}\t#{session_attached}\t#{pane_dead}\t#{@agent-workspace-v1}\t#{@aw-task}\t#{@aw-program}"
+            + "\t#{@aw-directory}\t#{@aw-worktree-v1}\t#{@aw-activity-v1}\t#{@aw-workflow-v1}",
     ]
 
     static func parse(socket: String, output: String) -> WorkspaceSession? {
         guard let id = socketID(socket), output.last == "\n" else { return nil }
         let fields = output.dropLast().split(separator: "\t", omittingEmptySubsequences: false)
-        guard (7...9).contains(fields.count), fields[0] == "workspace", let clients = Int(fields[1]), clients >= 0,
+        guard (7...10).contains(fields.count), fields[0] == "workspace", let clients = Int(fields[1]), clients >= 0,
             fields[2] == "0", fields[3] == socket, let task = WorkspaceTask(metadata: String(fields[4])),
             let program = Program(rawValue: String(fields[5])),
             let bytes = Data(base64Encoded: String(fields[6])), let path = String(data: bytes, encoding: .utf8),
@@ -131,11 +134,12 @@ struct WorkspaceSession: Identifiable, Sendable {
         let association = fields.count >= 8 ? String(fields[7]) : ""
         let worktreeID = UUID(uuidString: association)
         guard association.isEmpty || worktreeID?.uuidString == association else { return nil }
-        let marker = fields.count == 9 ? String(fields[8]) : ""
+        let marker = fields.count >= 9 ? String(fields[8]) : ""
         let mode = marker.isEmpty || program == .shell ? .off : ObservationMode(rawValue: marker) ?? .unavailable
+        let step = fields.count == 10 ? WorkflowStep(rawValue: String(fields[9])) : nil
         return WorkspaceSession(
             id: id, task: task, program: program, directory: URL(fileURLWithPath: path, isDirectory: true),
-            worktreeID: worktreeID, clients: clients, observation: mode)
+            worktreeID: worktreeID, clients: clients, observation: mode, workflowStep: step)
     }
 
     func matches(_ other: WorkspaceSession) -> Bool {
@@ -149,6 +153,13 @@ struct WorkspaceSession: Identifiable, Sendable {
 
     var attachArguments: [String] {
         ["if-shell", "-F", "-t", "=workspace:", ownerCheck, Self.attach]
+    }
+
+    func workflowArguments(_ step: WorkflowStep?) -> [String] {
+        let change =
+            step.map { "set-option -t =workspace: @aw-workflow-v1 \($0.rawValue)" }
+            ?? "set-option -u -t =workspace: @aw-workflow-v1"
+        return ["if-shell", "-F", "-t", "=workspace:", ownerCheck, "\(change) ; display-message -p marked"]
     }
 
     var stopArguments: [String] {

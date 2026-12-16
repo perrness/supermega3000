@@ -16,9 +16,9 @@ together without becoming another agent, LLM client or cloud service.
   checkout or open an isolated worktree beside it. Choose a local base or
   explicitly fetch the latest from origin. Preview the path and branch before
   starting. Treat issue text as untrusted and repo mappings as suggestions.
-- Work freely in a terminal or choose an editable workflow. Inspect and edit
-  prompts, approve or revise plans, and examine the diff and verification
-  evidence. An agent's statement that it is finished is not an approval gate.
+- Work freely in a terminal. Browse, edit and copy example prompts in any
+  order. Optionally mark the current stage for each session so you can see
+  where you left off without submitting responses or tracking results.
 - Open the current session's diff against local `main`. Add other repositories
   to the same file list without switching sessions. See committed work
   apart from edits still on disk, and copy code with its repository, file

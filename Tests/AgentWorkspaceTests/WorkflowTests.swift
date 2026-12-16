@@ -426,35 +426,86 @@ struct WorkflowControllerTests {
         #expect(resumed.outputFiles?.path != folder)
     }
 
-    @Test func visibleStageLoadsAFileWithoutClicksOrAnAgentSession() async throws {
+    @Test func inspectorOpensTheMarkedPromptAndKeepsEditsWhileReadingMarkdownWithoutARun() async throws {
         _ = NSApplication.shared
         let fixture = try WorkflowFixture()
         let flows = WorkflowController(store: fixture.store)
-        await flows.load(.explore)
-        await flows.perform(.start(try fixture.definition()), visit: flows.visit)
-        let run = try #require(flows.run)
-        let path = try #require(flows.outputFiles?.path)
-        let view = WorkflowStageView(
-            controller: flows, run: run, visit: flows.visit, terminal: TerminalController(),
-            jira: JiraController(), github: GitHubIssues())
-        let host = NSHostingView(rootView: view)
+        let folder = try #require(try fixture.store.directory("Workflows", create: true))
+        let example = "Review the error handling."
+        try #require(try folder.publish(Data(example.utf8), as: "code-review.md"))
+        let terminal = TerminalController()
+        await terminal.markWorkflowStep(.review, task: terminal.task, sessionID: nil)
+        func inspector(_ file: WorkflowMarkdown? = nil) -> WorkflowInspector {
+            WorkflowInspector(
+                controller: flows, terminal: terminal, task: terminal.task, sessionID: nil, file: .constant(file)
+            ) { nil }
+        }
+        let host = NSHostingView(rootView: inspector())
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 360, height: 650),
+            contentRect: NSRect(x: 0, y: 0, width: 360, height: 420),
             styleMask: [.resizable, .titled], backing: .buffered, defer: true)
         window.contentView = host
         defer { window.contentView = nil }
-        window.layoutIfNeeded()
-        host.layoutSubtreeIfNeeded()
-        let file = URL(fileURLWithPath: path).appendingPathComponent("investigation.md")
-        try Data("# Initial findings".utf8).write(to: file)
-        let deadline = ContinuousClock.now + .seconds(10)
-        while flows.run?.current.drafts.isEmpty == true, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(100))
+        func editor(_ view: NSView) -> NSTextView? {
+            if let text = view as? NSTextView { return text }
+            for child in view.subviews {
+                if let found = editor(child) { return found }
+            }
+            return nil
         }
-        #expect(flows.run?.current.result("investigation") == "# Initial findings")
-        #expect(flows.run?.current.state == .editing)
-        #expect(await flows.flush())
-        #expect(try fixture.store.open(.explore).run?.current.result("investigation") == "# Initial findings")
+        func visibleEditor() -> NSTextView? {
+            window.layoutIfNeeded()
+            host.layoutSubtreeIfNeeded()
+            return editor(host)
+        }
+        try await waitUntil { visibleEditor()?.string == example }
+        let prompt = try #require(visibleEditor())
+        try #require(prompt.isEditable)
+        let edit = "Review the error handling and retries."
+        prompt.string = edit
+        prompt.didChangeText()
+
+        var plan = WorkflowMarkdown(url: fixture.root.appendingPathComponent("plan.md"))
+        try Data("# Plan\n\n- Check timeouts".utf8).write(to: plan.url)
+        host.rootView = inspector(plan)
+        try await waitUntil { visibleEditor()?.isEditable != true }
+        plan.expanded = false
+        host.rootView = inspector(plan)
+        try await waitUntil { visibleEditor()?.string == edit }
+        #expect(terminal.workflowStep == .review)
+        #expect(try fixture.store.savedTasks().isEmpty)
+    }
+
+    @Test func standalonePromptsCopyInAnyOrderWithOnlyTheOptedInVisibleIssueLink() async throws {
+        let fixture = try WorkflowFixture()
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let flows = WorkflowController(store: fixture.store, pasteboard: board)
+        let repo = try #require(GitHubRepository(remote: "https://github.com/team/example"))
+        let issue = GitHubIssue(repository: repo, number: 8, title: "Private title", body: "Private body")
+        let link = try #require(IssueLink(github: issue))
+        flows.select(issue.id)
+        let prompts = await flows.examples()
+        for step: WorkflowStep in [.review, .implement, .investigate, .plan] {
+            let prompt = try #require(prompts[step])
+            try flows.copyPrompt(prompt, for: issue.id, availableLink: link)
+            #expect(board.string(forType: .string) == prompt)
+        }
+        let edited = "Plan the smallest change."
+        try flows.copyPrompt(edited, for: issue.id, selectedLink: link, availableLink: link)
+        let copied = edited + "\n\nIssue: https://github.com/team/example/issues/8"
+        #expect(board.string(forType: .string) == copied)
+        #expect(throws: WorkflowError.self) {
+            try flows.copyPrompt("Hidden", for: issue.id, selectedLink: link)
+        }
+        flows.select(.change)
+        #expect(throws: WorkflowError.self) {
+            try flows.copyPrompt("Wrong issue", for: .change, selectedLink: link, availableLink: link)
+        }
+        #expect(throws: WorkflowError.self) { try flows.copyPrompt("Stale editor", for: issue.id) }
+        #expect(board.string(forType: .string) == copied)
+        #expect(try fixture.store.savedTasks().isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: fixture.library.path))
     }
 
     @Test func copiesAttemptPathsAndLoadsMarkdownAcrossStagesWithoutTrustingLaterFileEdits() async throws {
@@ -865,6 +916,37 @@ struct WorkflowControllerTests {
 }
 
 struct WorkflowFileTests {
+    @Test func readsAFormattedPlanOutsideTheLibraryAndPicksUpReplacements() async throws {
+        let fixture = try WorkflowFixture()
+        let url = fixture.root.appendingPathComponent("Implementation plan.md")
+        let plan = """
+            # Implementation
+
+            1. **Inspect** the current behavior.
+               - [ ] Check the existing tests.
+
+            ```swift
+            let initial = true
+            ```
+            """
+        try Data(plan.utf8).write(to: url)
+        let file = WorkflowMarkdown(url: url)
+        let blocks = try await file.read()
+        try #require(blocks.count == 4)
+        #expect(blocks[0].content == .heading(1, AttributedString("Implementation")))
+        #expect(blocks[1].marker == .number(1))
+        #expect(blocks[2].marker == .task(checked: false) && blocks[2].depth == 2)
+        #expect(blocks[3].content == .code("let initial = true", language: "swift"))
+        #expect(try Data(contentsOf: url) == Data(plan.utf8))
+        #expect(try fixture.store.savedTasks().isEmpty)
+
+        try Data("## Revised".utf8).write(to: url, options: .atomic)
+        let revised = try await file.read()
+        #expect(revised.first?.content == .heading(2, AttributedString("Revised")))
+        try FileManager.default.removeItem(at: url)
+        await #expect(throws: WorkflowError.self) { try await file.read() }
+    }
+
     @Test func reloadAndInstallPreserveEditsAndIsolateBrokenOrDuplicateDefinitions() throws {
         let fixture = try WorkflowFixture()
         let installed = try fixture.store.library()

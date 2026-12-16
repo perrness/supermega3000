@@ -346,7 +346,7 @@ final class ReviewController {
         } catch {
             guard visit == token else { return }
             versions = []
-            versionProblem = "Cannot read saved workflows. Check the saved runs in Workflow."
+            versionProblem = "Cannot read saved workflows. Check the Workflow Runs folder in Application Support."
         }
     }
 

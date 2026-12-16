@@ -24,147 +24,49 @@ SwiftUI window -> one terminal controller
 
 ## Manual workflows
 
-`WorkspaceTask.id` joins a repository and task to their runs. Switching
-branches or sessions within that pair preserves the history. `WorkspaceDelegate` owns a separate
-`WorkflowController`. The sidebar discovers saved task IDs without loading
-prompts. Opening the native inspector loads the local library and selected
-task. Hiding it doesn't replace the WebKit view. A run never starts, attaches
-to, writes to or stops a session. Use the existing launch and session controls.
-See [usage](../README.md#use-a-workflow-optional) and the
-[design, alternatives and verification](../.agent/m5-design.md).
+`WorkflowInspector` lists independent `WorkflowStep` prompts beside the
+terminal. The expanded step and edits belong to the open inspector, keyed by
+the selected task or session. Opening another prompt never marks it. Hiding
+the inspector doesn't replace the WebKit view. See
+[usage](../README.md#use-a-workflow-optional).
 
-### Library and handoff
+`WorkflowStore.examples()` reads only the named Markdown templates from
+`Workflows/` under Application Support, falling back to the app bundle per
+file. Local templates must be regular, owned UTF-8 files without links,
+at most 32 KiB. No checkout scan, YAML parsing, run creation, result polling
+or writable library is needed. `WorkflowTextView` uses a plain AppKit editor
+with per-editor undo and no rich paste, link detection or substitutions.
 
-- `Workflows/` under `~/Library/Application Support/Agent Workspace/` is the
-  only library. Seed bundled examples when creating it; explicit reinstall
-  fills gaps only. Scan at most 128 entries. Parse `.yaml`/`.yml` definitions
-  independently, report errors by file and exclude every conflicting ID.
-  Starting a run rechecks the selected definition and pins its parsed stages
-  and template text. Reload detects changes but never rewrites a run.
-- SwiftPM pins [Yams 6.3.0](https://github.com/jpsim/Yams/tree/6.3.0) (MIT).
-  Review both Swift and bundled C parser changes on upgrade. Bound input and
-  nesting and reject tag, anchor and alias syntax **before** composition.
-  Validate a single document with explicit keys, lists and approval literals.
-  Names are 1-48 lowercase ASCII letters, digits or hyphens, starting with a
-  letter. Templates are flat `.md` names. Each of 1-12 ordered stages has
-  up to four distinct inputs and one to four required outputs. A unique
-  earlier producer is required for every input.
-- `WorkflowPrompt` composes literal instructions, goal, criteria and the
-  declared inputs. Quote accepted results and rejected drafts line by
-  line under plain Markdown headings. On opening an editable draft, update
-  older generated headings. Preserve reviewed prompts and their approvals.
-  A developer can replace an intact excerpt with a short reference to the
-  same chat and restore it later. This keeps the file and its digest in the
-  run. The switch leaves edited excerpts and approval-gated results alone.
-  `WorkflowTextView` uses a plain AppKit text view with per-editor undo,
-  no rich paste, link detection or automatic substitutions. Markdown is
-  source, not HTML, executable templates or links to load. Import explicitly
-  copies or appends text, never adopts a file path.
-- **Copy Prompt** appends the previewed output instructions and hands the
-  prompt to the pasteboard. Generate paths from the current attempt at copy
-  time so retries and revisions never inherit an old destination. **Add Link
-  to Issue** selects a temporary URL built from the current GitHub or Jira
-  issue identity. The controller rechecks the visible link and task after
-  validating the saved results. The URL is appended only to the clipboard
-  copy. The workflow never reads issue body links or embeds provider text.
-  Review before manual paste and submission. Workflows don't
-  generate CLI flags, override repository instructions, parse transcripts
-  or consume provider state. Model, effort and session policies are advice.
+**Copy Prompt** checks the task and copies the edited text without file
+instructions or earlier results. **Add Link to Issue** opts into one previewed
+URL built from the GitHub or Jira issue identity. Recheck it against the
+visible issue and task source before touching the pasteboard. Never pull URLs
+or content from issue bodies. Only the developer pastes into the CLI.
 
-### Working files and chat context
+**Open Markdown** keeps the chosen URL and expansion state in memory per
+task or session. `WorkflowMarkdown` reuses the bounded, non-link-following
+Markdown import and `IssueBlock` parser off the main actor. The read-only
+`IssueBody` renders in the panel, with the same link and embedded content
+rules as GitHub issues. Replacing, closing or reloading a file retires the
+old view and its read. Neither the file path nor the content goes to tmux,
+the prompt or a saved run.
 
-Each editable attempt has a working directory under
-`Workflow Runs/<task-id>/<run-uuid>/<stage>-<attempt-uuid>/`. It follows the
-run across terminals and app launches. Agent prompts specify absolute paths
-for the declared outputs, such as `investigation.md`. CLI permissions still
-apply. The app reads just these names on entry, during **Check Results** and
-about every two seconds while the stage is open. It uses the same file type,
-ownership, size and UTF-8 checks as manual import. Discard results from stale
-requests, visits and edit generations.
+The optional mark is a session-local `@aw-workflow-v1` tmux option. Its
+only value is a known step ID, never a prompt or issue link. A pre-launch
+mark travels with the exact `LaunchRequest`. For live changes, check the
+selected task and session, revalidate the pane and use `if-shell -F` with
+the ownership marker before setting or clearing the option. Discovery reads
+the mark alongside the existing metadata. A missing or unknown step means
+unmarked. It is not part of session identity or agent activity. Restart
+creates a new, unmarked session.
 
-A working file fills an absent draft. During that visit, subsequent writes
-update it until a developer edit, including clearing the editor. An existing
-draft wins on reload. **Use File…** explicitly replaces an edited draft.
-Submitting preserves the editor contents as a separate immutable result
-and creates any absent working file. The working copy has no authority over
-submitted files, decisions, checks or Review.
+### Earlier runs
 
-**Chat only** is available on intermediate stages with no approval requirement
-and no result text. The `chatDraft` state persists the selection and stops
-file instructions and loading for that stage. Continuing stores the prompt
-and a `chatOnly` decision without result text, file, approval or digest.
-Each dependent input points to
-the producer attempt with a nil digest. Validate this against the ordered
-predecessors and distinguish it from a missing file in Workflow and Review.
-The new prompt references the conversation. No CLI conversation is captured,
-identified or transferred. Reopening this step starts with empty results and
-retires downstream decisions just like a file-backed step.
-
-### Decisions and recovery
-
-Each run has a UUID, an ordered accepted prefix, a current attempt and
-retained history. The final accepted attempt stays current on completion.
-Every attempt has its own UUID and references its inputs by producing
-attempt and, for saved files, SHA-256 digest.
-
-| Action | Result |
-| --- | --- |
-| Submit for Review | Require a nonblank prompt and every named result. Seal the results as immutable Markdown. |
-| Continue in Same Chat | Record a chat-only decision and prepare the next prompt. |
-| Request Changes | Preserve the rejected version and feedback. Open a new attempt with that revision context. |
-| Approve | Bind the decision to a fingerprint of the reviewed attempt, including stage, prompt, input versions and output digests. Do not advance. |
-| Advance / Finish | Require intact results, no pending feedback and any required approval. Accept just that version. Prepare the next draft or complete the run. |
-| Retry / Revise / Reopen | Start unapproved with empty results or an editable copy. Reopening a prior stage moves it and everything downstream to history. No historical approval authorizes new work. |
-
-`WorkflowStore` is independent of the Git catalog. `Workflow Runs/<task-id>/`
-holds `runs-v1.json` (selected run, other runs, snapshots, prompts, drafts,
-feedback, decisions, artifact references and checksum) and
-`<attempt-uuid>-<output>-<digest>.md` files. These are local, not encrypted.
-Manually entered or imported content is persisted. No automatic issue cache,
-credentials, session target, terminal transcript or live import path.
-
-- Use owned directories and descriptor-relative file operations. Reject
-  traversal, symlinks, hard-linked or nonregular files, invalid UTF-8 and
-  unsafe controls. Limit YAML, templates and feedback to 32 KiB each, results
-  to 64 KiB each, saved prompts to 640 KiB and the task document to 16 MiB.
-  Limit each run to 256 attempts and 256 submitted results. Report limits
-  rather than evicting history.
-- Verify the record, task identity, ordered references and approvals on
-  load. Recheck active files before copying or deciding. Missing or replaced
-  bytes block use, even after approval. If availability changes during a
-  decision, refresh the affected state instead of silently changing the
-  action. Restore exact bytes or deliberately start a new attempt.
-- Under a nonblocking directory lock compare the on-disk revision with the
-  opened one. Synchronize temporary files, publish new results exclusively,
-  then atomically replace the record. An interruption can leave unreferenced
-  files; never adopt arbitrary results or overwrite a collision. A retry may
-  reuse byte-identical content. Checksums detect damage, not a malicious
-  same-user rewrite. The lock coordinates app instances, not outside editors.
-- File work runs off the main actor. Scope callbacks to a visit and edits
-  to a generation so stale reads, imports or saves can't replace newer work.
-  Debounce draft saves, flush before loading another task or changing state,
-  and defer quit for pending writes. Keep failed edits in memory; discarding
-  them or quitting without saving requires an explicit decision.
-
-### Independent result checks
-
-**Check Results** flushes pending edits, compares the exact saved task
-revision, validates the run's producer references and approval fingerprints
-and re-reads the accepted prefix and current attempt. Hash the bytes before
-decoding Markdown. Distinguish missing, differing and unsafe/unreadable files
-from matching files, empty outputs and unsubmitted drafts. Output names are
-unique across a definition. Existing file-backed inputs retain their original
-encoding and approval fingerprints. A chat-only input binds an approval to
-the preceding attempt ID without claiming to verify chat content.
-
-`WorkflowCheck` is a time-stamped, in-memory report for one task, revision,
-run, stage and attempt. An edit, decision, reload or departure clears it.
-While the inspector holds a report, recheck about every two seconds. Discard
-late reads by report ID and invalidate on a revision, availability or digest
-status change. This is not a filesystem transaction. Copy and decisions
-still recheck at use, with or without a report. A matching hash says nothing
-about the author, tests, implementation or satisfaction of criteria. There
-is **no edge** from an agent event or terminal exit to a check or decision.
+The sidebar still indexes saved task IDs without loading prompts. Review
+can inspect `Workflow Runs/<task-id>/runs-v1.json` and the Markdown files
+it references. Keep the original checks on task identity, records, inputs,
+approval fingerprints and file digests. No prompt or pin changes these
+records. See the [original run format](../.agent/m5-design.md).
 
 ## Review and local handoff
 
@@ -258,9 +160,8 @@ Keep inline description and mapped field independent (32 KiB each, at most
 64 mapped lines). Each retrieval has a new identity. `WorkflowStore`
 can list saved versions without hydrating artifacts. Reading a selected run
 checks its saved revision, accepted prefix, current attempt, producer IDs,
-approval fingerprints and files **on a copy**. Selection in M5 doesn't
-change. Drafts and submitted results are labelled separately; a retry or
-reopen makes a new attempt. Old attempts remain in Workflow History.
+approval fingerprints and files **on a copy**. Drafts and submitted results
+are labelled separately. The record and session's current mark don't change.
 
 `ReviewScope` binds an explicit decision to a visit/evidence generation,
 Git snapshot, visible Jira version, selected run/attempt and task record
@@ -316,7 +217,7 @@ identifies work started with **New Session**. For a local task or issue,
 
 All digests use UTF-8 and 64 lowercase hex digits. Provider lookups use
 `task.source` so the same Jira assignment remains visible across checkouts.
-Sessions, workflows, review drafts and worktree associations use the full ID.
+Sessions, earlier workflow runs, review drafts and worktree associations use the full ID.
 Renaming an issue leaves that ID intact. A second clone of the same repo
 gets separate history. Choosing another repo preserves the Jira selection
 and clears any GitHub selection.

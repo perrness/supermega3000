@@ -112,7 +112,7 @@ struct ReviewCriteriaView: View {
 
     var body: some View {
         Text("Developer assessment").font(.headline)
-        Text("Enter evidence or a remaining check, then assess. This never approves a plan or advances a workflow.")
+        Text("Enter evidence or a remaining check, then assess.")
             .font(.callout)
         Button("Add Local Criterion", systemImage: "plus") { controller.addCriterion(visit: visit) }
         ForEach(draft.localCriteria) { item in criterion(item) }
@@ -140,9 +140,11 @@ struct ReviewCriteriaView: View {
                     .secondary)
             }
         }
-        Divider()
-        Text("Workflow evidence").font(.headline)
-        workflowPicker
+        if !controller.versions.isEmpty || controller.versionProblem != nil || controller.workflowProblem != nil {
+            Divider()
+            Text("Saved workflow evidence").font(.headline)
+            workflowPicker
+        }
         if let selected = controller.workflow {
             ReviewWorkflowView(workflow: selected)
             ForEach(selected.criteria) { item in criterion(item) }
@@ -157,7 +159,7 @@ struct ReviewCriteriaView: View {
     }
 
     @ViewBuilder private var workflowPicker: some View {
-        Text("Choose a saved run and its active attempts. Retired versions remain in Workflow → History.")
+        Text("Inspect a saved run from an earlier version of the app. Session marks are separate.")
             .font(.callout).foregroundStyle(.secondary)
         if let problem = controller.versionProblem { ReviewWarning(problem) }
         if let problem = controller.workflowProblem { ReviewWarning(problem) }
@@ -274,8 +276,6 @@ private struct ReviewWorkflowView: View {
             .font(.caption).foregroundStyle(.secondary)
         if let missing = workflow.run.unavailable {
             ReviewWarning("Missing or changed result in \(missing.label). Decisions depending on it cannot be used.")
-        } else if let remaining = workflow.run.outstanding {
-            Text(verbatim: "Workflow: " + remaining).font(.callout)
         }
         DisclosureGroup("Version details") {
             Text(verbatim: "Run \(workflow.run.id)\nRevision \(workflow.version.revision)")

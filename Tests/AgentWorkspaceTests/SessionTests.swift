@@ -90,6 +90,45 @@ struct PrivateTmux: Sendable {
 
 @Suite(.enabled(if: PrivateTmux.available, "Requires tmux on PATH"))
 struct SessionTests {
+    @Test @MainActor func workflowMarksFollowIndividualSessionsAcrossSwitchesAndRediscovery() async throws {
+        let tmux = try PrivateTmux()
+        defer { tmux.cleanup() }
+        let fixture = try GitFixture()
+        let manager = fixture.manager(environment: tmux.environment)
+        let terminal = TerminalController(manager: manager)
+        await terminal.selectRepository(at: fixture.repository)
+        let task = terminal.task
+        terminal.resize(to: tmux.size, for: terminal.connectionID)
+        await terminal.markWorkflowStep(.review, task: task, sessionID: nil)
+        await terminal.start(terminal.launchRequest())
+        let first = try #require(terminal.selected)
+        #expect(first.workflowStep == .review)
+
+        terminal.select(task)
+        terminal.resize(to: tmux.size, for: terminal.connectionID)
+        await terminal.start(terminal.launchRequest())
+        let second = try #require(terminal.selected)
+        #expect(second.workflowStep == nil)
+        await terminal.markWorkflowStep(.plan, task: task, sessionID: second.id)
+        #expect(terminal.workflowStep == .plan)
+        terminal.resume(first)
+        await terminal.markWorkflowStep(.verify, task: task, sessionID: second.id)
+        #expect(terminal.workflowStep == .review)
+        terminal.detach()
+        await terminal.markWorkflowStep(.investigate, task: task, sessionID: first.id)
+
+        let reopened = TerminalController(manager: manager)
+        await reopened.refresh()
+        let restored = try #require(reopened.sessions.first(where: first.matches))
+        #expect(restored.workflowStep == .investigate)
+        #expect(reopened.sessions.first(where: second.matches)?.workflowStep == .plan)
+        reopened.resume(restored)
+        await reopened.markWorkflowStep(nil, task: task, sessionID: first.id)
+        await reopened.refresh()
+        #expect(reopened.selectedID == first.id && reopened.workflowStep == nil)
+        #expect(reopened.sessions.first(where: second.matches)?.workflowStep == .plan)
+    }
+
     @Test @MainActor func resumesJiraAndLocalShellsWithoutJiraAndStopsOnlyOne() async throws {
         let tmux = try PrivateTmux()
         defer { tmux.cleanup() }

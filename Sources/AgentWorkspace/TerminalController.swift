@@ -11,6 +11,7 @@ final class TerminalController {
         let program: Program
         let suggestedName: String?
         let plan: LaunchPlan
+        let workflowStep: WorkflowStep?
     }
     enum Operation: String {
         case choosing = "Opening repository"
@@ -21,6 +22,7 @@ final class TerminalController {
         case starting = "Starting"
         case stopping = "Stopping"
         case restarting = "Restarting"
+        case marking = "Updating session"
     }
 
     var program: Program = .shell
@@ -36,6 +38,7 @@ final class TerminalController {
     private(set) var repository: LocalRepository?
     private(set) var repositoryTask: WorkspaceTask?
     private var chosenMode: LaunchMode?
+    private var nextWorkflowStep: WorkflowStep?
     var launchName: String?
     var launchBase: LocalBranch?
     var latestFromOrigin = false
@@ -59,6 +62,11 @@ final class TerminalController {
     @ObservationIgnored private var activityRequest: UUID?
 
     var selected: WorkspaceSession? { sessions.first { $0.id == selectedID } }
+    var workflowStep: WorkflowStep? {
+        if let selected { return selected.workflowStep }
+        return nextWorkflowStep
+    }
+
     func contextualTask(_ source: WorkspaceTask) -> WorkspaceTask {
         source.scoped(to: repositoryTask)
     }
@@ -219,6 +227,7 @@ final class TerminalController {
 
     private func resetLaunch() {
         chosenMode = nil
+        nextWorkflowStep = nil
         launchName = nil
         launchBase = nil
         latestFromOrigin = false
@@ -388,9 +397,27 @@ final class TerminalController {
         phase = .connecting
     }
 
+    func markWorkflowStep(_ step: WorkflowStep?, task: WorkspaceTask, sessionID: UUID?) async {
+        guard self.task == task, selectedID == sessionID, operation == nil else { return }
+        guard let session = selected else {
+            nextWorkflowStep = step
+            return
+        }
+        operation = .marking
+        refreshID = nil
+        defer { operation = nil }
+        do {
+            try await manager.markWorkflowStep(step, in: session)
+            if let index = sessions.firstIndex(where: session.matches) { sessions[index].workflowStep = step }
+        } catch {
+            errorMessage = "Could not update the workflow stage. \(error.localizedDescription)"
+        }
+    }
+
     func launchRequest(suggestedName: String? = nil) -> LaunchRequest? {
         guard let plan = try? plan(suggestedName: suggestedName) else { return nil }
-        return LaunchRequest(task: task, program: program, suggestedName: suggestedName, plan: plan)
+        return LaunchRequest(
+            task: task, program: program, suggestedName: suggestedName, plan: plan, workflowStep: nextWorkflowStep)
     }
 
     func start(_ request: LaunchRequest?, observe: Bool = false) async {
@@ -430,7 +457,8 @@ final class TerminalController {
             case .start(let request):
                 operation = request.plan.fetchesOrigin ? .fetchingAndStarting : .starting
                 live = try await manager.start(
-                    task: request.task, program: request.program, plan: request.plan, size: size, observe: observe)
+                    task: request.task, program: request.program, plan: request.plan, size: size, observe: observe,
+                    workflowStep: request.workflowStep)
                 if case .worktree = request.plan { await reloadWorkspaces() }
                 if case .branch = request.plan { await refreshCheckout() }
             }

@@ -1,6 +1,6 @@
 # Implementation
 
-Make the smallest change that satisfies the developer's request. Follow
-the approved plan if provided. Preserve existing work. If the scope needs
-to change, stop and describe the decision instead of proceeding. Report
-the files affected, behavior changed and any outstanding concerns.
+Implement the requested change, following the plan if there is one. Keep
+the change focused, follow repository conventions and preserve unrelated
+work. Add or update relevant tests, run the appropriate checks and summarize
+the behavior changed and any remaining concerns.

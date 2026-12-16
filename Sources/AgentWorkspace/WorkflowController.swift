@@ -74,29 +74,26 @@ final class WorkflowController {
         }
     }
 
-    func showFiles(saved: Bool = false) {
-        do {
-            let root = try store.directory(saved ? "Workflow Runs" : "Workflows", create: false)
-            let folder = try saved ? root?.child(task.id, create: false) : root
-            guard let folder, NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: folder.path) else {
-                throw WorkflowError("Couldn't show the folder in Finder. Reload to check its location.")
-            }
-        } catch {
-            self.error = error.localizedDescription
-        }
+    func examples() async -> [WorkflowStep: String] {
+        await Task.detached { [store] in store.examples() }.value
     }
 
-    func showOutputFolder(visit: UUID) async {
-        guard self.visit == visit, let snapshot = document else { return }
-        do {
-            let files = try await Task.detached { [store] in try store.outputFiles(for: snapshot) }.value
-            guard self.visit == visit else { return }
-            if !NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: files.path) {
-                throw WorkflowError("Couldn't show the result folder in Finder.")
-            }
-        } catch {
-            if self.visit == visit { self.error = error.localizedDescription }
+    func copyPrompt(
+        _ prompt: String, for task: WorkspaceTask, selectedLink: IssueLink? = nil, availableLink: IssueLink? = nil
+    ) throws {
+        guard self.task == task else { throw WorkflowError("The selected task changed.") }
+        guard selectedLink == nil || (selectedLink == availableLink && selectedLink?.source == task.source) else {
+            throw WorkflowError("The issue link changed. Review the prompt again.")
         }
+        try WorkflowText.check(prompt, limit: WorkflowText.promptLimit, field: "Prompt")
+        var text = prompt
+        if let selectedLink {
+            text += "\n\n" + selectedLink.promptLine
+            try WorkflowText.check(text, limit: WorkflowText.promptLimit, field: "Full prompt")
+        }
+        let board = pasteboard ?? .general
+        board.clearContents()
+        guard board.setString(text, forType: .string) else { throw WorkflowError("Could not copy the prompt.") }
     }
 
     func refreshTasks() async {
@@ -369,13 +366,8 @@ final class WorkflowController {
                     throw WorkflowError("Check the result folder in Results before copying the prompt.")
                 }
             }
-            guard selected == issueLink(), selected == nil || selected?.source == task.source else {
-                throw WorkflowError("The issue link changed. Review the prompt again.")
-            }
-            let text = try checked.handoff(outputInstructions: outputInstructions, issueLink: selected)
-            let board = pasteboard ?? .general
-            board.clearContents()
-            guard board.setString(text, forType: .string) else { throw WorkflowError("Could not copy the prompt.") }
+            let text = try checked.handoff(outputInstructions: outputInstructions)
+            try copyPrompt(text, for: snapshot.task, selectedLink: selected, availableLink: issueLink())
             error = nil
             notice = chatOnly ? "Copied. Paste into your chat." : "Copied. Paste into your CLI to save the results."
         } catch {

@@ -165,6 +165,18 @@ extension WorkspaceStore {
     }
 }
 
+struct WorkflowMarkdown: Identifiable, Sendable {
+    let id = UUID()
+    let url: URL
+    var expanded = true
+
+    func read() async throws -> [IssueBlock] {
+        try await Task.detached { [url] in
+            IssueBlock.markdown(try WorkflowDirectory.importMarkdown(url))
+        }.value
+    }
+}
+
 // Only the current attempt's declared filenames can supply drafts. They never supply accepted inputs.
 struct WorkflowOutputFiles: Sendable, Equatable {
     let path: String
@@ -217,6 +229,24 @@ struct WorkflowStore: Sendable {
 
     func directory(_ name: String, create: Bool) throws -> WorkflowDirectory? {
         try support.directory(name, create: create)
+    }
+
+    // Prompts work without a writable library, a YAML definition or a saved run.
+    func examples() -> [WorkflowStep: String] {
+        let folder = try? directory("Workflows", create: false)
+        var prompts: [WorkflowStep: String] = [:]
+        for step in WorkflowStep.allCases {
+            let file = step.template + ".md"
+            if let text = try? folder?.text(file, limit: WorkflowText.sourceLimit) {
+                prompts[step] = text
+            } else if let url = Assets.bundle.url(
+                forResource: step.template, withExtension: "md", subdirectory: "Workflows"),
+                let text = try? String(contentsOf: url, encoding: .utf8)
+            {
+                prompts[step] = text.trimmingCharacters(in: .newlines)
+            }
+        }
+        return prompts
     }
 
     func library(installMissing: Bool = false) throws -> WorkflowLibrary {

@@ -58,7 +58,7 @@ struct TerminalLaunch: Sendable {
 
     init(
         task: WorkspaceTask, program: Program, directory: URL, worktreeID: UUID? = nil,
-        observer: AgentActivityStore? = nil,
+        observer: AgentActivityStore? = nil, workflowStep: WorkflowStep? = nil,
         environment inherited: [String: String] = TerminalLaunch.appEnvironment()
     ) throws {
         let files = FileManager.default
@@ -107,7 +107,7 @@ struct TerminalLaunch: Sendable {
         }
         session = WorkspaceSession(
             id: id, task: task, program: program, directory: directory, worktreeID: worktreeID,
-            observation: observation)
+            observation: observation, workflowStep: workflowStep)
         environment = env
     }
 

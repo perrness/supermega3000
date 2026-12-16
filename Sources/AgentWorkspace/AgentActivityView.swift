@@ -88,7 +88,7 @@ struct AgentActivityView: View {
                 (
                     "Turn stop reported",
                     (session.program == .codex ? "Stop" : "agentStop")
-                        + ": the agent may continue. Inspect the work or use Workflow > Results > Check Results."
+                        + ": the agent may continue. Inspect the work in the terminal or Review."
                 )
             case .end: ("Unknown", "Session ended.")
             }

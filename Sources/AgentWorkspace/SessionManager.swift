@@ -50,13 +50,14 @@ actor SessionManager {
     }
 
     func start(
-        task: WorkspaceTask, program: Program, plan: LaunchPlan, size: TerminalSize, observe: Bool = false
+        task: WorkspaceTask, program: Program, plan: LaunchPlan, size: TerminalSize, observe: Bool = false,
+        workflowStep: WorkflowStep? = nil
     ) throws -> WorkspaceSession {
         guard task.belongs(to: plan.repository) else { throw WorkspaceError.changed }
         func run(_ directory: URL, tree: UUID? = nil, expected: LocalBranch? = nil) throws -> WorkspaceSession {
             try launch(
                 task: task, program: program, directory: directory, size: size, worktreeID: tree,
-                expected: expected, observe: observe)
+                expected: expected, observe: observe, workflowStep: workflowStep)
         }
         // Check for missing tools before making any Git changes. Hook setup belongs to the actual launch only.
         func preflight(_ repository: LocalRepository) throws {
@@ -123,7 +124,8 @@ actor SessionManager {
 
     private func launch(
         task: WorkspaceTask, program: Program, directory: URL, size: TerminalSize,
-        worktreeID: UUID?, expected: LocalBranch? = nil, replacing previous: WorkspaceSession? = nil, observe: Bool
+        worktreeID: UUID?, expected: LocalBranch? = nil, replacing previous: WorkspaceSession? = nil, observe: Bool,
+        workflowStep: WorkflowStep? = nil
     ) throws -> WorkspaceSession {
         guard task.repositoryID != nil else { throw WorkspaceError.changed }
         guard let config = Assets.tmux, FileManager.default.isReadableFile(atPath: config.path)
@@ -135,7 +137,7 @@ actor SessionManager {
         }
         let launch = try TerminalLaunch(
             task: task, program: program, directory: directory, worktreeID: worktreeID,
-            observer: observe ? activityStore : nil, environment: environment)
+            observer: observe ? activityStore : nil, workflowStep: workflowStep, environment: environment)
         if previous != nil && observe && program != .shell && launch.session.observation != .hooks {
             throw LaunchError.observation
         }
@@ -210,6 +212,12 @@ actor SessionManager {
     func attachment(to session: WorkspaceSession) throws -> Process {
         try requireLive(session)
         return try command(session.socket, session.attachArguments)
+    }
+
+    func markWorkflowStep(_ step: WorkflowStep?, in session: WorkspaceSession) throws {
+        try requireLive(session)
+        guard try output(command(session.socket, session.workflowArguments(step))) == "marked\n"
+        else { throw LaunchError.unavailable }
     }
 
     func stop(_ session: WorkspaceSession) throws {

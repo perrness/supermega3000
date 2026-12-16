@@ -23,6 +23,7 @@ struct WorkspaceView: View {
     @ViewState private var confirmation: Confirmation?
     @ViewState private var showIssue = false
     @ViewState private var showWorkflow = false
+    @ViewState private var workflowFiles: [Selection: WorkflowMarkdown] = [:]
     @ViewState private var reviewing = false
     @ViewState private var reviewArea = ReviewArea.changes
     @ViewState private var columns = NavigationSplitViewVisibility.automatic
@@ -89,9 +90,17 @@ struct WorkspaceView: View {
                 }
             }
         } detail: {
-            WorkspaceSplitView(selection: showWorkflow ? terminal.task : nil, terminal: terminalPane) { task in
-                WorkflowInspector(controller: workflows, terminal: terminal, jira: jira, github: github, task: task)
-                    .background { theme.palette?.base }
+            WorkspaceSplitView(selection: showWorkflow ? selection.wrappedValue : nil, terminal: terminalPane) {
+                context in
+                WorkflowInspector(
+                    controller: workflows, terminal: terminal, task: terminal.task, sessionID: terminal.selectedID,
+                    file: $workflowFiles[context]
+                ) {
+                    if let githubIssue { return IssueLink(github: githubIssue) }
+                    return issue == nil ? nil : jira.issueLink
+                }
+                .id(context)
+                .background { theme.palette?.base }
             }
             // Keep the WebKit display and PTY alive at their existing size behind Review.
             .opacity(reviewing ? 0 : 1)
@@ -110,7 +119,7 @@ struct WorkspaceView: View {
                         .labelStyle(.titleAndIcon)
                 } else {
                     Button("Workflow", systemImage: "sidebar.right") { showWorkflow.toggle() }
-                        .labelStyle(.titleAndIcon).help("Show or hide workflows for this task")
+                        .labelStyle(.titleAndIcon).help("Browse prompts, mark a stage or read Markdown")
                     Button("Review", systemImage: "doc.text.magnifyingglass") { reviewing = true }
                         .labelStyle(.titleAndIcon).help("Review the current checkout against local main")
                 }
@@ -144,6 +153,14 @@ struct WorkspaceView: View {
         .task { await reviews.refreshTasks() }
         .onChange(of: terminal.program) { observe = false }
         .onChange(of: terminal.selectedID) { observe = false }
+        .onChange(of: terminal.sessions.map(\.id)) { previous, current in
+            for id in previous where !current.contains(id) { workflowFiles[.session(id)] = nil }
+            if let id = terminal.selectedID, !previous.contains(id),
+                let file = workflowFiles.removeValue(forKey: .task(terminal.task))
+            {
+                workflowFiles[.session(id)] = file
+            }
+        }
         .onChange(of: terminal.task, initial: true) { _, task in
             observe = false
             showIssue = false
@@ -466,7 +483,18 @@ struct WorkspaceView: View {
         return HStack {
             Image(systemName: here ? "terminal.fill" : "terminal")
             VStack(alignment: .leading, spacing: 3) {
-                Text(session.program.rawValue)
+                HStack(spacing: 4) {
+                    Text(session.program.rawValue)
+                    if let step = session.workflowStep {
+                        Spacer(minLength: 0)
+                        Label(step.title, systemImage: "pin.fill")
+                            .font(.caption.weight(.medium))
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(.quaternary, in: Capsule())
+                            .fixedSize()
+                            .accessibilityLabel("Workflow: \(step.title)")
+                    }
+                }
                 Text(verbatim: "\(taskLabel(session.task)) · \(session.directory.lastPathComponent)")
                     .font(.caption).lineLimit(1).truncationMode(.middle)
                 Text("\(session.id.uuidString.prefix(6)) - \(connectionStatus(session))")

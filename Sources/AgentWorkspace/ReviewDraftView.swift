@@ -86,7 +86,7 @@ struct ReviewDraftView: View {
                     Text("\(remaining) of \(items.count) criteria unresolved · \(failed) not met")
                 }
                 if let workflow = controller.workflow, !workflow.run.finished { Text("Workflow unfinished.") }
-                if controller.workflow == nil { Text("No workflow version selected.") }
+                if controller.workflow == nil && !controller.versions.isEmpty { Text("No workflow version selected.") }
                 if controller.task?.isJira == true {
                     if controller.issue?.details == nil {
                         Text("Jira context unavailable. Check requirements manually.")

@@ -41,6 +41,20 @@ enum WorkflowText {
     }
 }
 
+enum WorkflowStep: String, CaseIterable, Sendable {
+    case investigate, design, plan, implement, verify, review
+
+    var title: String { rawValue.capitalized }
+
+    var template: String {
+        switch self {
+        case .design: "architecture"
+        case .review: "code-review"
+        default: rawValue
+        }
+    }
+}
+
 struct WorkflowStage: Identifiable, Codable, Equatable, Sendable {
     enum Session: String, Codable {
         case choice, reuse, new
