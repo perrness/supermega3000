@@ -47,8 +47,11 @@ struct TerminalGridTests {
             ])
         }
         terminal.resume(terminal.sessions[0])
-        func grid(reviewing: Bool = false, hidden: Bool = false) -> some View {
+        func grid(reviewing: Bool = false, hidden: Bool = false, theme: WorkspaceTheme = .christmas) -> some View {
             TerminalGrid(terminal: terminal, reviewing: reviewing, hidden: hidden) { Text("Launch") }
+                .overlay { WorkspaceEffects() }
+                .environment(\.workspaceTheme, theme)
+                .environment(\.scenePhase, .active)
         }
         let host = NSHostingView(rootView: grid())
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 600),
@@ -73,6 +76,10 @@ struct TerminalGridTests {
         #expect(terminal.display === original && original.hasKeyboardFocus)
         let keys: [(String, UInt16)] = [("a", 0), ("b", 11), ("c", 8), ("d", 2)]
         for index in [1, 3, 0, 2] {
+            let theme: WorkspaceTheme = index.isMultiple(of: 2) ? .gta6 : .christmas
+            host.rootView = grid(theme: theme)
+            layout()
+            try await waitUntil { displays.allSatisfy { $0.theme == theme } }
             let display = displays[index]
             let center = NSPoint(x: display.bounds.midX, y: display.bounds.midY)
             let hit = try #require(host.hitTest(display.convert(center, to: host.superview)))

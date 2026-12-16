@@ -52,6 +52,13 @@ Use **Themes** in the menu bar or the palette button in the toolbar to pick
 follows macOS. The workspace and terminal update without restarting the
 session, and the app remembers your choice across launches.
 
+**Christmas** brings a winter cabin to the launch screen, a small Santa
+by the launch controls or session status and light snowfall across the
+workspace. **GTA 6 Vibes** pairs a sunset skyline with neon edges, moving
+reflections and a bright cyan cursor. With **Reduce Motion** enabled
+in macOS, snow and moving highlights disappear. The artwork and activity
+indicators stay visible.
+
 ## Choose a repository
 
 Press **Command-O** or use the folder button at the top of the sidebar.
@@ -341,9 +348,11 @@ then **Done**, even for background tabs. Click or hover over the badge for
 the reporting tab, source and time. Detaching a session leaves its agents
 running. Exiting the command clears that tab’s status.
 
-- **Working** means the agent has reported model or tool activity. The
-  blue light slides up and down through individual model replies and
-  long pauses between reports. With **Reduce Motion** it stays still.
+- **Working** means the agent has reported model or tool activity. A light
+  moves around the session card. Each terminal shows a bar along the bottom
+  while its visible tab is working. Switching to an idle tab hides the bar
+  and leaves the other tab’s activity icon in place. The bar doesn’t estimate
+  time remaining. With **Reduce Motion** the indicators stay still.
 - **Needs attention** means there's a question, permission check, error,
   cancellation or interruption to check in the terminal. The orange count
   in the section header includes these sessions.
@@ -351,7 +360,7 @@ running. Exiting the command clears that tab’s status.
   before relying on it. Other hooks can continue the turn.
 
 A gray icon means the app can't confirm a turn status. Hover over it for
-details. A queued prompt or a live terminal alone won't start the light.
+details. A queued prompt or a live terminal alone won't trigger **Working**.
 
 | CLI | What to expect |
 | --- | --- |

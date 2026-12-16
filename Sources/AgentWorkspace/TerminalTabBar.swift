@@ -3,6 +3,7 @@ import SwiftUI
 struct TerminalTabBar: View {
     let terminal: TerminalController
     let session: WorkspaceSession
+    @Environment(\.workspacePalette) private var palette
     @ViewState private var closing: TerminalTab?
 
     private var tabs: [TerminalTab] { terminal.tabs[session.id] ?? [] }
@@ -36,7 +37,8 @@ struct TerminalTabBar: View {
         .frame(height: 36)
         .font(.callout)
         .disabled(terminal.operation != nil)
-        .background(.bar)
+        .background { WorkspaceBanner().opacity(0.72) }
+        .background(palette.base)
         .confirmationDialog(
             "Close \(closing?.title ?? "this tab")?",
             isPresented: Binding(get: { closing != nil }, set: { if !$0 { closing = nil } }),
@@ -60,7 +62,7 @@ struct TerminalTabBar: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: badge?.symbol ?? "terminal")
-                        .foregroundStyle(reading.indicator.tint)
+                        .foregroundStyle(badge == nil ? palette.accent : reading.indicator.tint(in: palette))
                     Text(verbatim: tab.title).fontWeight(tab.active ? .semibold : .regular)
                         .lineLimit(1).fixedSize()
                 }
@@ -79,7 +81,18 @@ struct TerminalTabBar: View {
             }
         }
         .buttonStyle(.plain)
-        .background(tab.active ? Color.accentColor.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 6))
+        .background {
+            let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+            shape.fill(palette.canvas.opacity(tab.active ? 1 : 0.25))
+            if tab.active {
+                shape.fill(palette.accent.opacity(0.14))
+                if reading.indicator == .working {
+                    WorkingOutline()
+                } else {
+                    shape.strokeBorder(palette.accent.opacity(0.8), lineWidth: 1)
+                }
+            }
+        }
     }
 }
 

@@ -626,16 +626,15 @@ precedence over working, then done, then a neutral reading. Check request and se
 the UI. Require a new report after an observation gap or relaunch. Keep
 earlier reports in Activity Details and reject future-dated signals.
 
-`AgentReading.indicator` drives the badge, card light, section count and
-split-pane attention icon. During continuous observation, silence leaves
-the status unchanged. Model and tool progress, including a completed Codex
-request, keep **Working** visible. Questions, permissions, errors and
-interruptions show **Needs attention**. Only a paired turn stop shows
-**Done**. Startup, submission alone and uncertain evidence leave the
-indicator neutral. The light moves only while working and respects Reduce
-Motion. Codex uses local receipt time. A missed hook can leave the status
-out of date until another report arrives. No change of selection, focus,
-terminal input or clipboard follows a report.
+`AgentReading.indicator` drives the badge, card outline, section count,
+split-pane icon and terminal activity bar. During continuous observation,
+silence leaves the status unchanged. Model and tool progress, including a
+completed Codex request, keep **Working** visible. Questions, permissions,
+errors and interruptions show **Needs attention**. Only a paired turn stop
+shows **Done**. Startup, submission alone and uncertain evidence leave the
+indicator neutral. Codex uses local receipt time. A missed hook can leave
+the status out of date until another report arrives. No change of selection,
+focus, terminal input or clipboard follows a report.
 
 ## External terminals
 
@@ -688,6 +687,23 @@ connection ID. Update the theme in place. The app owns menu shortcuts,
 uses Ghostty’s paste protection for Command-V and disables terminal escape
 sequence clipboard access. tmux clipboard integration is off. Shift-drag
 selects text even while tmux mouse mode is active.
+
+SwiftUI and Ghostty share the background color from `WorkspaceTheme.Palette`.
+Ghostty gets the foreground, cursor, selection and 16 ANSI colors for both
+appearances. System follows the window. Explicit themes use the same colors
+for both appearances, so switching themes keeps the grid and buffer intact.
+
+The split header and sidebar summarize the session. For attached panes,
+`TerminalController.paneActivity` reads the visible tab or the session itself
+for older direct agent launches. A **Working** reading lights the active tab
+and the bar in Ghostty’s 12-point bottom padding. Animation stops when the
+window is inactive or Reduce Motion is on. Neither effect resizes the grid
+or infers progress from terminal output.
+
+A single `WorkspaceEffects` overlay covers the sidebar, split views and
+terminal surfaces without taking clicks or focus. Christmas animates a
+bounded set of Core Animation layers so each frame can reuse the rendered
+workspace. Reduce Motion removes the snow and leaves neon accents static.
 
 This local developer app is not App Sandbox isolation. Commands have the
 user's normal permissions and macOS privacy controls still apply. Select

@@ -410,6 +410,14 @@ final class TerminalController {
         }
     }
 
+    // The sidebar summarizes the session. The terminal bar belongs only to
+    // the visible tab, even when a different tab needs attention.
+    func paneActivity(_ session: WorkspaceSession) -> (reading: AgentReading, tab: TerminalTab?) {
+        guard session.observation == .terminal else { return (reading(session), nil) }
+        guard let tab = activeTab(in: session) else { return (AgentReading(.off), nil) }
+        return (reading(tab), tab)
+    }
+
     private func updateActivity(_ id: UUID, state: AgentActivity?, sinceSession: Date? = nil) {
         let now = Date()
         guard let state else {

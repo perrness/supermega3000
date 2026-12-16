@@ -13,6 +13,8 @@ struct RunningSessionRow<Actions: View>: View {
     let rename: (String) -> Void
     @ViewBuilder let actions: () -> Actions
     @Environment(\.backgroundProminence) private var prominence
+    @Environment(\.workspacePalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ViewState private var hovering = false
     @ViewState private var renaming = false
     @ViewState private var draft = ""
@@ -186,7 +188,9 @@ struct RunningSessionRow<Actions: View>: View {
     }
 
     var body: some View {
-        let tint = prominence == .increased ? Color.white : reading.indicator.tint
+        let working = reading.indicator == .working
+        let tint = prominence == .increased ? Color.white : reading.indicator.tint(in: palette)
+        let card = RoundedRectangle(cornerRadius: 10, style: .continuous)
         VStack(alignment: .leading, spacing: 4) {
             heading
             context
@@ -195,15 +199,27 @@ struct RunningSessionRow<Actions: View>: View {
         .lineLimit(1)
         .foregroundStyle(prominence == .increased ? Color.white : .primary)
         .padding(.vertical, 7).padding(.horizontal, 10)
-        .background(
-            LinearGradient(
-                colors: [tint.opacity(0.11), tint.opacity(0.03)], startPoint: .leading, endPoint: .trailing),
-            in: RoundedRectangle(cornerRadius: 8)
-        )
-        .overlay(alignment: .leading) {
-            SessionRail(tint: tint, working: reading.indicator == .working)
-                .padding(.vertical, 7)
+        .background {
+            card.fill(.primary.opacity(hovering ? 0.08 : 0.035))
+            if working {
+                card.fill(palette.spectrum.opacity(0.12))
+            } else {
+                card.fill(LinearGradient(colors: [tint.opacity(0.10), .clear],
+                    startPoint: .leading, endPoint: .trailing))
+            }
         }
+        .overlay {
+            if working {
+                WorkingOutline()
+            } else {
+                card.strokeBorder(tint.opacity(hovering ? 0.5 : 0.22), lineWidth: 1)
+                    .overlay(alignment: .leading) {
+                        Capsule().fill(tint.opacity(0.85)).frame(width: 3).padding(.vertical, 9)
+                    }
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: hovering)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityAction(named: "Rename Session", editName)
@@ -214,41 +230,5 @@ struct RunningSessionRow<Actions: View>: View {
         }
         .popover(isPresented: $renaming, arrowEdge: .trailing) { nameEditor }
         .padding(.vertical, 2)
-    }
-}
-
-private struct SessionRail: View {
-    let tint: Color
-    let working: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
-
-    var body: some View {
-        let moving = working && !reduceMotion && scenePhase != .background
-        Capsule()
-            .fill(tint.opacity(moving ? 0.24 : 0.8))
-            .frame(width: working ? 4 : 3)
-            .overlay {
-                if moving {
-                    GeometryReader { bounds in
-                        let length = bounds.size.height * 0.36
-                        Capsule()
-                            .fill(
-                                LinearGradient(
-                                    colors: [tint.opacity(0), tint, tint, .white, tint, tint, tint.opacity(0)],
-                                    startPoint: .top, endPoint: .bottom)
-                            )
-                            .frame(height: length)
-                            .shadow(color: tint, radius: 3)
-                            .phaseAnimator([false, true]) { light, down in
-                                light.offset(y: down ? bounds.size.height - length : 0)
-                            } animation: { _ in
-                                .easeInOut(duration: 1.3)
-                            }
-                    }
-                }
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
     }
 }

@@ -6,31 +6,27 @@ enum Assets {
     static let tmux = bundle.url(forResource: "tmux", withExtension: "conf")
 }
 
-extension WorkspaceTheme {
-    fileprivate var terminalTheme: TerminalTheme {
-        let light = TerminalConfiguration.alabaster.background("ffffff").foreground("202328")
-            .cursorColor("202328").selectionBackground("b9d9fc")
-        let dark = TerminalConfiguration.afterglow.background("1c1d20").foreground("e6e7eb")
-            .cursorColor("e6e7eb").selectionBackground("365777")
-        let colors: TerminalConfiguration
-        switch self {
-        case .system: return TerminalTheme(light: light, dark: dark)
-        case .light: colors = light
-        case .dark: colors = dark
-        case .christmas:
-            colors = dark.background("0a1f1a").foreground("fff5dd").cursorColor("ffcc66")
-                .selectionBackground("713747")
-                .palette(1, color: "ff7785").palette(2, color: "76e5a6")
-                .palette(3, color: "ffcc66").palette(4, color: "95caff")
-                .palette(5, color: "f5a2d0").palette(6, color: "86e3d4")
-        case .gta6:
-            colors = dark.background("1a0f2e").foreground("fff1ff").cursorColor("59f0e8")
-                .selectionBackground("633276")
-                .palette(1, color: "ff776d").palette(2, color: "51efb1")
-                .palette(3, color: "ffb477").palette(4, color: "94aaff")
-                .palette(5, color: "ff72d4").palette(6, color: "59f0e8")
+private extension WorkspaceTheme.TerminalColors {
+    var configuration: TerminalConfiguration {
+        func hex(_ value: UInt32) -> String { String(format: "%06x", value) }
+        return TerminalConfiguration { builder in
+            builder.withBackground(hex(background))
+            builder.withForeground(hex(foreground))
+            builder.withCursorColor(hex(cursor))
+            builder.withCursorText(hex(background))
+            builder.withSelectionBackground(hex(selection))
+            builder.withMinimumContrast(4.5)
+            for (index, color) in ansi.enumerated() {
+                builder.withPalette(index, color: hex(color))
+            }
         }
-        return TerminalTheme(light: colors, dark: colors)
+    }
+}
+
+extension WorkspaceTheme {
+    var terminalTheme: TerminalTheme {
+        TerminalTheme(light: palette(for: .light).terminal.configuration,
+            dark: palette(for: .dark).terminal.configuration)
     }
 }
 

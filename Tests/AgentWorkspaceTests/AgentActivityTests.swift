@@ -119,6 +119,8 @@ struct ObservedSessionTests {
         store.receive(id: session.id, hook: "codex", data: try codex("PreModelRequest"), now: Date())
         await terminal.refreshActivity()
         #expect(terminal.reading(session).state == .signal(.working))
+        #expect(terminal.paneActivity(session).tab == nil)
+        #expect(terminal.paneActivity(session).reading.indicator == .working)
         store.receive(id: session.id, hook: "codex", data: try codex("PostModelRequest"), now: Date())
         await terminal.refreshActivity()
         #expect(terminal.reading(session).indicator == .working)

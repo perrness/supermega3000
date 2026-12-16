@@ -17,6 +17,7 @@ let package = Package(
             ],
             resources: [
                 .copy("Resources/Shell"),
+                .copy("Resources/Themes"),
                 .copy("Resources/tmux.conf"),
                 .copy("Resources/Workflows"),
             ]

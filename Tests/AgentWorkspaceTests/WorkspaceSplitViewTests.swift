@@ -151,7 +151,9 @@ struct WorkspaceSplitViewTests {
         let terminal = TerminalController()
         func pane(_ theme: WorkspaceTheme, reviewing: Bool = false) -> some View {
             TerminalView(terminal: terminal, connectionID: terminal.connectionID, hidden: reviewing)
+                .overlay { WorkspaceEffects() }
                 .environment(\.workspaceTheme, theme)
+                .environment(\.scenePhase, .active)
         }
 
         let host = NSHostingView(rootView: pane(.light))
@@ -165,6 +167,7 @@ struct WorkspaceSplitViewTests {
         try await waitUntil { terminal.size != nil && terminal.display != nil }
         let display = try #require(terminal.display)
         try await display.render(Data("keep this line".utf8))
+        let grid = try #require(terminal.size)
 
         func background(_ theme: WorkspaceTheme, reviewing: Bool = false) async throws -> TerminalColor {
             host.rootView = pane(theme, reviewing: reviewing)
@@ -172,6 +175,8 @@ struct WorkspaceSplitViewTests {
             try await waitUntil { display.theme == theme && display.isHidden == reviewing }
             let controller = try #require(display.controller)
             #expect(controller.lastConfigurationIssue == nil)
+            #expect(controller.theme == theme.terminalTheme)
+            #expect(terminal.size == grid)
             return controller.backgroundColor
         }
 
