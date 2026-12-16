@@ -215,8 +215,18 @@ actor SessionManager {
     }
 
     func markWorkflowStep(_ step: WorkflowStep?, in session: WorkspaceSession) throws {
+        try update(session, with: session.workflowArguments(step))
+    }
+
+    func rename(_ session: WorkspaceSession, to input: String) throws -> String? {
+        let name = try WorkspaceSession.normalizedName(input)
+        try update(session, with: session.nameArguments(name))
+        return name
+    }
+
+    private func update(_ session: WorkspaceSession, with arguments: [String]) throws {
         try requireLive(session)
-        guard try output(command(session.socket, session.workflowArguments(step))) == "marked\n"
+        guard try output(command(session.socket, arguments)) == "updated\n"
         else { throw LaunchError.unavailable }
     }
 

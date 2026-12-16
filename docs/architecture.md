@@ -454,6 +454,13 @@ There is no second session index, serialized launch environment or terminal
 transcript. Session IDs last until exit or reboot. The options express an
 ownership convention that other programs running as the same user can change.
 
+An optional display name lives in `@aw-name-v1` on that session only.
+Renaming revalidates the live pane and uses the same ownership check as a
+workflow mark. Only bounded, Base64-encoded text enters the tmux command.
+Missing or invalid names fall back to the program. Names aren't part of
+session identity, attach commands or provider conversations, and a fresh
+launch or restart has no custom name.
+
 On launch, activation, manual refresh and client exit, enumerate canonical
 labels in the current user's private `tmux-UID` directory. Check socket type
 and owner, then query tmux with `-N` (no server creation). Only an exact

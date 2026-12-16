@@ -93,8 +93,17 @@ struct WorkspaceSession: Identifiable, Sendable {
     var clients = 0
     var observation = ObservationMode.off
     var workflowStep: WorkflowStep?
+    var customName: String?
 
+    var displayName: String { customName ?? program.rawValue }
+    var nameAndProgram: String { customName.map { "\($0) (\(program.rawValue))" } ?? program.rawValue }
     var socket: String { "aw-" + id.uuidString.lowercased() }
+
+    static func normalizedName(_ input: String) throws -> String? {
+        let name = input.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        try WorkflowText.check(name, limit: 512, field: "Session name", allowEmpty: true)
+        return name.isEmpty ? nil : name
+    }
 
     static func socketID(_ name: String) -> UUID? {
         guard name.hasPrefix("aw-"), let id = UUID(uuidString: String(name.dropFirst(3))),
@@ -119,13 +128,13 @@ struct WorkspaceSession: Identifiable, Sendable {
     static let query = [
         "list-sessions", "-f", "#{==:#{session_name},workspace}", "-F",
         "#{session_name}\t#{session_attached}\t#{pane_dead}\t#{@agent-workspace-v1}\t#{@aw-task}\t#{@aw-program}"
-            + "\t#{@aw-directory}\t#{@aw-worktree-v1}\t#{@aw-activity-v1}\t#{@aw-workflow-v1}",
+            + "\t#{@aw-directory}\t#{@aw-worktree-v1}\t#{@aw-activity-v1}\t#{@aw-workflow-v1}\t#{@aw-name-v1}",
     ]
 
     static func parse(socket: String, output: String) -> WorkspaceSession? {
         guard let id = socketID(socket), output.last == "\n" else { return nil }
         let fields = output.dropLast().split(separator: "\t", omittingEmptySubsequences: false)
-        guard (7...10).contains(fields.count), fields[0] == "workspace", let clients = Int(fields[1]), clients >= 0,
+        guard (7...11).contains(fields.count), fields[0] == "workspace", let clients = Int(fields[1]), clients >= 0,
             fields[2] == "0", fields[3] == socket, let task = WorkspaceTask(metadata: String(fields[4])),
             let program = Program(rawValue: String(fields[5])),
             let bytes = Data(base64Encoded: String(fields[6])), let path = String(data: bytes, encoding: .utf8),
@@ -136,10 +145,16 @@ struct WorkspaceSession: Identifiable, Sendable {
         guard association.isEmpty || worktreeID?.uuidString == association else { return nil }
         let marker = fields.count >= 9 ? String(fields[8]) : ""
         let mode = marker.isEmpty || program == .shell ? .off : ObservationMode(rawValue: marker) ?? .unavailable
-        let step = fields.count == 10 ? WorkflowStep(rawValue: String(fields[9])) : nil
+        let step = fields.count >= 10 ? WorkflowStep(rawValue: String(fields[9])) : nil
+        var name: String?
+        if fields.count == 11, !fields[10].isEmpty, let data = Data(base64Encoded: String(fields[10])),
+            let text = String(data: data, encoding: .utf8)
+        {
+            name = try? normalizedName(text)
+        }
         return WorkspaceSession(
             id: id, task: task, program: program, directory: URL(fileURLWithPath: path, isDirectory: true),
-            worktreeID: worktreeID, clients: clients, observation: mode, workflowStep: step)
+            worktreeID: worktreeID, clients: clients, observation: mode, workflowStep: step, customName: name)
     }
 
     func matches(_ other: WorkspaceSession) -> Bool {
@@ -156,10 +171,19 @@ struct WorkspaceSession: Identifiable, Sendable {
     }
 
     func workflowArguments(_ step: WorkflowStep?) -> [String] {
+        optionArguments("@aw-workflow-v1", value: step?.rawValue)
+    }
+
+    func nameArguments(_ name: String?) -> [String] {
+        // The branch of if-shell is parsed as tmux commands. Never interpolate a raw title.
+        optionArguments("@aw-name-v1", value: name.map { Data($0.utf8).base64EncodedString() })
+    }
+
+    private func optionArguments(_ option: String, value: String?) -> [String] {
         let change =
-            step.map { "set-option -t =workspace: @aw-workflow-v1 \($0.rawValue)" }
-            ?? "set-option -u -t =workspace: @aw-workflow-v1"
-        return ["if-shell", "-F", "-t", "=workspace:", ownerCheck, "\(change) ; display-message -p marked"]
+            value.map { "set-option -t =workspace: \(option) \($0)" }
+            ?? "set-option -u -t =workspace: \(option)"
+        return ["if-shell", "-F", "-t", "=workspace:", ownerCheck, "\(change) ; display-message -p updated"]
     }
 
     var stopArguments: [String] {

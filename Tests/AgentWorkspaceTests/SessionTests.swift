@@ -23,6 +23,17 @@ import Testing
     }
 }
 
+@Test func missingOrInvalidNamesKeepTheProgramAndOtherSessionMetadata() throws {
+    let socket = "aw-" + UUID().uuidString.lowercased()
+    let metadata = "workspace\t0\t0\t\(socket)\tLOCAL-01\tGitHub Copilot\tL3RtcA==\t\thooks\treview"
+    let control = Data("name\0suffix".utf8).base64EncodedString()
+    for suffix in ["", "\t", "\tinvalid!", "\t\(control)"] {
+        let session = try #require(WorkspaceSession.parse(socket: socket, output: metadata + suffix + "\n"))
+        #expect(session.displayName == "GitHub Copilot")
+        #expect(session.observation == .hooks && session.workflowStep == .review)
+    }
+}
+
 struct PrivateTmux: Sendable {
     private static let path = ProcessInfo.processInfo.environment["PATH"] ?? ""
     static let available = TerminalLaunch.find("tmux", in: path) != nil
@@ -90,6 +101,40 @@ struct PrivateTmux: Sendable {
 
 @Suite(.enabled(if: PrivateTmux.available, "Requires tmux on PATH"))
 struct SessionTests {
+    @Test @MainActor func namesFollowIndividualPanesWithoutSwitchingOrRestartingThem() async throws {
+        let tmux = try PrivateTmux()
+        defer { tmux.cleanup() }
+        let first = try await tmux.startLegacy(.investigate)
+        let second = try await tmux.startLegacy(.investigate)
+        let pid = try tmux.pid(second)
+        let terminal = TerminalController(manager: tmux.manager)
+        defer { terminal.detach() }
+        await terminal.refresh()
+        terminal.resume(first)
+        let connection = terminal.connectionID
+        await terminal.connect(connection, size: tmux.size) { _ in }
+        try #require(terminal.phase == .attached)
+
+        let title = "S\u{f8}k / API; '#{pane_pid}'"
+        await terminal.rename(second, to: "  \(title)  ")
+        #expect(terminal.sessions.first(where: second.matches)?.displayName == title)
+        #expect(terminal.selected?.customName == nil && terminal.selectedID == first.id)
+        #expect(try tmux.pid(second) == pid)
+        await terminal.rename(first, to: "UI\nreview")
+        #expect(terminal.selected?.displayName == "UI review")
+        #expect(terminal.phase == .attached && terminal.connectionID == connection)
+        terminal.detach()
+
+        let reopened = TerminalController(manager: SessionManager(environment: tmux.environment))
+        await reopened.refresh()
+        let restored = try #require(reopened.sessions.first(where: second.matches))
+        #expect(restored.displayName == title && restored.attachCommand == second.attachCommand)
+        await reopened.rename(restored, to: " \t ")
+        await reopened.refresh()
+        #expect(reopened.sessions.first(where: second.matches)?.displayName == "Shell")
+        #expect(reopened.sessions.first(where: first.matches)?.displayName == "UI review")
+    }
+
     @Test @MainActor func workflowMarksFollowIndividualSessionsAcrossSwitchesAndRediscovery() async throws {
         let tmux = try PrivateTmux()
         defer { tmux.cleanup() }
@@ -181,6 +226,7 @@ struct SessionTests {
         try tmux.command(first.socket, ["set-option", "-t", "=workspace:", "@agent-workspace-v1", second.socket])
         #expect(try await reopened.discover().isEmpty)
         await #expect(throws: LaunchError.unavailable) { try await reopened.attachment(to: first) }
+        await #expect(throws: LaunchError.unavailable) { try await reopened.rename(first, to: "Other") }
         await #expect(throws: LaunchError.unavailable) { try await reopened.stop(first) }
     }
 

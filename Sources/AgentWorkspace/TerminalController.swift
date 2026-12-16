@@ -414,6 +414,19 @@ final class TerminalController {
         }
     }
 
+    func rename(_ session: WorkspaceSession, to name: String) async {
+        guard operation == nil, sessions.contains(where: session.matches) else { return }
+        operation = .marking
+        refreshID = nil
+        defer { operation = nil }
+        do {
+            let saved = try await manager.rename(session, to: name)
+            if let index = sessions.firstIndex(where: session.matches) { sessions[index].customName = saved }
+        } catch {
+            errorMessage = "Could not rename the session. \(error.localizedDescription)"
+        }
+    }
+
     func launchRequest(suggestedName: String? = nil) -> LaunchRequest? {
         guard let plan = try? plan(suggestedName: suggestedName) else { return nil }
         return LaunchRequest(

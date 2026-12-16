@@ -6,7 +6,12 @@ struct RunningSessionRow: View {
     let context: String
     let connection: String
     let attachedHere: Bool
+    let rename: (String) -> Void
     @Environment(\.backgroundProminence) private var prominence
+    @ViewState private var hovering = false
+    @ViewState private var renaming = false
+    @ViewState private var draft = ""
+    @FocusState private var naming: Bool
 
     private var symbol: String {
         switch session.program {
@@ -22,31 +27,77 @@ struct RunningSessionRow: View {
         }
     }
 
-    private func heading(_ name: String, icon: Bool = true) -> some View {
+    private func title(_ name: String, icon: Bool = true) -> some View {
         HStack(spacing: 4) {
             Group {
-                if icon { Label(name, systemImage: symbol) } else { Text(name) }
+                if icon { Label(name, systemImage: symbol) } else { Text(verbatim: name) }
             }
-            .accessibilityLabel(session.program.rawValue)
+            .truncationMode(.middle)
+            .accessibilityLabel(session.nameAndProgram)
+            .help(session.nameAndProgram)
+            Button("Rename Session", systemImage: "pencil", action: editName)
+                .labelStyle(.iconOnly).buttonStyle(.borderless).help("Rename Session")
+                .opacity(hovering || attachedHere ? 1 : 0)
+        }
+    }
+
+    private func heading(_ name: String, icon: Bool = true) -> some View {
+        HStack(spacing: 4) {
+            title(name, icon: icon)
             Spacer(minLength: 0)
             activity
         }
     }
 
     private var heading: some View {
-        let name = session.program.rawValue
-        let short = session.program == .copilot ? "Copilot" : name
+        let name = session.displayName
+        let short = session.customName == nil && session.program == .copilot ? "Copilot" : name
         return ViewThatFits(in: .horizontal) {
             heading(name)
             if short != name { heading(short) }
-            heading(short, icon: false)
+            if session.customName == nil { heading(short, icon: false) }
             VStack(alignment: .leading, spacing: 4) {
-                Label(name, systemImage: symbol)
+                title(name)
                 activity
             }
         }
         .labelStyle(.titleAndIcon)
         .font(.callout.weight(.semibold))
+    }
+
+    private func editName() {
+        draft = session.customName ?? ""
+        renaming = true
+    }
+
+    private func saveName(_ name: String) {
+        renaming = false
+        if name != (session.customName ?? "") { rename(name) }
+    }
+
+    private var nameEditor: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Session name").font(.headline)
+                Spacer()
+                Text("\(session.program.rawValue) · \(session.id.uuidString.prefix(6))")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            TextField("Session name", text: $draft, prompt: Text(session.program.rawValue))
+                .textFieldStyle(.roundedBorder).disableAutocorrection(true)
+                .focused($naming).onAppear { naming = true }
+                .onSubmit { saveName(draft) }
+                .onExitCommand { renaming = false }
+            HStack {
+                if session.customName != nil {
+                    Button("Use Default") { saveName("") }.buttonStyle(.borderless)
+                }
+                Spacer()
+                Button("Cancel") { renaming = false }.keyboardShortcut(.cancelAction)
+                Button("Save") { saveName(draft) }.buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(14).frame(width: 300)
     }
 
     private var location: some View {
@@ -119,6 +170,10 @@ struct RunningSessionRow: View {
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+        .accessibilityAction(named: "Rename Session", editName)
+        .onHover { hovering = $0 }
+        .contextMenu { Button("Rename Session...", systemImage: "pencil", action: editName) }
+        .popover(isPresented: $renaming, arrowEdge: .trailing) { nameEditor }
         .padding(.vertical, 2)
     }
 }

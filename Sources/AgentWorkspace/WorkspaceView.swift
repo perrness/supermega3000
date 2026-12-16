@@ -199,7 +199,7 @@ struct WorkspaceView: View {
         } message: { action in
             let session = action.session
             let label = taskLabel(session.task)
-            let target = "\(session.program.rawValue) \(session.id.uuidString.prefix(6)) (\(label))"
+            let target = "\(session.nameAndProgram) \(session.id.uuidString.prefix(6)) (\(label))"
             let impact = "This ends \(target) for every client, including Ghostty."
             if action.restart {
                 let setup =
@@ -237,7 +237,8 @@ struct WorkspaceView: View {
             header {
                 if let selected = terminal.selected {
                     HStack {
-                        Text(selected.program.rawValue).font(.headline).fixedSize()
+                        Text(verbatim: selected.nameAndProgram).font(.headline)
+                            .lineLimit(1).truncationMode(.middle).help(selected.nameAndProgram)
                         Label(selected.directory.path, systemImage: "folder")
                             .lineLimit(1).truncationMode(.middle).help(selected.directory.path)
                         Spacer(minLength: 0)
@@ -482,7 +483,9 @@ struct WorkspaceView: View {
                     context: session.task.isRepository ? folder : "\(taskLabel(session.task)) · \(folder)",
                     connection: connectionStatus(session),
                     attachedHere: session.id == terminal.selectedID && terminal.phase == .attached
-                )
+                ) { name in
+                    Task { await terminal.rename(session, to: name) }
+                }
                 .tag(Selection.session(session.id))
             }
         } header: {
@@ -571,7 +574,7 @@ struct WorkspaceView: View {
                 ProgressView().controlSize(.small)
                 Text("\(terminal.operation?.rawValue ?? "Connecting")...")
             } else if let selected = terminal.selected {
-                Text("\(selected.program.rawValue) - \(connectionStatus(selected))").font(.headline)
+                Text("\(selected.nameAndProgram) - \(connectionStatus(selected))").font(.headline)
                 Text("Resume to reconnect to this session.").foregroundStyle(.secondary)
             } else if terminal.repository == nil {
                 ContentUnavailableView(

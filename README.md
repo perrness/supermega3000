@@ -236,6 +236,12 @@ choose another repository or resume an existing session.
    also checks when it becomes active and when a client exits. It never
    relaunches an exited shell or agent.
 
+To tell sessions on the same task apart, hover over a row in **Running
+sessions** and click the pencil, or right-click and choose **Rename Session...**.
+Type a name and press Return. Escape cancels; **Use Default** restores the
+program name. You can rename a detached session without switching to it.
+The name stays with that pane when you quit and reopen the app.
+
 **Stop** ends only the selected session, for *all* connected terminals.
 **Restart** checks the original folder, shell and tools first, then ends that
 session and starts a fresh process with a new ID. It does not resume a CLI
