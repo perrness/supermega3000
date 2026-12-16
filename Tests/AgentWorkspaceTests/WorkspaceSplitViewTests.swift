@@ -17,6 +17,30 @@ struct WorkspaceSplitViewTests {
         func updateNSView(_ view: NSView, context: Context) {}
     }
 
+    @Test func gitOptionsUseAtMostOneExtraRowWithTheInspectorOpen() async throws {
+        _ = NSApplication.shared
+        let fixture = try GitFixture()
+        try fixture.git("remote", "add", "origin", fixture.root.appendingPathComponent("origin").path)
+        try fixture.git("switch", "-qc", "feature/working-on-sign-in")
+        let terminal = TerminalController(manager: fixture.manager())
+        await terminal.selectRepository(at: fixture.repository)
+        try #require(terminal.checkout != nil)
+
+        func height(_ width: CGFloat) -> CGFloat {
+            let bar = GitWorkspaceBar(
+                terminal: terminal, project: nil, suggestedName: "api-42-fix-sign-in", width: width)
+            return NSHostingView(rootView: bar.frame(width: width)).fittingSize.height
+        }
+
+        let oneRow = height(832)
+        for mode in [TerminalController.LaunchMode.switchBranch, .branch, .worktree] {
+            terminal.launchMode = mode
+            for width: CGFloat in [832, 450, 270] {
+                #expect(height(width) <= 2 * oneRow, "\(mode) at \(width) pt")
+            }
+        }
+    }
+
     @Test func inspectorStaysWithinTheExistingDetailColumn() throws {
         _ = NSApplication.shared
         var terminal: NSView?
