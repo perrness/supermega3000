@@ -10,6 +10,8 @@ struct AgentActivityStore: Sendable {
     static let configuration = "AGENT_WORKSPACE_HOOKS"
     private static let record = "signal.json"
     private static let gap = "interrupted"
+    private static let copilotProgress = ["userPromptTransformed", "postToolUse", "postToolUseFailure"]
+    private static let codexTool = "codex-tool"
     private let support: WorkspaceStore
 
     init(support: WorkspaceStore) {
@@ -44,11 +46,13 @@ struct AgentActivityStore: Sendable {
             && flags.contains("--no-daemon") && flags.contains("--config")
     }
 
-    private static func copilotPlugin(_ executable: String, id: UUID) throws -> [String: Data] {
+    private static func copilotPlugin(_ executable: String, id: UUID, progress: Bool = true) throws -> [String: Data] {
         var hooks: [String: [[String: Any]]] = [:]
-        let events = [
+        var events = [
             "sessionStart", "userPromptSubmitted", "notification", "agentStop", "errorOccurred", "sessionEnd",
         ]
+        // Only observe results. A failing Copilot preToolUse command can deny a tool call.
+        if progress { events += copilotProgress }
         for event in events {
             var command: [String: Any] = [
                 "type": "command", "exec": executable, "args": ["--agent-workspace-hook", event], "timeoutSec": 1,
@@ -68,10 +72,14 @@ struct AgentActivityStore: Sendable {
     private static func codexFlags(_ executable: String) throws -> String {
         // This command crosses both TOML and a provider-selected shell. Never quote a checkout or event value.
         guard executable.wholeMatch(of: /[a-zA-Z0-9_ .+()\/-]+/) != nil else { throw LaunchError.observation }
-        let command = "exec '\(executable)' --agent-workspace-hook codex"
-        let events = ["SessionStart", "PreModelRequest", "PostModelRequest", "PermissionRequest", "Stop", "Interrupt"]
-        let entries = events.map {
-            "\($0)=[{hooks=[{type=\"command\",command=\"\(command)\",timeout=1,async=true}]}]"
+        let events = [
+            "SessionStart", "UserPromptSubmit", "PreModelRequest", "PostModelRequest", "PreToolUse", "PostToolUse",
+            "PermissionRequest", "Stop", "Interrupt",
+        ]
+        let entries = events.map { event in
+            let hook = event == "PreToolUse" || event == "PostToolUse" ? codexTool : "codex"
+            let command = "exec '\(executable)' --agent-workspace-hook \(hook)"
+            return "\(event)=[{hooks=[{type=\"command\",command=\"\(command)\",timeout=1,async=true}]}]"
         }
         return "hooks={" + entries.joined(separator: ",") + "}"
     }
@@ -114,11 +122,16 @@ struct AgentActivityStore: Sendable {
         return state
     }
 
-    func receive(id: UUID, hook: String, data: Data, now: Date) {
+    func receive(id: UUID, hook command: String, data: Data, now: Date) {
+        // Tool output can exceed the stdin budget. A dropped progress sample must not break turn pairing.
+        if command == Self.codexTool || Self.copilotProgress.contains(command) {
+            guard !data.isEmpty, data.count <= AgentEvent.limit else { return }
+        }
+        let hook = command == Self.codexTool ? "codex" : command
         guard let folder = try? directory(id, create: false) else { return }
         do {
             // Background requests and stops can arrive together. Never depend on a running UI to serialize them.
-            try folder.locked(until: .now() + .milliseconds(50)) {
+            try folder.locked(until: .now() + .milliseconds(150)) {
                 guard try folder.read(Self.gap, limit: 1) == nil else { return }
                 var state = try read(folder, id: id)
                 let previous = state
@@ -139,9 +152,12 @@ struct AgentActivityStore: Sendable {
             let state = try read(folder, id: session.id)
             guard state.program == session.program else { return }
             if state.program == .copilot, let executable = Bundle.main.executableURL?.path {
-                for (name, expected) in try Self.copilotPlugin(executable, id: session.id) {
-                    try folder.remove(name, matching: expected)
+                var plugin = try Self.copilotPlugin(executable, id: session.id)
+                // A pane started before the progress hooks were added may outlive the upgrade.
+                if try folder.read("hooks.json", limit: 64 * 1024) != plugin["hooks.json"] {
+                    plugin = try Self.copilotPlugin(executable, id: session.id, progress: false)
                 }
+                for (name, expected) in plugin { try folder.remove(name, matching: expected) }
             }
             if try folder.read(Self.gap, limit: 1) != nil { try folder.remove(Self.gap, matching: Data()) }
             try folder.remove(Self.record, matching: WorkflowText.encode(state))

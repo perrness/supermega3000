@@ -4,7 +4,12 @@ import Foundation
 struct AgentEvent: Codable, Equatable, Sendable {
     enum Kind: String, Codable {
         case start, working, permissionCheck, requestEnded, requestFailed, requestCancelled, interrupted, stop
-        case submitted, permissionPrompt, question, error, end
+        case submitted, processing, toolUse, toolResult, toolFailed, permissionPrompt, question, inputReturned, error,
+            end
+
+        var copilotProgress: Bool {
+            self == .processing || self == .toolResult || self == .toolFailed || self == .inputReturned
+        }
     }
 
     struct Request: Codable, Equatable, Sendable {
@@ -17,6 +22,7 @@ struct AgentEvent: Codable, Equatable, Sendable {
     let turn: String?
     let request: Request?
     let milliseconds: Int64?
+    let tool: String?
 
     enum Invalid: Error { case payload }
     static let limit = 64 * 1024
@@ -52,12 +58,16 @@ struct AgentEvent: Codable, Equatable, Sendable {
             guard object["sessionId"] == nil, object["turnId"] == nil else { throw Invalid.payload }
             let session = try identity(object["session_id"])
             var request: Request?
+            var tool: String?
             switch object["hook_event_name"] as? String {
             case "SessionStart":
                 guard let source = object["source"] as? String,
                     ["startup", "resume", "compact", "clear", "fork"].contains(source), object["turn_id"] == nil
                 else { throw Invalid.payload }
-                return Self(kind: .start, session: session, turn: nil, request: nil, milliseconds: nil)
+                return Self(kind: .start, session: session, turn: nil, request: nil, milliseconds: nil, tool: nil)
+            case "UserPromptSubmit":
+                guard object["prompt"] is String else { throw Invalid.payload }
+                kind = .submitted
             case "PreModelRequest", "PostModelRequest":
                 guard let sampling = object["kind"] as? String else { throw Invalid.payload }
                 if ["foreground_compaction", "background_compaction"].contains(sampling) { return nil }
@@ -75,6 +85,17 @@ struct AgentEvent: Codable, Equatable, Sendable {
                     default: throw Invalid.payload
                     }
                 }
+            case "PreToolUse", "PostToolUse":
+                guard let name = object["tool_name"] as? String, !name.isEmpty, object["tool_input"] != nil else {
+                    throw Invalid.payload
+                }
+                tool = try identity(object["tool_use_id"])
+                if object["hook_event_name"] as? String == "PostToolUse" {
+                    guard object["tool_response"] != nil else { throw Invalid.payload }
+                    kind = .toolResult
+                } else {
+                    kind = name == "request_user_input" ? .question : .toolUse
+                }
             case "PermissionRequest":
                 guard object["tool_name"] is String, object["tool_input"] != nil else { throw Invalid.payload }
                 kind = .permissionCheck
@@ -85,7 +106,8 @@ struct AgentEvent: Codable, Equatable, Sendable {
             default: throw Invalid.payload
             }
             return try Self(
-                kind: kind, session: session, turn: identity(object["turn_id"]), request: request, milliseconds: nil)
+                kind: kind, session: session, turn: identity(object["turn_id"]), request: request, milliseconds: nil,
+                tool: tool)
         }
 
         // Copilot's camelCase command hooks use the configured command, not a common event-name field.
@@ -100,6 +122,21 @@ struct AgentEvent: Codable, Equatable, Sendable {
         case "userPromptSubmitted":
             guard object["prompt"] is String else { throw Invalid.payload }
             kind = .submitted
+        case "userPromptTransformed":
+            guard object["prompt"] is String, object["transformedPrompt"] is String else { throw Invalid.payload }
+            kind = .processing
+        case "postToolUse", "postToolUseFailure":
+            guard let name = object["toolName"] as? String, !name.isEmpty, object["toolArgs"] != nil else {
+                throw Invalid.payload
+            }
+            if hook == "postToolUse" {
+                guard let result = object["toolResult"] as? [String: Any], result["resultType"] as? String == "success"
+                else { throw Invalid.payload }
+                kind = name == "ask_user" ? .inputReturned : .toolResult
+            } else {
+                guard object["error"] is String else { throw Invalid.payload }
+                kind = .toolFailed
+            }
         case "notification":
             guard object["hook_event_name"] as? String == "Notification", object["message"] is String else {
                 throw Invalid.payload
@@ -128,7 +165,7 @@ struct AgentEvent: Codable, Equatable, Sendable {
         }
         return try Self(
             kind: kind, session: identity(object["sessionId"]), turn: nil, request: nil,
-            milliseconds: number(object["timestamp"]))
+            milliseconds: number(object["timestamp"]), tool: nil)
     }
 }
 
@@ -145,6 +182,7 @@ struct AgentActivity: Codable, Equatable, Sendable {
     private(set) var problem: Problem?
     private var retired: [String] = []
     private var requests: [AgentEvent.Request] = []
+    private var tools: [String]?
     private var submitted = false
 
     init(id: UUID, program: Program, now: Date) {
@@ -154,30 +192,38 @@ struct AgentActivity: Codable, Equatable, Sendable {
     }
 
     static let lifetime: TimeInterval = 90
+    private static let toolLimit = 128
 
     var valid: Bool {
         guard program != .shell, retired.count <= 129, requests.count <= 257,
+            (tools?.count ?? 0) <= Self.toolLimit,
             (last == nil) == (observed == nil)
         else { return false }
-        guard let last else { return retired.isEmpty && requests.isEmpty }
-        let ids = retired + requests.map(\.id) + [last.session, last.turn].compactMap { $0 }
+        guard let last else { return retired.isEmpty && requests.isEmpty && tools == nil && !submitted }
+        let ids = retired + requests.map(\.id) + (tools ?? []) + [last.session, last.turn].compactMap { $0 }
         guard ids.allSatisfy({ $0.wholeMatch(of: /[0-9a-f]{64}/) != nil }),
             requests.allSatisfy({ $0.attempt > 0 }), !retired.contains(where: { $0 == last.turn })
         else { return false }
         if program == .copilot {
             guard let milliseconds = last.milliseconds, milliseconds > 0,
-                observed == Date(timeIntervalSince1970: Double(milliseconds) / 1000)
+                observed == Date(timeIntervalSince1970: Double(milliseconds) / 1000),
+                last.turn == nil, last.request == nil, last.tool == nil, tools == nil,
+                retired.isEmpty, requests.isEmpty
             else { return false }
-            return last.turn == nil && last.request == nil && retired.isEmpty && requests.isEmpty
-                && [.start, .submitted, .permissionPrompt, .question, .stop, .error, .end].contains(last.kind)
+            if last.kind.copilotProgress { return submitted }
+            return [.start, .submitted, .permissionPrompt, .question, .stop, .error, .end].contains(last.kind)
         }
-        guard !submitted, last.milliseconds == nil, (last.kind == .start) == (last.turn == nil),
-            last.turn == nil || !requests.isEmpty
+        guard last.milliseconds == nil, (last.kind == .start) == (last.turn == nil),
+            last.turn == nil ? (!submitted && requests.isEmpty && tools == nil) : (submitted || !requests.isEmpty)
         else { return false }
         switch last.kind {
         case .working, .requestEnded, .requestFailed, .requestCancelled:
-            return last.request != nil && last.request == requests.last
-        case .start, .permissionCheck, .interrupted, .stop: return last.request == nil
+            return last.tool == nil && last.request != nil && last.request == requests.last
+        case .toolUse, .toolResult, .question:
+            guard let tool = last.tool else { return false }
+            return last.request == nil && tools?.contains(tool) == true
+        case .submitted: return submitted && requests.isEmpty && last.request == nil && last.tool == nil
+        case .start, .permissionCheck, .interrupted, .stop: return last.request == nil && last.tool == nil
         default: return false
         }
     }
@@ -192,7 +238,8 @@ struct AgentActivity: Codable, Equatable, Sendable {
                 problem = .conflict
                 return
             }
-            guard last != nil || event.kind == .start else {
+            // SessionStart can be skipped before hook review. Only a root start can bind this launch.
+            guard last != nil || event.kind == .start || event.kind == .submitted || event.kind == .working else {
                 problem = .missingStart
                 return
             }
@@ -202,16 +249,25 @@ struct AgentActivity: Codable, Equatable, Sendable {
                     throw AgentEvent.Invalid.payload
                 }
                 // Even a delayed sessionEnd breaks continuity. There is no hook replay cursor on resume.
-                if event.kind != .end, let previous = last?.milliseconds, ms <= previous {
-                    if ms == previous && event != last { problem = .sequence }
-                    return
+                if event.kind != .end, let previous = last?.milliseconds {
+                    guard ms >= previous, event != last else { return }
+                    if event.kind.copilotProgress && !submitted { return }
+                    if last?.kind == .question && (event.kind == .toolResult || event.kind == .toolFailed) { return }
+                    if ms == previous {
+                        // Parallel tool results can tie. Prefer a boundary or attention report over progress.
+                        if event.kind.copilotProgress { return }
+                        if last?.kind.copilotProgress != true {
+                            problem = .sequence
+                            return
+                        }
+                    }
                 }
                 recordCopilot(event, at: source)
             } else {
                 recordCodex(event, at: now)
             }
         } catch {
-            problem = .invalid
+            if problem != .sequence { problem = .invalid }
         }
     }
 
@@ -226,7 +282,12 @@ struct AgentActivity: Codable, Equatable, Sendable {
         case .stop:
             if !submitted || problem != nil { problem = .sequence }
             submitted = false
-        case .permissionPrompt, .question: break
+        case .processing, .toolResult, .toolFailed, .inputReturned:
+            if problem == .invalid { problem = nil }
+        case .permissionPrompt, .question, .error:
+            // A fresh session notification is useful even if we can no longer pair a stop.
+            if problem != nil { submitted = false }
+            problem = nil
         default:
             submitted = false
             problem = nil
@@ -239,15 +300,16 @@ struct AgentActivity: Codable, Equatable, Sendable {
             if retired.contains(turn) { return }
             let different = last?.turn != turn
             let terminal = last?.kind == .stop || last?.kind == .interrupted
-            if event.kind == .working, let request = event.request {
-                if different {
-                    if let prior = last?.turn {
-                        retired.append(prior)
-                        if !terminal { problem = .sequence }
-                    }
-                    requests = []
-                    if terminal { problem = nil }
-                }
+            if different && (event.kind == .submitted || event.kind == .working) {
+                if let prior = last?.turn { retired.append(prior) }
+                requests = []
+                tools = nil
+                submitted = event.kind == .submitted
+                problem = nil
+            }
+            if event.kind == .submitted {
+                guard different else { return }
+            } else if event.kind == .working, let request = event.request {
                 if let prior = requests.first(where: { $0.id == request.id }) {
                     guard prior == requests.last, request.attempt > prior.attempt else { return }
                 }
@@ -257,6 +319,18 @@ struct AgentActivity: Codable, Equatable, Sendable {
                 }
                 if request.id == requests.last?.id { requests.removeLast() }
                 requests.append(request)
+            } else if let tool = event.tool {
+                guard !different, !terminal else { return }
+                if tools?.contains(tool) == true {
+                    guard event.kind == .toolResult, last?.tool == tool else { return }
+                } else {
+                    guard (tools?.count ?? 0) < Self.toolLimit else { return }
+                    if tools == nil { tools = [] }
+                    tools?.append(tool)
+                }
+                // Another parallel tool finishing doesn't answer an outstanding question.
+                if last?.kind == .question, last?.tool != tool { return }
+                if last?.kind == .permissionCheck, event.kind != .question { return }
             } else if different {
                 // An end before its start cannot become a new working turn later.
                 retired.append(turn)
@@ -272,7 +346,7 @@ struct AgentActivity: Codable, Equatable, Sendable {
                 }
                 return
             } else if event.request != nil {
-                if event.kind == .requestEnded && last?.kind == .permissionCheck { return }
+                if event.kind == .requestEnded && (last?.kind == .permissionCheck || last?.tool != nil) { return }
                 if last?.request != nil && last?.kind != .working {
                     problem = .sequence
                     return
@@ -284,6 +358,7 @@ struct AgentActivity: Codable, Equatable, Sendable {
         } else {
             problem = nil
         }
+        if problem == .invalid { problem = nil }
         last = event
         observed = date
     }
@@ -291,10 +366,11 @@ struct AgentActivity: Codable, Equatable, Sendable {
     func reading(since: Date, now: Date) -> AgentReading {
         if let problem { return AgentReading(.problem(problem), observed) }
         guard let last, let observed else { return AgentReading(.listening) }
-        guard (0...Self.lifetime).contains(now.timeIntervalSince(observed)) else {
-            return AgentReading(.stale, observed)
+        guard observed <= now else { return AgentReading(.stale, observed) }
+        guard now.timeIntervalSince(observed) <= Self.lifetime else {
+            return AgentReading(.stale, observed, history: last.kind)
         }
-        guard observed >= since else { return AgentReading(.previous, observed) }
+        guard observed >= since else { return AgentReading(.previous, observed, history: last.kind) }
         return AgentReading(.signal(last.kind), observed)
     }
 }
@@ -306,11 +382,27 @@ struct AgentReading: Equatable, Sendable {
         case signal(AgentEvent.Kind)
     }
 
+    enum Indicator { case working, attention, done, failed, paused, quiet }
+
     let state: State
     let observed: Date?
+    let history: AgentEvent.Kind?
 
-    init(_ state: State, _ observed: Date? = nil) {
+    var indicator: Indicator {
+        switch state {
+        case .signal(.working), .signal(.processing), .signal(.toolUse), .signal(.toolResult), .signal(.inputReturned):
+            .working
+        case .signal(.permissionCheck), .signal(.permissionPrompt), .signal(.question): .attention
+        case .signal(.stop): .done
+        case .signal(.requestFailed), .signal(.toolFailed), .signal(.error): .failed
+        case .signal(.requestCancelled), .signal(.interrupted), .problem(.ended): .paused
+        default: .quiet
+        }
+    }
+
+    init(_ state: State, _ observed: Date? = nil, history: AgentEvent.Kind? = nil) {
         self.state = state
         self.observed = observed
+        self.history = history
     }
 }

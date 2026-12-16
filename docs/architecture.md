@@ -539,14 +539,28 @@ content. Hook payloads can include sensitive conversation fragments; process
 them only in memory. Never open a supplied path or read provider logs,
 terminal bytes or credentials to determine activity.
 
-`AgentActivity` pins a provider session on a supported start. Codex tracks
-root turn, request and attempt, rejecting retired turns and stale retries.
-A completed model request ends the working indication, not the turn.
-Permission checks precede decisions. Copilot has no hook turn ID: use source
-milliseconds only within the pinned session, never for joining identities.
-Submission may be queued. Notifications report a request, not whether it's
-still pending. Conflicting or overlapping evidence is unknown. A stop
-reports a boundary, not quiescence. Neither provider proves success.
+`AgentActivity` pins a provider session on a session start, a root prompt
+submission or a Codex root sampling request. This allows observation after
+a missed startup hook. Tool results, notifications and stops cannot establish
+identity. A different provider session closes the route.
+
+- Codex tracks root turns, requests and attempts, rejecting retired turns
+  and stale retries. A new root prompt or request can start another turn
+  even when the previous stop was missed. `PreToolUse` and `PostToolUse`
+  track up to 128 hashed tool IDs per turn. A delayed model completion or
+  unrelated tool result cannot clear a `request_user_input` question.
+  A completed model request isn't a turn end. An access check precedes the
+  actual permission decision.
+- Copilot has no hook turn ID. Compare source milliseconds only within the
+  pinned session. Submission may be queued. Prompt transformation and tool
+  results report progress only with an open submission. An `ask_user`
+  result can supersede an input notification; unrelated tool results cannot.
+  Tied progress defers to a boundary or notification. Overlapping submissions
+  cannot establish which prompt stopped.
+
+The helper drops over-budget supplemental progress samples without losing
+turn pairing. Requests may already be answered, and a reported stop is a
+boundary, not quiescence. Neither provider proves success.
 
 `AgentActivityStore` keeps one bounded snapshot in
 `Activity-v1/<session-uuid>/` in app support, not an event log. Reuse the
@@ -561,9 +575,11 @@ signals are advisory, not authenticated against other same-user processes.
 While observed sessions exist, `TerminalController` polls about every two
 seconds. `SessionManager` revalidates each live tmux identity before reading
 its snapshot. Check request and session identity again when returning to
-the UI. Require fresh evidence after an interruption or relaunch. A report
-older than 90 seconds or implausibly dated is unknown, not idle. Use local
-receipt time for Codex; delayed or lost hooks cannot be reconstructed.
+the UI. Require fresh evidence after an interruption or relaunch. Earlier
+reports and reports older than 90 seconds are labeled as history, never
+idle or current. Only fresh activity animates; Reduce Motion keeps the
+indicator static. Future-dated reports aren't presented as history. Use
+local receipt time for Codex; delayed or lost hooks cannot be reconstructed.
 No change of selection, focus, terminal input or clipboard follows a report.
 
 ## External terminals

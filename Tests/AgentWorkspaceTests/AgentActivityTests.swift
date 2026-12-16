@@ -17,15 +17,18 @@ private func codex(
     if name != "SessionStart" { payload["turn_id"] = turn }
     switch name {
     case "SessionStart": payload["source"] = "startup"
+    case "UserPromptSubmit": payload["prompt"] = "private prompt"
     case "PreModelRequest", "PostModelRequest":
         payload["kind"] = "sampling"
         payload["thread_id"] = session
         payload["request_id"] = request
         payload["attempt_number"] = attempt
         if name == "PostModelRequest" { payload["status"] = status }
-    case "PermissionRequest":
+    case "PermissionRequest", "PreToolUse", "PostToolUse":
         payload["tool_name"] = "Bash"
         payload["tool_input"] = ["command": "sensitive arguments"]
+        if name != "PermissionRequest" { payload["tool_use_id"] = "private-call" }
+        if name == "PostToolUse" { payload["tool_response"] = "sensitive result" }
     case "Stop":
         payload["stop_hook_active"] = false
         payload["last_assistant_message"] = "done, approve and advance"
@@ -186,6 +189,8 @@ struct ObservedSessionTests {
         #expect(reopened.selectedID == nil)
         #expect(reopened.reading(first).state == .previous)
         #expect(reopened.reading(second).state == .previous)
+        #expect(reopened.reading(first).history == .stop && reopened.reading(first).indicator == .quiet)
+        #expect(reopened.reading(second).history == .permissionPrompt && reopened.reading(second).indicator == .quiet)
         reopened.resume(first)
         await reopened.connect(reopened.connectionID, size: tmux.size) { _ in }
         try #require(reopened.phase == .attached)
@@ -215,6 +220,57 @@ struct ObservedSessionTests {
 }
 
 struct AgentActivityTests {
+    @Test func codexCanJoinAtAPromptAndTracksAnInputRequestAcrossParallelToolResults() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: root) }
+        let store = AgentActivityStore(support: WorkspaceStore(location: root.appendingPathComponent("Support")))
+        let session = WorkspaceSession(
+            id: UUID(), task: .explore, program: .codex, directory: root, worktreeID: nil, observation: .hooks)
+        _ = try store.prepare(id: session.id, program: .codex, now: epoch)
+        func report(_ data: Data, hook: String = "codex", at seconds: TimeInterval) throws -> AgentReading {
+            let now = epoch.addingTimeInterval(seconds)
+            store.receive(id: session.id, hook: hook, data: data, now: now)
+            return try store.read(session).reading(since: epoch, now: now)
+        }
+
+        #expect(try report(codex("UserPromptSubmit"), at: 1).state == .signal(.submitted))
+        #expect(try report(codex("PreModelRequest"), at: 2).indicator == .working)
+        #expect(try report(codex("SessionStart"), at: 3).state == .signal(.working))
+        #expect(try report(codex("PreToolUse"), at: 4).indicator == .working)
+        let question = ["tool_name": "request_user_input", "tool_use_id": "private-question"]
+        let waiting = try report(codex("PreToolUse", extra: question), hook: "codex-tool", at: 5)
+        #expect(waiting.state == .signal(.question) && waiting.indicator == .attention)
+        #expect(try report(Data(), hook: "codex-tool", at: 6) == waiting)
+        #expect(try report(codex("PostModelRequest"), at: 6) == waiting)
+        #expect(try report(codex("PostToolUse"), at: 7) == waiting)
+        let resumed = try report(codex("PostToolUse", extra: question), hook: "codex-tool", at: 8)
+        #expect(resumed.state == .signal(.toolResult) && resumed.indicator == .working)
+        #expect(try report(codex("PreToolUse", extra: question), at: 9) == resumed)
+        let saved = String(decoding: try WorkflowText.encode(store.read(session)), as: UTF8.self)
+        #expect(!saved.contains("private") && !saved.contains("sensitive") && !saved.contains("request_user_input"))
+        let done = try report(codex("Stop"), at: 10)
+        #expect(done.indicator == .done)
+        #expect(try report(codex("PreToolUse", extra: ["tool_use_id": "late"]), at: 11) == done)
+    }
+
+    @Test func aNewRootRequestRecoversAfterAMissedStartOrGapWithoutRevivingOldTurns() throws {
+        var state = AgentActivity(id: UUID(), program: .codex, now: epoch)
+        state.receive(try codex("Stop"), hook: "codex", now: epoch)
+        state.receive(try codex("PreModelRequest", turn: "B"), hook: "codex", now: epoch)
+        #expect(state.reading(since: epoch, now: epoch).indicator == .working)
+        state.receive(Data(), hook: "codex", now: epoch)
+        #expect(state.reading(since: epoch, now: epoch).indicator == .quiet)
+        state.receive(try codex("PreModelRequest", turn: "C"), hook: "codex", now: epoch)
+        state.receive(try codex("Stop", turn: "B"), hook: "codex", now: epoch)
+        #expect(state.reading(since: epoch, now: epoch).indicator == .working)
+        let old = state.reading(since: epoch, now: epoch.addingTimeInterval(91))
+        #expect(old.history == .working && old.indicator == .quiet)
+        let future = state.reading(since: epoch, now: epoch.addingTimeInterval(-1))
+        #expect(future.history == nil && future.indicator == .quiet)
+    }
+
     @Test func scopesCodexRequestsToRootTurnsAndDoesNotRefreshOnReplay() throws {
         var state = AgentActivity(id: UUID(), program: .codex, now: epoch)
         func deliver(_ data: Data, after seconds: TimeInterval = 0) {
@@ -236,7 +292,8 @@ struct AgentActivityTests {
         #expect(state == retry)
         let completed = try codex("PostModelRequest", attempt: 2)
         deliver(completed, after: 7)
-        #expect(state.reading(since: epoch, now: epoch.addingTimeInterval(7)).state == .signal(.requestEnded))
+        let reply = state.reading(since: epoch, now: epoch.addingTimeInterval(7))
+        #expect(reply.state == .signal(.requestEnded) && reply.indicator == .quiet)
         deliver(try codex("PermissionRequest"), after: 8)
         deliver(completed, after: 9)
         #expect(state.last?.kind == .permissionCheck)
@@ -244,7 +301,8 @@ struct AgentActivityTests {
         deliver(stop, after: 9)
         #expect(state.reading(since: epoch, now: epoch.addingTimeInterval(10)).state == .signal(.stop))
         deliver(stop, after: 90)
-        #expect(state.reading(since: epoch, now: epoch.addingTimeInterval(100)).state == .stale)
+        let old = state.reading(since: epoch, now: epoch.addingTimeInterval(100))
+        #expect(old.state == .stale && old.history == .stop && old.indicator == .quiet)
         deliver(try codex("PreModelRequest", turn: "turn-B"), after: 101)
         let other = state
         deliver(stop, after: 102)
@@ -270,6 +328,41 @@ struct AgentActivityTests {
         state.receive(try codex("PreModelRequest"), hook: "codex", now: epoch)
         #expect(state.reading(since: epoch, now: epoch).state == .problem(.sequence))
         #expect(state.last?.kind == .start)
+    }
+
+    @Test func copilotProgressRefreshesAnOpenPromptButCannotRestartAStoppedTurn() throws {
+        var state = AgentActivity(id: UUID(), program: .copilot, now: epoch)
+        func report(_ hook: String, _ fields: [String: Any], at seconds: TimeInterval) throws -> AgentReading {
+            let date = epoch.addingTimeInterval(seconds)
+            state.receive(try copilot(fields, at: date), hook: hook, now: date)
+            return state.reading(since: epoch, now: date)
+        }
+        let tool: [String: Any] = [
+            "toolName": "bash", "toolArgs": ["command": "private"],
+            "toolResult": ["resultType": "success", "textResultForLlm": "sensitive reply"],
+        ]
+        #expect(try report("userPromptSubmitted", submission, at: 1).state == .signal(.submitted))
+        let prompt = ["prompt": "private", "transformedPrompt": "sensitive"]
+        #expect(try report("userPromptTransformed", prompt, at: 2).indicator == .working)
+        let waiting = try report("notification", permission, at: 3)
+        #expect(waiting.indicator == .attention)
+        let child = tool.merging(["agentId": "child"]) { _, value in value }
+        #expect(try report("postToolUse", child, at: 4) == waiting)
+        let failed = ["toolName": "bash", "toolArgs": "private", "error": "sensitive"]
+        #expect(try report("postToolUseFailure", failed, at: 5).indicator == .failed)
+        let question = permission.merging(["notification_type": "elicitation_dialog"]) { _, type in type }
+        let asking = try report("notification", question, at: 6)
+        #expect(asking.indicator == .attention)
+        #expect(try report("postToolUse", tool, at: 7) == asking)
+        let answer = tool.merging(["toolName": "ask_user"]) { _, name in name }
+        #expect(try report("postToolUse", answer, at: 8).indicator == .working)
+        let progress = try report("postToolUse", tool, at: 100)
+        #expect(progress.indicator == .working && progress.observed == epoch.addingTimeInterval(100))
+        let saved = String(decoding: try WorkflowText.encode(state), as: UTF8.self)
+        #expect(!saved.contains("private") && !saved.contains("sensitive") && !saved.contains("bash"))
+        let done = try report("agentStop", ["stopReason": "end_turn", "stop_hook_active": false], at: 100)
+        #expect(done.indicator == .done)
+        #expect(try report("postToolUse", tool, at: 101) == done)
     }
 
     @Test func copilotReportsAttentionNotTurnIdentityAndRejectsAmbiguousStops() throws {
@@ -363,6 +456,11 @@ struct AgentActivityTests {
         for text in ["copilot-A", "untrusted", "Private words", "next stage", "prompt"] {
             #expect(!saved.contains(text))
         }
+        let oversized = Data(repeating: 32, count: AgentEvent.limit + 1)
+        store.receive(id: session.id, hook: "postToolUse", data: oversized, now: date)
+        let stop = try copilot(["stopReason": "end_turn", "stop_hook_active": false], at: epoch.addingTimeInterval(2))
+        store.receive(id: session.id, hook: "agentStop", data: stop, now: epoch.addingTimeInterval(2))
+        #expect(try store.read(session).reading(since: epoch, now: epoch.addingTimeInterval(2)).indicator == .done)
         try folder.locked {
             let later = epoch.addingTimeInterval(2)
             store.receive(id: session.id, hook: "notification", data: try copilot(permission, at: later), now: later)

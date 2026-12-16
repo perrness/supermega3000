@@ -383,13 +383,7 @@ struct WorkspaceView: View {
                 && !runs.contains($0)
         }
         return List(selection: selection) {
-            if !terminal.sessions.isEmpty {
-                Section("Running sessions") {
-                    ForEach(terminal.sessions) { session in
-                        sessionRow(session).tag(Selection.session(session.id))
-                    }
-                }
-            }
+            if !terminal.sessions.isEmpty { runningSessions }
             Section(jira.connection == .connected ? "Jira · Assigned to me" : "Jira") {
                 JiraSidebar(jira: jira).selectionDisabled()
                 ForEach(assignments) { issue in
@@ -478,34 +472,33 @@ struct WorkspaceView: View {
         .help(terminal.repository == nil ? "Open this task" : "Select this task to start a new session")
     }
 
-    private func sessionRow(_ session: WorkspaceSession) -> some View {
-        let here = session.id == terminal.selectedID && terminal.phase == .attached
-        return HStack {
-            Image(systemName: here ? "terminal.fill" : "terminal")
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 4) {
-                    Text(session.program.rawValue)
-                    if let step = session.workflowStep {
-                        Spacer(minLength: 0)
-                        Label(step.title, systemImage: "pin.fill")
-                            .font(.caption.weight(.medium))
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(.quaternary, in: Capsule())
-                            .fixedSize()
-                            .accessibilityLabel("Workflow: \(step.title)")
-                    }
-                }
-                Text(verbatim: "\(taskLabel(session.task)) · \(session.directory.lastPathComponent)")
-                    .font(.caption).lineLimit(1).truncationMode(.middle)
-                Text("\(session.id.uuidString.prefix(6)) - \(connectionStatus(session))")
-                    .font(.caption).foregroundStyle(.secondary)
-                if session.program != .shell {
-                    AgentActivityView(session: session, reading: terminal.reading(session), compact: true)
+    private var runningSessions: some View {
+        let attention = terminal.sessions.filter { terminal.reading($0).indicator == .attention }.count
+        return Section {
+            ForEach(terminal.sessions) { session in
+                let folder = session.directory.lastPathComponent
+                RunningSessionRow(
+                    session: session, reading: terminal.reading(session),
+                    context: session.task.isRepository ? folder : "\(taskLabel(session.task)) · \(folder)",
+                    connection: connectionStatus(session),
+                    attachedHere: session.id == terminal.selectedID && terminal.phase == .attached
+                )
+                .tag(Selection.session(session.id))
+            }
+        } header: {
+            HStack(spacing: 5) {
+                Text("Running sessions")
+                Text("\(terminal.sessions.count)").monospacedDigit()
+                    .padding(.horizontal, 5).background(.quaternary, in: Capsule())
+                if attention > 0 {
+                    Spacer(minLength: 0)
+                    Label("\(attention)", systemImage: "exclamationmark.bubble.fill")
+                        .labelStyle(.titleAndIcon).foregroundStyle(.orange)
+                        .accessibilityLabel("Requests for attention: \(attention)")
+                        .help("Check the highlighted sessions for input or permissions")
                 }
             }
         }
-        .padding(.vertical, 3)
-        .help(session.directory.path)
     }
 
     private func connectionStatus(_ session: WorkspaceSession) -> String {
