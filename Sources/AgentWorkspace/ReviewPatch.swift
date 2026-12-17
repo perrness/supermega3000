@@ -90,11 +90,15 @@ struct ReviewPatch: Sendable {
     private(set) var message: String?
     private(set) var changes = Display()
     private(set) var fullFile: Display?
+    let hasStats: Bool
     private(set) var stats = ReviewFile.Stats(added: 0, removed: 0)
     private(set) var columns = 0
     private(set) var estimatedBytes = 0
 
-    init(message: String) { self.message = message }
+    init(message: String) {
+        self.message = message
+        hasStats = false
+    }
 
     private static func lines(_ data: Data) throws -> [Data] {
         guard data.count <= limit else { throw tooLarge }
@@ -113,7 +117,8 @@ struct ReviewPatch: Sendable {
         return result
     }
 
-    init(_ before: Data, _ after: Data) throws {
+    init(_ before: Data, _ after: Data, statsOnly: Bool = false) throws {
+        hasStats = true
         guard before != after else {
             message = "No text changes. Check the file names and modes."
             return
@@ -125,6 +130,7 @@ struct ReviewPatch: Sendable {
         var added = IndexSet()
         try Self.compare(left[...], right[...], removed: &removed, added: &added)
         stats = ReviewFile.Stats(added: added.count, removed: removed.count)
+        if statsOnly { return }
 
         var rows: [Line] = []
         var i = 0

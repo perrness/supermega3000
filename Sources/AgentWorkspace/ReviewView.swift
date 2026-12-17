@@ -15,7 +15,10 @@ struct ReviewView: View {
         let target = active ? ReviewMonitor.Target(controller) : nil
         VStack(spacing: 0) {
             if controller.context == context {
-                header
+                GeometryReader { space in
+                    header(compact: space.size.width < 420)
+                }
+                .frame(height: 44)
                 Divider()
                 if let error = controller.error {
                     HStack {
@@ -41,18 +44,19 @@ struct ReviewView: View {
         .onDisappear { if controller.context == context { controller.leave() } }
     }
 
-    private var header: some View {
+    private func header(compact: Bool) -> some View {
         let comparison = controller.selectedComparison
         let browser = controller.browser
         let visit = controller.visit
-        return HStack(spacing: 10) {
+        let request = browser.loadRequest
+        return HStack(spacing: compact ? 5 : 10) {
             if let comparison, let snapshot = comparison.snapshot {
                 let branch = ReviewFile.display(snapshot.target.branch ?? "Detached HEAD")
                 Button {
                     details.toggle()
                 } label: {
                     HStack(spacing: 5) {
-                        Image(systemName: "arrow.triangle.branch")
+                        if !compact { Image(systemName: "arrow.triangle.branch") }
                         Text(verbatim: branch).font(.callout.monospaced().weight(.medium))
                             .lineLimit(1).truncationMode(.middle)
                         Image(systemName: "chevron.down").font(.caption2)
@@ -72,7 +76,7 @@ struct ReviewView: View {
             if let index = browser.index {
                 let viewed = browser.currentIsViewed
                 let action = viewed ? "Next unviewed change" : "Mark viewed and go to next unviewed change"
-                HStack(spacing: 6) {
+                HStack(spacing: compact ? 4 : 6) {
                     Button("Previous file", systemImage: "chevron.left") { controller.browser.step(-1) }
                         .keyboardShortcut(.upArrow, modifiers: [.option, .command])
                         .disabled(index == 0).help("Previous file (⌥⌘↑)")
@@ -108,11 +112,34 @@ struct ReviewView: View {
                 .keyboardShortcut("r").help("Refresh uncommitted changes (⌘R)")
                 .disabled(context.checkout == nil)
             }
+            if let totals = controller.selectedLineTotals {
+                switch totals {
+                case .pending:
+                    if !controller.busy {
+                        ProgressView().controlSize(.small).accessibilityLabel("Counting changed lines")
+                    }
+                case .ready(let stats, let unavailable):
+                    HStack(spacing: 4) {
+                        ReviewLineCounts(stats: stats)
+                        if unavailable > 0 {
+                            Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                                .accessibilityLabel("Incomplete line counts")
+                        }
+                    }
+                    .help(unavailable == 0
+                        ? "All uncommitted lines added and removed in this checkout"
+                        : "Partial total. Some changes could not be counted.")
+                }
+            }
         }
         .buttonStyle(.borderless).labelStyle(.iconOnly)
-        .padding(.horizontal, 12).frame(height: 44)
+        .controlSize(compact ? .small : .regular)
+        .padding(.horizontal, compact ? 6 : 12).frame(maxHeight: .infinity)
         .background { WorkspaceBanner() }
         .background(.bar)
+        .task(id: [request.uuidString, comparison?.id ?? ""]) {
+            await controller.loadPreviews(visit: visit, request: request)
+        }
     }
 
     @ViewBuilder private var content: some View {
@@ -122,9 +149,6 @@ struct ReviewView: View {
             ReviewDiffView(controller: controller, visit: visit,
                 chat: chat?.sessionID == context.sessionID ? chat : nil, wrap: wrap, finding: $finding)
                 .id(visit)
-                .task(id: browser.loadRequest) {
-                    await controller.loadPreviews(visit: visit, request: browser.loadRequest)
-                }
         } else if controller.busy {
             ProgressView("Reading working tree…").controlSize(.small)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

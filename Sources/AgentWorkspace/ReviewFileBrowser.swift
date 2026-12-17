@@ -19,6 +19,7 @@ struct ReviewFileBrowser {
     private(set) var previews: [UUID: ReviewPatch] = [:]
     private let cacheBudget: Int
     private var previewStats: [UUID: ReviewFile.Stats] = [:]
+    private var unavailableStats = Set<UUID>()
     private(set) var viewport: Range<Int>?
     private var collapsed: Set<UUID> = []
     private var expanded: Set<UUID> = []
@@ -45,15 +46,38 @@ struct ReviewFileBrowser {
         file.stats ?? previewStats[file.id]
     }
 
+    enum LineTotals: Equatable {
+        case pending(Set<UUID>)
+        case ready(ReviewFile.Stats, unavailable: Int)
+    }
+
     func totals(for files: [ReviewFile]) -> ReviewFile.Stats? {
+        guard case .ready(let stats, 0) = lineTotals(for: files) else { return nil }
+        return stats
+    }
+
+    func lineTotals(for files: [ReviewFile]) -> LineTotals {
         var added = 0
         var removed = 0
+        var unavailable = 0
+        var pending = Set<UUID>()
         for file in files {
-            guard let stats = stats(for: file) else { return nil }
-            added += stats.added
-            removed += stats.removed
+            if file.problem != nil {
+                unavailable += 1
+            } else if let stats = stats(for: file) {
+                added += stats.added
+                removed += stats.removed
+            } else if let before = file.before, before.oid == file.after?.oid {
+                continue // Only the name or mode changed.
+            } else if file.special != nil || unavailableStats.contains(file.id) {
+                unavailable += 1
+            } else {
+                pending.insert(file.id)
+                if pending.count == 8 { break }
+            }
         }
-        return ReviewFile.Stats(added: added, removed: removed)
+        if !pending.isEmpty { return .pending(pending) }
+        return .ready(ReviewFile.Stats(added: added, removed: removed), unavailable: unavailable)
     }
 
     func shows(_ root: String) -> Bool {
@@ -71,6 +95,7 @@ struct ReviewFileBrowser {
         let ids = Set(sources.flatMap { $0.files.map(\.id) })
         previews = previews.filter { ids.contains($0.key) }
         previewStats = previewStats.filter { ids.contains($0.key) }
+        unavailableStats.formIntersection(ids)
         viewed.formUnion(marks)
         viewed.formIntersection(ids)
         collapsed.formUnion(marks)
@@ -179,9 +204,13 @@ struct ReviewFileBrowser {
         return root.map { ($0, ids) }
     }
 
-    mutating func apply(_ batch: [UUID: ReviewPatch]) {
+    mutating func apply(_ batch: [UUID: ReviewPatch], statsOnly: Bool = false) {
+        for (id, patch) in batch {
+            if patch.hasStats { previewStats[id] = patch.stats }
+            else { unavailableStats.insert(id) }
+        }
+        guard !statsOnly else { return }
         previews.merge(batch) { _, next in next }
-        for (id, patch) in batch where patch.message == nil { previewStats[id] = patch.stats }
         var cost = previews.values.reduce(0) { $0 + $1.estimatedBytes }
         if cost >= cacheBudget, let index {
             if viewport == nil { viewport = index..<(index + 1) }

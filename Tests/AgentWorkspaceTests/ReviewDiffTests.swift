@@ -51,6 +51,15 @@ struct ReviewDiffTests {
         #expect(browser.diff.sections.suffix(5).allSatisfy { $0.message == nil })
         #expect(browser.previews[files[0].id] == nil && browser.stats(for: files[0]) == patch.stats)
 
+        let missing = Set(files[8..<10].map(\.id))
+        #expect(browser.lineTotals(for: files) == .pending(missing))
+        let document = browser.diff.id
+        let counts = try ReviewPatch(Data("a\n".utf8), Data("b\n".utf8), statsOnly: true)
+        #expect(counts.changes.lines.isEmpty && counts.fullFile == nil)
+        browser.apply(Dictionary(uniqueKeysWithValues: missing.map { ($0, counts) }), statsOnly: true)
+        #expect(browser.lineTotals(for: files) == .ready(.init(added: 15, removed: 15), unavailable: 0))
+        #expect(browser.diff.id == document && browser.previews.count == 5)
+
         browser.setViewed(true, for: files[14].id)
         browser.hideViewed = true
         #expect(browser.selection == files[0].id && browser.nextBatch?.ids == [files[0].id])

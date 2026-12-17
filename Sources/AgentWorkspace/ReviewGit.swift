@@ -208,7 +208,7 @@ struct ReviewGit: Sendable {
     }
 
     // Validate the checkout once for a batch. Read only blobs and paths from this snapshot.
-    func patches(_ ids: Set<UUID>, in snapshot: ReviewSnapshot) throws -> [UUID: ReviewPatch] {
+    func patches(_ ids: Set<UUID>, in snapshot: ReviewSnapshot, statsOnly: Bool = false) throws -> [UUID: ReviewPatch] {
         let target = try inspect(snapshot.target.checkout)
         guard target.head == snapshot.target.head, target.sameBranch(as: snapshot.target.branch)
         else { throw WorkspaceError.changed }
@@ -216,7 +216,7 @@ struct ReviewGit: Sendable {
         for file in snapshot.files where ids.contains(file.id) {
             try Task.checkCancellation()
             do {
-                result[file.id] = try patch(file, at: target.checkout.path)
+                result[file.id] = try patch(file, at: target.checkout.path, statsOnly: statsOnly)
             } catch let error as WorkspaceError where error == .changed || error == .stale {
                 throw error
             } catch {
@@ -227,7 +227,7 @@ struct ReviewGit: Sendable {
         return result
     }
 
-    private func patch(_ file: ReviewFile, at path: String) throws -> ReviewPatch {
+    private func patch(_ file: ReviewFile, at path: String, statsOnly: Bool) throws -> ReviewPatch {
         if let reason = file.problem ?? file.special { return ReviewPatch(message: reason) }
         func blob(_ version: ReviewBlob?) throws -> Data {
             guard let version else { return Data() }
@@ -249,6 +249,6 @@ struct ReviewGit: Sendable {
         } else {
             after = try blob(file.after)
         }
-        return try ReviewPatch(before, after)
+        return try ReviewPatch(before, after, statsOnly: statsOnly)
     }
 }

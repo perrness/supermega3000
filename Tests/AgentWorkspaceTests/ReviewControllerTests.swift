@@ -37,9 +37,11 @@ struct ReviewControllerTests {
             try #require(updated(), "\(controller.stale ?? "Review did not update")")
         }
         try await waitForPage { controller.browser.diff.matches("first edit").count == 1 }
+        #expect(controller.selectedLineTotals == .ready(.init(added: 1, removed: 1), unavailable: 0))
         let visit = controller.visit
         try fixture.git("commit", "-qam", "feature work", at: checkout)
         try await waitForPage { controller.snapshot?.files.isEmpty == true && controller.browser.diff.count == 0 }
+        #expect(controller.selectedLineTotals == .ready(.init(added: 0, removed: 0), unavailable: 0))
         try Data("second edit\n".utf8).write(to: path)
         try await waitForPage { controller.browser.diff.matches("second edit").count == 1 }
         #expect(controller.visit == visit && controller.browser.fileCount == 1)
@@ -131,10 +133,13 @@ struct ReviewControllerTests {
         await load(review)
         let original = review.browser.diff
         try #require(original.sections.count == 3)
+        let totals = ReviewFileBrowser.LineTotals.ready(.init(added: 3, removed: 2), unavailable: 0)
+        #expect(review.selectedLineTotals == totals)
         for section in original.sections { review.browser.setViewed(true, for: section.file.id) }
         review.browser.hideViewed = true
         await review.refresh(visit: review.visit)
         #expect(review.browser.viewedCount == 3 && review.browser.diff.count == 0)
+        #expect(review.selectedLineTotals == totals)
         try Data("disk B\n".utf8).write(to: tracked)
         await review.checkForChanges(visit: review.visit)
         await load(review)
@@ -147,6 +152,10 @@ struct ReviewControllerTests {
         await review.open(context)
         #expect(review.browser.viewedCount == 3 && review.browser.diff.sections.allSatisfy(\.collapsed))
         #expect(review.browser.nextBatch == nil && review.browser.previews.isEmpty)
+        review.browser.query = "notes"
+        await load(review)
+        #expect(review.selectedLineTotals == totals)
+        #expect(review.browser.previews.isEmpty)
         review.leave()
         // Change just the index while away, leaving the same bytes on disk.
         try Data("new index\n".utf8).write(to: tracked)
@@ -184,7 +193,7 @@ struct ReviewControllerTests {
 
         await review.open(ReviewContext(task: task, repository: repo))
         let visit = review.visit
-        let primaryID = review.browser.selection
+        let primaryID = try #require(review.browser.selection)
         await review.addRepositories([primary.repository, other.repository, other.repository], visit: visit)
         #expect(review.comparisons.map(\.id) == [repo.path, other.repository.path])
         #expect(review.snapshot?.target.checkout.repository == repo && review.browser.fileCount == 3)
@@ -194,6 +203,12 @@ struct ReviewControllerTests {
         await load(review)
         let diff = review.browser.diff
         #expect(diff.sections.map(\.file.group) == [.unstaged, .unstaged, .staged, .untracked])
+        #expect(review.selectedLineTotals == .ready(.init(added: 3, removed: 2), unavailable: 0))
+        let extraID = try #require(review.browser.selection)
+        review.browser.track(primaryID)
+        #expect(review.selectedLineTotals == .ready(.init(added: 1, removed: 1), unavailable: 0))
+        review.browser.jump(to: extraID)
+        #expect(review.selectedLineTotals == .ready(.init(added: 3, removed: 2), unavailable: 0))
         let selected = IndexSet(integer: try #require(diff.matches("on disk").first))
         #expect(review.copyLines(selected, in: diff, visit: visit))
         let copied = "Repository: \(other.repository.path) (api-work)\ntracked:1 (working tree)\n```\non disk\n```"
@@ -224,6 +239,29 @@ struct ReviewControllerTests {
         review.removeRepository(other.repository.path, visit: visit)
         #expect(review.browser.root == repo.path && review.browser.fileCount == 1 && review.browser.viewed.isEmpty)
         #expect(board.string(forType: .string) == copied)
+    }
+
+    @Test func checkoutTotalsDistinguishModeChangesFromUnavailableLinesEvenWithNoMatches() async throws {
+        let fixture = try GitFixture()
+        let repo = try LocalRepository(path: fixture.repository.path)
+        let review = ReviewController(git: ReviewGit(store: WorkspaceStore(location: fixture.support)))
+        let empty = repo.url.appendingPathComponent("empty")
+        try Data().write(to: empty)
+        try fixture.git("add", "empty")
+        try fixture.git("commit", "-qm", "empty file")
+        try FileManager.default.removeItem(at: empty)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: repo.path + "/tracked")
+        try Data([0]).write(to: repo.url.appendingPathComponent("binary"))
+        try Data("one\ntwo".utf8).write(to: repo.url.appendingPathComponent("notes"))
+        await review.open(ReviewContext(task: WorkspaceTask(repository: repo), repository: repo))
+        review.browser.group = .staged
+        await load(review)
+        #expect(review.browser.matches.isEmpty && review.browser.previews.isEmpty)
+        #expect(review.selectedLineTotals == .ready(.init(added: 2, removed: 0), unavailable: 1))
+
+        try Data().write(to: repo.url.appendingPathComponent(".git/index.lock"))
+        await review.checkForChanges(visit: review.visit)
+        #expect(review.stale != nil && review.selectedLineTotals == nil)
     }
 
     @Test func addedWorktreesAndLateReadsStayInTheirOwnSession() async throws {

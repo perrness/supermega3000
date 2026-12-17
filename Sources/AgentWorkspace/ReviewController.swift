@@ -30,6 +30,12 @@ final class ReviewController {
         return comparisons.first { $0.id == root }
     }
 
+    var selectedLineTotals: ReviewFileBrowser.LineTotals? {
+        guard let comparison = selectedComparison, comparison.problem == nil, let snapshot = comparison.snapshot
+        else { return nil }
+        return browser.lineTotals(for: snapshot.files)
+    }
+
     @ObservationIgnored private var additions: [ReviewContext: [ReviewCheckout]] = [:]
     @ObservationIgnored private var savedViewed: [ReviewContext: [ReviewCheckout: ViewedFiles]] = [:]
     @ObservationIgnored private var checkRequest: UUID?
@@ -195,13 +201,22 @@ final class ReviewController {
         updateBrowser()
     }
 
+    // Give previews priority, then count hidden and offscreen changes without rendering them.
+    private var nextBatch: (root: String, ids: Set<UUID>, statsOnly: Bool)? {
+        if let batch = browser.nextBatch { return (batch.root, batch.ids, false) }
+        guard case .pending(let ids) = selectedLineTotals, let root = selectedComparison?.id else { return nil }
+        return (root, ids, true)
+    }
+
     func loadPreviews(visit: UUID, request: UUID) async {
         while !Task.isCancelled, self.visit == visit, browser.loadRequest == request,
-            let batch = browser.nextBatch,
+            let batch = nextBatch,
             let index = comparisons.firstIndex(where: { $0.id == batch.root }),
             let snapshot = comparisons[index].snapshot
         {
-            let read = Task.detached { [git] in try git.patches(batch.ids, in: snapshot) }
+            let read = Task.detached { [git] in
+                try git.patches(batch.ids, in: snapshot, statsOnly: batch.statsOnly)
+            }
             let result = await withTaskCancellationHandler {
                 await read.result
             } onCancel: {
@@ -209,7 +224,7 @@ final class ReviewController {
             }
             guard !Task.isCancelled, self.visit == visit, browser.loadRequest == request else { return }
             switch result {
-            case .success(let previews): browser.apply(previews)
+            case .success(let previews): browser.apply(previews, statsOnly: batch.statsOnly)
             case .failure(let error):
                 invalidate(error.localizedDescription, at: index)
                 return
