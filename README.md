@@ -66,10 +66,13 @@ open **System Settings → Privacy & Security** and use **Open Anyway** for the
 verified app.
 
 Release builds quietly check for updates on launch and every six hours.
-**Update Available** opens the notes from the bottom of the session sidebar.
+The session sidebar shows the running app's version at the bottom.
+**Update Available** appears above it and opens the release notes.
 You can also use **supermega3000 → Check for Updates…**. Choose **Later** to
-keep working or **Install and Restart** to verify the update and restart
-through the normal quit flow. Terminal shells continue running in tmux.
+keep working or **Install and Restart** to verify the update. Once verified,
+the update sheet closes and the app restarts through the normal quit flow.
+If workflow edits cannot be saved, you can choose **Keep Editing**.
+Terminal shells continue running in tmux.
 If a restart fails, the updater attempts to restore the previous app. Follow
 its recovery message if it shows a previous copy in Finder. You can also repeat
 the first-install steps with the previous release and replace the app while

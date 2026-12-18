@@ -37,7 +37,7 @@ struct AgentWorkspaceApp: App {
             .sheet(isPresented: Binding(
                 get: { !intro.isVisible && delegate.updates.presentsDetails },
                 set: { delegate.updates.presentsDetails = $0 }
-            )) {
+            ), onDismiss: { delegate.updates.detailsDidDismiss() }) {
                 UpdateDetailsSheet(updates: delegate.updates)
             }
             .environment(\.workspaceTheme, theme)
@@ -50,7 +50,7 @@ struct AgentWorkspaceApp: App {
             CommandGroup(after: .appInfo) {
                 if delegate.updates.enabled {
                     Button("Check for Updates…") { delegate.updates.check(manual: true) }
-                        .disabled(intro.isVisible)
+                        .disabled(intro.isVisible || !delegate.updates.canShowDetails)
                 }
             }
             CommandGroup(replacing: .help) {
@@ -117,8 +117,11 @@ final class WorkspaceDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard terminationPending || workflows.pending else {
+            return updates.finishQuit(approved: true) ? .terminateNow : .terminateCancel
+        }
+        updates.quitWillWaitForSave()
         if terminationPending { return .terminateLater }
-        guard workflows.pending else { return updates.finishQuit(approved: true) ? .terminateNow : .terminateCancel }
         terminationPending = true
         Task {
             let savedWorkflow = await workflows.flush()

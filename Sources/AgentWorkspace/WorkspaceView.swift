@@ -409,10 +409,10 @@ struct WorkspaceView: View {
                 HiddenTasksButton(rows: queue.hidden, restore: restore)
                     .disabled(terminal.operation != nil)
             }
+            Divider()
             if let offer = updates.offer {
-                Divider()
                 Button {
-                    updates.presentsDetails = true
+                    updates.showDetails()
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "arrow.down.circle")
@@ -428,10 +428,17 @@ struct WorkspaceView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .disabled(!updates.canShowDetails)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .help("Review the notes for supermega3000 \(offer.version.description)")
             }
+            Text(verbatim: updates.versionLabel)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
         }
         .confirmationDialog(
             "Delete saved task for \(deletion.map { taskLabel($0.task) } ?? "")?",

@@ -15,7 +15,7 @@ enum UpdateInstaller {
         else { return }
 
         let download = URL(fileURLWithPath: arguments[6], isDirectory: true)
-        guard waitForExit(parent) else { return }
+        guard await ParentExit.wait(for: parent) else { return }
 
         let temporary = FileManager.default.temporaryDirectory
         let downloadIdentity = UpdateBundle.privateDirectoryIdentity(download, in: temporary,
@@ -74,20 +74,6 @@ enum UpdateInstaller {
             contents.lastPathComponent == "Contents", bundle.lastPathComponent == UpdateRelease.bundleName
         else { return nil }
         return bundle
-    }
-
-    private static func waitForExit(_ parent: pid_t) -> Bool {
-        // A child that starts after its parent has exited is already reparented.
-        guard getppid() == parent else { return getppid() == 1 }
-        let queue = kqueue()
-        guard queue >= 0 else { return false }
-        defer { close(queue) }
-        var event = kevent(ident: UInt(parent), filter: Int16(EVFILT_PROC), flags: UInt16(EV_ADD | EV_ONESHOT),
-            fflags: UInt32(NOTE_EXIT), data: 0, udata: nil)
-        guard kevent(queue, &event, 1, nil, 0, nil) == 0 else { return errno == ESRCH && getppid() != parent }
-        if getppid() != parent { return true }
-        var timeout = timespec(tv_sec: 60, tv_nsec: 0)
-        return kevent(queue, nil, 0, &event, 1, &timeout) == 1 && event.fflags & UInt32(NOTE_EXIT) != 0
     }
 
     private struct RecoveryRequired: Error {
