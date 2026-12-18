@@ -226,6 +226,42 @@ results and suppresses duplicate worktree and workflow rows. **Hidden
 items** gets labels from current provider snapshots and local work. Running
 sessions are listed independently.
 
+## Pull requests
+
+`WorkspaceView` owns a `PullRequestsController` and switches the detail
+split’s inspector between Library and Pull Requests. Review hides either
+inspector. Session selection changes the link section while leaving search
+results and pagination intact.
+
+`GitHubPullRequestClient` runs bounded, noninteractive GitHub CLI GraphQL
+queries against github.com from outside the checkout. Search always
+uses `author:@me` and adds `user:@me` in the default personal scope. Each
+response identifies the viewer. The client verifies that every PR was
+authored by that viewer and that the viewer owns its base repository in
+personal scope. Explicit opt-in is stored in local preferences. Raw
+search totals and CLI diagnostics stay out of the inspector. A search
+response can retain verified rows and pagination when GitHub reports a
+failure on a recognized optional PR signal. That signal is shown as
+unavailable when displayed. Errors affecting viewer identity, verification
+fields, or search data invalidate the page.
+
+Only confirmed PR node IDs are stored in local preferences, keyed by
+scope, viewer ID and session UUID. The inspector clears account data when
+its scene deactivates and refreshes the viewer before showing it again.
+The client checks the current viewer before sending a batch of saved IDs.
+It validates each returned node against the requested ID and scope. An
+optional signal failure suppresses that signal. A verification or state
+failure makes that link unavailable while other verified links can appear. The
+controller reports all merged only when every link is verified and merged.
+Context changes cancel linked lookups and invalidate late results.
+Search cursors stop after 20 pages of 50 results, per GitHub’s search cap.
+
+Suggestions use the focused attached session’s verified Review checkout
+and local `origin`. A suggestion requires the PR’s head repository and
+byte-exact head branch to match the checkout. Git verification runs off
+the main actor on opening, refresh, context changes and app activation.
+Suggestions become associations only when the user clicks Link.
+
 ## GitHub issues
 
 `GitClient` reads one local `remote.origin.url` without config includes.

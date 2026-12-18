@@ -11,10 +11,14 @@ struct GitHubRepository: Hashable, Sendable {
         var path = remote.dropFirst(prefix.count)
         if path.last == "/" { path = path.dropLast() }
         if path.hasSuffix(".git") { path = path.dropLast(4) }
-        guard path.wholeMatch(of: /[a-zA-Z0-9][a-zA-Z0-9\-]{0,38}\/[a-zA-Z0-9._\-]{1,100}/) != nil,
-            !path.hasSuffix("/."), !path.hasSuffix("/..")
+        self.init(slug: String(path))
+    }
+
+    init?(slug: String) {
+        guard slug.wholeMatch(of: /[a-zA-Z0-9][a-zA-Z0-9_\-]{0,38}\/[a-zA-Z0-9._\-]{1,100}/) != nil,
+            !slug.hasSuffix("/."), !slug.hasSuffix("/..")
         else { return nil }
-        slug = String(path)
+        self.slug = slug
     }
 }
 

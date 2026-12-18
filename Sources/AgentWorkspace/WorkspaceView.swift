@@ -8,6 +8,16 @@ struct WorkspaceView: View {
         case task(WorkspaceTask)
         case session(UUID)
     }
+    private enum Inspector {
+        case library, pullRequests
+    }
+    private struct PullRequestContext: Equatable {
+        let active: Bool
+        let attached: Bool
+        let refresh: UUID
+        let reportedBranch: String?
+        let review: ReviewContext
+    }
     private enum ToolbarWidth {
         case narrow, regular, wide
 
@@ -52,7 +62,7 @@ struct WorkspaceView: View {
     @ViewState private var queuedCommand: WorkspaceCommandEntry?
     @ViewState private var showIssue = false
     @ViewState private var toolbarWidth = ToolbarWidth.regular
-    @ViewState private var showLibrary = false
+    @ViewState private var inspector: Inspector?
     @ViewState private var libraryFocusTarget: Selection?
     @ViewState private var librarySelections: [Selection: LibrarySelection] = [:]
     @ViewState private var reviewing = false
@@ -62,6 +72,7 @@ struct WorkspaceView: View {
     @ViewState private var showGit = false
     @AppStorage("observeAgentCommands") private var observeAgentCommands = true
     @ViewState private var github = GitHubIssues()
+    @ViewState private var pullRequests = PullRequestsController()
     @ViewState private var allJira = false
     @ViewState private var allGitHub = false
     @ViewState var hiddenTasks = HiddenTasks()
@@ -103,6 +114,18 @@ struct WorkspaceView: View {
         }
     }
 
+    private var pullRequestsVisible: Bool { inspector == .pullRequests && !reviewing && scenePhase == .active }
+
+    private var pullRequestContext: PullRequestContext {
+        PullRequestContext(
+            active: pullRequestsVisible && pullRequests.visible
+                && pullRequests.sessionID == terminal.selected?.id,
+            attached: terminal.phase == .attached,
+            refresh: pullRequests.checkoutRefresh,
+            reportedBranch: terminal.selectedID.flatMap { terminal.sessionBranches[$0] },
+            review: terminal.reviewContext)
+    }
+
     var body: some View {
         sessionConfirmation(on: tabConfirmation(on: keyboardPresentation))
     }
@@ -129,7 +152,7 @@ struct WorkspaceView: View {
                 }
             }
         } detail: {
-            WorkspaceSplitView(selection: showLibrary ? selection.wrappedValue : nil, hideInspector: reviewing) { _ in
+            WorkspaceSplitView(selection: inspector == nil ? nil : selection.wrappedValue, hideInspector: reviewing) { _ in
                 ReviewSplitView(
                     reviewing: reviewing, showSession: showReviewSession && terminal.selected != nil,
                     terminal: terminalPane
@@ -139,7 +162,13 @@ struct WorkspaceView: View {
                         chat: showReviewSession ? terminal.reviewChat : nil)
                 }
             } inspector: { context in
-                libraryInspector(context)
+                if inspector == .pullRequests {
+                    if pullRequestsVisible {
+                        PullRequestsInspector(controller: pullRequests, session: terminal.selected)
+                    }
+                } else {
+                    libraryInspector(context)
+                }
             }
             .navigationTitle(navigationTitle)
             .onGeometryChange(for: ToolbarWidth.self) { space in
@@ -181,6 +210,15 @@ struct WorkspaceView: View {
             allGitHub = false
             await github.refresh(terminal.repository)
         }
+        .onChange(of: pullRequestsVisible, initial: true) { _, visible in
+            if !visible { pullRequests.deactivate() }
+        }
+        .onDisappear { pullRequests.deactivate() }
+        .task(id: pullRequestsVisible) {
+            if pullRequestsVisible { await pullRequests.activate() }
+        }
+        .task(id: terminal.selected?.id) { await pullRequests.selectSession(terminal.selected?.id) }
+        .task(id: pullRequestContext) { await trackPullRequestCheckout(pullRequestContext) }
         .task { await jira.restore() }
         .task { await workflows.refreshTasks() }
         .onChange(of: observeAgentCommands, initial: true) { _, enabled in
@@ -301,6 +339,15 @@ struct WorkspaceView: View {
                 Text("\(impact) Choose Cancel to leave it running.")
             }
         }
+    }
+
+    private func trackPullRequestCheckout(_ context: PullRequestContext) async {
+        guard context.active, let session = context.review.sessionID else { return }
+        pullRequests.updateCheckout(nil, session: session)
+        guard context.attached, let checkout = context.review.checkout else { return }
+        let current = await PullRequestCheckout.inspect(checkout)
+        guard pullRequestContext == context, !Task.isCancelled else { return }
+        pullRequests.updateCheckout(current, session: session)
     }
 
     private func libraryInspector(_ context: Selection) -> some View {
@@ -710,21 +757,41 @@ struct WorkspaceView: View {
             .disabled(terminal.operation != nil)
             if terminal.isSplit {
                 let count = Binding(get: { terminal.panes.count }, set: { terminal.setPaneCount($0) })
-                Picker("Panes", selection: count) {
+                let picker = Picker("Panes", selection: count) {
                     ForEach(2...4, id: \.self) { count in
                         Text("\(count)").tag(count).accessibilityLabel("\(count) panes")
                     }
                 }
-                .labelsHidden().pickerStyle(.segmented).fixedSize()
-                .controlSize(toolbarWidth == .narrow ? .small : .regular)
+                Group {
+                    if toolbarWidth == .narrow && showsResume {
+                        Menu {
+                            picker
+                        } label: {
+                            Label("Panes", systemImage: "rectangle.split.2x1").labelStyle(.iconOnly)
+                        }
+                        .menuIndicator(.hidden)
+                        .accessibilityValue("\(terminal.panes.count) panes")
+                    } else {
+                        picker.labelsHidden().pickerStyle(.segmented).fixedSize()
+                            .controlSize(toolbarWidth == .narrow ? .small : .regular)
+                    }
+                }
                 .help("Number of terminal panes")
                 .disabled(terminal.operation != nil)
             }
             Button("Library", systemImage: "sidebar.right") {
                 libraryFocusTarget = nil
-                showLibrary.toggle()
+                inspector = inspector == .library ? nil : .library
             }
-                .labelStyle(toolbarLabel).help("Browse agent files and project notes, or open Markdown (⇧⌘I)")
+            .labelStyle(toolbarLabel).help("Browse agent files and project notes, or open Markdown (⇧⌘I)")
+            .accessibilityValue(inspector == .library ? "Shown" : "Hidden")
+            Button("PRs", systemImage: "arrow.triangle.pull") {
+                inspector = inspector == .pullRequests ? nil : .pullRequests
+            }
+            .labelStyle(toolbarLabel)
+            .help("View your GitHub pull requests")
+            .accessibilityLabel("Pull Requests")
+            .accessibilityValue(inspector == .pullRequests ? "Shown" : "Hidden")
             Button("Review", systemImage: "doc.text.magnifyingglass") { toggleReview() }
                 .labelStyle(toolbarLabel).help("Review uncommitted work in the current checkout (⇧⌘R)")
         }
@@ -974,7 +1041,7 @@ extension WorkspaceView {
         switch command {
         case .review: reviewing ? "Back to Terminal" : "Open Review"
         case .reviewPanel: showReviewSession ? "Hide Review Session Panel" : "Show Review Session Panel"
-        case .library: showLibrary && !reviewing ? "Hide Library" : "Open Library"
+        case .library: inspector == .library && !reviewing ? "Hide Library" : "Open Library"
         case .split: terminal.isSplit ? "Show Single Terminal" : "Split Terminals"
         case .gitOptions: showGit ? "Hide Git Options" : "Show Git Options"
         case .issueDetails: showIssue ? "Hide Issue Details" : "Show Issue Details"
@@ -1191,13 +1258,13 @@ extension WorkspaceView {
     }
 
     private func toggleLibrary(in window: NSWindow) {
-        if showLibrary && !reviewing {
+        if inspector == .library && !reviewing {
             libraryFocusTarget = nil
-            showLibrary = false
+            inspector = nil
             terminal.requestKeyboardFocus(in: window)
         } else {
             reviewing = false
-            showLibrary = true
+            inspector = .library
             libraryFocusTarget = selection.wrappedValue
         }
     }

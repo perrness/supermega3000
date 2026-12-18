@@ -9,7 +9,8 @@ Jira assignments and open GitHub issues share the sidebar. You can
 [view up to four sessions together](#split-the-terminal).
 
 [Agent activity](#observe-an-agent-optional),
-[Library](#browse-the-library) and
+[Library](#browse-the-library),
+[pull requests](#track-your-pull-requests) and
 [local code review](#review-local-changes)
 are optional. You can work without an issue tracker or remote.
 
@@ -415,6 +416,32 @@ hashed provider identifiers with limited ordering data under
 generated plugin also lives there. The app doesn't edit your CLI or project
 configuration, grant trust, inspect the terminal or send prompts.
 
+## Track your pull requests
+
+Open **PRs** in the toolbar to see pull requests you authored as the account
+signed in to [GitHub CLI](https://cli.github.com/). The inspector works without
+a selected repository or session. **Open** shows open PRs and drafts. **History**
+shows merged and closed PRs. Rows show comment counts and available review and
+check status. Click a title to open the conversation on GitHub.
+
+**My repositories** is the default. It shows PRs whose base repository you
+personally own. Choose **All accessible repositories** on a Mac where you
+want to include your PRs in organization and other repositories. The choice
+is saved locally. The inspector checks the signed-in account when it opens
+and when you return to the app. Refresh checks it again. **Load More** fetches
+50 results at a time, newest updates first, up to GitHub’s search limit of
+1,000 per filter. If the panel cannot connect, check `gh auth status` and
+retry.
+
+Select a session and click **Link** on any visible PR. The panel suggests
+PRs whose head repository and branch match the focused checkout. Refresh
+the panel to recheck a branch you changed in the shell. Linked PRs appear
+above the list even when they are outside the current filter. A session can
+have several links, and **Unlink** removes one association. Links are saved
+on this Mac per account, repository scope and session, including across
+app restarts and branch changes. The inspector uses read-only GitHub
+requests. Link and Unlink change local associations.
+
 ## Browse the Library
 
 Open **Library** beside the terminal to read project notes, skills, subagents
@@ -455,7 +482,7 @@ Application Support directory. Open saved Markdown files with **Open Markdown…
 Open **Review** to see files on the left, one continuous diff in the middle
 and your running session on the right. Drag the divider to resize the
 session, double-click it to reset, or hide the pane for more reading space.
-**Back to Terminal** restores the terminal layout and the Library if it was open.
+**Back to Terminal** restores the terminal layout and the previously open inspector.
 Without a session, Review uses the task’s selected checkout or saved worktree.
 
 Review shows **uncommitted work** in each checkout. It refreshes while

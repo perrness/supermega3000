@@ -135,7 +135,7 @@ struct JiraTests {
         }
         func checkToolbar(width: CGFloat, control: String, extra: [String] = []) async throws {
             window.setContentSize(NSSize(width: width, height: 620))
-            let expected = ["Issue Details", "Manage Worktree…", "Stop", control, "Library", "Review",
+            let expected = ["Issue Details", "Manage Worktree…", "Stop", control, "Library", "PRs", "Review",
                             "Keep Awake", "Themes"] + extra
             func visibleLabels() -> [String] {
                 layout()
