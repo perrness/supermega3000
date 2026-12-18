@@ -146,7 +146,7 @@ struct DirectoryID: Hashable, Codable, Sendable {
         self.init(stat: info)
     }
 
-    private init(stat info: stat) {
+    init(stat info: stat) {
         device = info.st_dev
         inode = info.st_ino
         created = info.st_birthtimespec.tv_sec

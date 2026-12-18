@@ -159,10 +159,19 @@ still works as usual.
 ## Choose a repository
 
 Press **Command-O** or use the folder button at the top of the sidebar.
-Choose the root of a trusted main Git checkout with its own `.git` directory.
-Use the **Repository** menu to switch between checkouts. The app remembers
-your last explicit selection across launches. Selecting a repo or issue
-never starts an agent or changes a branch.
+Type a repository name, path, or a few letters in order such as `sm3`
+for `supermega3000`. Use the arrow keys to choose a result and press
+Return. The app resumes the most recent main-checkout terminal for that
+exact checkout or starts a shell there on the current branch.
+It remembers your last explicit repository selection across launches.
+
+The picker starts with recent repositories and searches one level inside
+`~/repos` by default. Use **Search Folders** to add or remove parent
+folders. Removing a search folder keeps your recent repositories.
+Use **Browse…** to select a trusted main Git checkout with its own
+`.git` directory without opening a terminal. Switching checkouts from the
+**Repository** menu preserves the selected Jira issue and loads its work
+for the new checkout. GitHub issues follow the selected repository.
 
 - **New Session** (Command-N) opens a terminal in the main checkout.
 - For an issue or task, select the row, then choose **Open Terminal**
@@ -173,8 +182,7 @@ never starts an agent or changes a branch.
   for hook trust and tracking settings.
 - Each session and worktree belongs to a specific local
   checkout and task. Two clones have separate histories even for the same
-  issue. Changing repos keeps the selected Jira issue and loads its work
-  for the new checkout. GitHub issues follow the selected repo.
+  issue.
 - **Running sessions** appears just below the repository picker whenever
   a session is open. It lists attached and detached sessions across all
   repositories. Each row shows the repository, the branch when Git can read

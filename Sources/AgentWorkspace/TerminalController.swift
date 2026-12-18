@@ -61,6 +61,8 @@ final class TerminalController {
     private(set) var panes = [TerminalPane()]
     private(set) var activeIndex = 0
     private(set) var isSplit = false
+    @ObservationIgnored private var focusedAt: [UUID: TimeInterval] = [:]
+    @ObservationIgnored private var paneFocusGeneration = UUID()
     private var operationIndex: Int?
     private(set) var operation: Operation? {
         didSet {
@@ -402,6 +404,7 @@ final class TerminalController {
                 if mayReturn, old.observation == .hooks || old.observation == .terminal { observedSince[old.id] = Date() }
             }
             let liveIDs = Set(live.map(\.id))
+            focusedAt = focusedAt.filter { liveIDs.contains($0.key) || unknown.contains($0.key) }
             let retained = specialistGaps.keys.filter { unknown.contains($0) }
                 .sorted { specialistGaps[$0, default: .distantPast] > specialistGaps[$1, default: .distantPast] }
                 .prefix(24)
@@ -893,6 +896,7 @@ final class TerminalController {
     }
 
     private func activatePane(at index: Int) {
+        if index != activeIndex { paneFocusGeneration = UUID() }
         pendingFocus = nil
         activeIndex = index
         // An empty or still-loading pane has no responder of its own yet.
@@ -900,6 +904,7 @@ final class TerminalController {
     }
 
     private func follow(_ session: WorkspaceSession) {
+        focusedAt[session.id] = Date().timeIntervalSince1970
         restoreContext(for: session.task)
         task = session.task
         resetLaunch()
@@ -924,6 +929,58 @@ final class TerminalController {
         newSession(in: pane)
         if let initialSize, size == nil { activePane.resize(to: initialSize) }
         await start(launchRequest())
+    }
+
+    @discardableResult
+    func quickOpen(_ repository: LocalRepository, in window: NSWindow? = nil) async -> Bool {
+        guard operation == nil, catalogLoaded else { return false }
+        let startingPane = connectionID
+        let startingFocus = paneFocusGeneration
+        let requester = window.map { TerminalFocusRequest(paneID: startingPane, window: $0) }
+        let initialSize = openPane.size ?? size ?? TerminalSize(columns: 100, rows: 30)
+        guard let initialSize else { return false }
+        let attached = Set(panes.filter { $0.phase == .attached }.compactMap(\.sessionID))
+        if refreshing { refreshPending = true }
+        operation = .choosing
+        refreshID = nil
+        catalogRequest = nil
+        errorMessage = nil
+
+        do {
+            let (session, matching, saved) = try await manager.quickOpen(
+                repository, previous: sessions, attached: attached, focusedAt: focusedAt, size: initialSize, observe: observeAgentCommands)
+            let task = WorkspaceTask(repository: repository)
+            let old = sessions.filter {
+                $0.task == task && $0.directory.path == repository.path && $0.worktreeID == nil
+                    && !matching.contains(where: $0.matches)
+            }
+            for retired in old where pane(showing: retired) == nil { remove(retired) }
+            for discovered in matching {
+                if let index = sessions.firstIndex(where: { $0.id == discovered.id }) {
+                    var live = discovered
+                    if discovered.matches(sessions[index]) { live.clients = sessions[index].clients }
+                    sessions[index] = live
+                } else {
+                    sessions.append(discovered)
+                }
+            }
+            applyCatalog(saved)
+            if old.contains(where: { pane(showing: $0) != nil }) { refreshPending = true }
+            operation = nil
+            guard connectionID == startingPane, paneFocusGeneration == startingFocus,
+                requester?.permitsFocus(in: window) ?? true
+            else { return false }
+            let visible = pane(showing: session).flatMap { isSplit || $0 === activePane ? $0 : nil }
+            let refreshCurrent = self.repository == repository
+            resume(session, in: visible ?? openPane, keyboard: false)
+            if refreshCurrent { Task { await refreshCheckout() } }
+            return selectedID == session.id
+        } catch {
+            if let failure = error as? SessionManager.QuickOpenLaunchFailure { applyCatalog(failure.catalog) }
+            operation = nil
+            errorMessage = error.localizedDescription
+            return false
+        }
     }
 
     func select(_ task: WorkspaceTask, in target: TerminalPane? = nil) {
@@ -1026,6 +1083,7 @@ final class TerminalController {
 
     private func remove(_ session: WorkspaceSession) {
         sessions.removeAll { $0.id == session.id }
+        focusedAt[session.id] = nil
         forgetActivity(session)
     }
 

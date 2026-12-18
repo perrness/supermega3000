@@ -60,7 +60,8 @@ struct WorkspaceShortcutGuide: View {
         ("Workspace", [
             Row(.palette, "Find actions and jump to any running session, available terminal tab, task or loaded issue. Use ↑ and ↓ to select, Return to run, or Escape to cancel."),
             Row(.guide, "Open this guide from the Help menu."),
-            Row(.openRepository), Row(.newSession), Row(.launch, "When a task is ready to launch."),
+            Row(.openRepository, "Search by name or path. Press Return to resume the latest repository terminal or start a shell."),
+            Row(.newSession), Row(.launch, "When a task is ready to launch."),
             Row(.resume, "When the selected session is detached outside Review."),
             Row(.refresh, "Outside Review."), Row(.review, "Open Review or go back to the terminal."),
             Row(.library, "Open Library and focus its search, or hide Library and return focus to the active terminal. From Review, open Library alongside the terminal."),

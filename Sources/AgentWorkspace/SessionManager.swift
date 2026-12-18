@@ -6,6 +6,20 @@ actor SessionManager {
     private let environment: [String: String]
     private let sockets: URL
     private var tmux: URL?
+    private var staleSockets: [String: SocketFingerprint] = [:]
+
+    private struct SocketFingerprint: Equatable {
+        let identity: DirectoryID
+        let changeSeconds: Int
+        let changeNanoseconds: Int
+
+        init?(_ info: stat) {
+            guard info.st_mode & S_IFMT == S_IFSOCK, info.st_uid == getuid() else { return nil }
+            identity = DirectoryID(stat: info)
+            changeSeconds = info.st_ctimespec.tv_sec
+            changeNanoseconds = info.st_ctimespec.tv_nsec
+        }
+    }
     private let activityStore: AgentActivityStore
     let store: WorkspaceStore
     let git: GitClient
@@ -43,12 +57,20 @@ actor SessionManager {
 
     func discoverWithGaps(previous: [WorkspaceSession]) throws -> (sessions: [WorkspaceSession], unknown: Set<UUID>) {
         let sockets = try candidates()
+        let names = Set(sockets)
+        staleSockets = staleSockets.filter { names.contains($0.key) }
         var unknown = Set(sockets.compactMap(WorkspaceSession.socketID))
         var exited = Set<UUID>()
         let live = try sockets.compactMap { socket -> WorkspaceSession? in
             do {
+                staleSockets[socket] = nil
+                let path = self.sockets.appendingPathComponent(socket).path
+                let before = (try? fileInfo(path)).flatMap(SocketFingerprint.init)
                 guard let result = try queryResult(socket, WorkspaceSession.query) else { return nil }
                 if Self.noServer(result), let id = WorkspaceSession.socketID(socket) {
+                    if let before, (try? fileInfo(path)).flatMap(SocketFingerprint.init) == before {
+                        staleSockets[socket] = before
+                    }
                     unknown.remove(id)
                     exited.insert(id)
                     return nil
@@ -70,6 +92,92 @@ actor SessionManager {
             }
         }
         return (live, unknown)
+    }
+
+    struct QuickOpenLaunchFailure: LocalizedError {
+        let catalog: WorkspaceCatalog
+        let underlying: any Error
+
+        var errorDescription: String? { underlying.localizedDescription }
+    }
+
+    func quickOpen(
+        _ repository: LocalRepository, previous: [WorkspaceSession], attached: Set<UUID>,
+        focusedAt: [UUID: TimeInterval],
+        size: TerminalSize, observe: Bool
+    ) throws -> (session: WorkspaceSession, matching: [WorkspaceSession], catalog: WorkspaceCatalog) {
+        let checked = try git.repository(at: repository.url, expecting: repository)
+        try store.checkLocation(of: checked)
+        let task = WorkspaceTask(repository: checked)
+        func matches(_ session: WorkspaceSession) -> Bool {
+            session.task == task && session.directory.path == checked.path && session.worktreeID == nil
+        }
+        func recency(_ session: WorkspaceSession) -> TimeInterval {
+            max(focusedAt[session.id] ?? 0, session.activityTime ?? 0, session.creationTime ?? 0)
+        }
+
+        let uncertain = WorkspaceError("Could not verify existing repository terminals. Check tmux and try again.")
+        let knownMatching = Set(previous.filter(matches).map(\.id))
+        let knownOthers = Set(previous.filter { !matches($0) }.map(\.socket))
+        var matching: [WorkspaceSession] = []
+        for socket in try candidates() where !knownOthers.contains(socket) {
+            let path = sockets.appendingPathComponent(socket).path
+            guard let info = try fileInfo(path) else { continue }
+            let before = SocketFingerprint(info)
+            if let before, staleSockets[socket] == before, let id = WorkspaceSession.socketID(socket),
+                !knownMatching.contains(id), !attached.contains(id)
+            {
+                continue
+            }
+            staleSockets[socket] = nil
+            let reply: CommandOutput?
+            do {
+                reply = try queryResult(socket, WorkspaceSession.query)
+            } catch LaunchError.timeout {
+                throw uncertain
+            }
+            guard let result = reply else {
+                if try fileInfo(path) == nil { continue }
+                throw uncertain
+            }
+            if Self.noServer(result) {
+                guard let before, (try? fileInfo(path)).flatMap(SocketFingerprint.init) == before else {
+                    throw uncertain
+                }
+                staleSockets[socket] = before
+                continue
+            }
+            guard let output = Self.text(result), result.stderr.isEmpty else { throw uncertain }
+            if output.isEmpty { continue }
+            if let session = WorkspaceSession.parse(socket: socket, output: output) {
+                if matches(session) { matching.append(session) }
+            } else if !WorkspaceSession.isUnmarkedQueryOutput(output),
+                WorkspaceSession.parse(socket: socket, output: output, includingDead: true) == nil
+            {
+                throw uncertain
+            }
+        }
+        // An attached client can outlive the socket pathname. Verify its exact session before proceeding.
+        for session in previous where attached.contains(session.id) && matches(session) {
+            guard matching.contains(where: session.matches) else { throw uncertain }
+        }
+
+        try checked.verify()
+        let catalog = try store.update { $0.select(checked) }
+        if let session = matching.max(by: { lhs, rhs in
+            if recency(lhs) != recency(rhs) { return recency(lhs) < recency(rhs) }
+            let left = lhs.creationTime ?? 0, right = rhs.creationTime ?? 0
+            if left != right { return left < right }
+            return lhs.socket < rhs.socket
+        }) {
+            return (session, matching, catalog)
+        }
+        do {
+            let session = try start(task: task, program: .shell, plan: .checkout(checked), size: size, observe: observe)
+            return (session, [session], catalog)
+        } catch {
+            throw QuickOpenLaunchFailure(catalog: catalog, underlying: error)
+        }
     }
 
     func start(

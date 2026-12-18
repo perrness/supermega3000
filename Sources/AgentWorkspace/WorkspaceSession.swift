@@ -94,6 +94,8 @@ struct WorkspaceSession: Identifiable, Sendable {
     var observation = ObservationMode.off
     var workflowStep: WorkflowStep?
     var customName: String?
+    var activityTime: TimeInterval?
+    var creationTime: TimeInterval?
 
     var displayName: String { customName ?? program.title }
     var nameAndProgram: String { customName.map { "\($0) (\(program.title))" } ?? program.title }
@@ -128,14 +130,26 @@ struct WorkspaceSession: Identifiable, Sendable {
     static let query = [
         "list-sessions", "-f", "#{==:#{session_name},workspace}", "-F",
         "#{session_name}\t#{session_attached}\t#{pane_dead}\t#{@agent-workspace-v1}\t#{@aw-task}\t#{@aw-program}"
-            + "\t#{@aw-directory}\t#{@aw-worktree-v1}\t#{@aw-activity-v1}\t#{@aw-workflow-v1}\t#{@aw-name-v1}",
+            + "\t#{@aw-directory}\t#{@aw-worktree-v1}\t#{@aw-activity-v1}\t#{@aw-workflow-v1}\t#{@aw-name-v1}"
+            + "\t#{session_activity}\t#{session_created}",
     ]
 
-    static func parse(socket: String, output: String) -> WorkspaceSession? {
+    // The original M1 sessions used the same socket and session names before metadata was added.
+    static func isUnmarkedQueryOutput(_ output: String) -> Bool {
+        guard output.last == "\n" else { return false }
+        let fields = output.dropLast().split(separator: "\t", omittingEmptySubsequences: false)
+        return fields.count == 13 && fields[0] == "workspace" && Int(fields[1]).map { $0 >= 0 } == true
+            && (fields[2] == "0" || fields[2] == "1") && fields[3...10].allSatisfy { $0.isEmpty }
+            && UInt64(fields[11]) != nil && UInt64(fields[12]) != nil
+    }
+
+    static func parse(socket: String, output: String, includingDead: Bool = false) -> WorkspaceSession? {
         guard let id = socketID(socket), output.last == "\n" else { return nil }
         let fields = output.dropLast().split(separator: "\t", omittingEmptySubsequences: false)
-        guard (7...11).contains(fields.count), fields[0] == "workspace", let clients = Int(fields[1]), clients >= 0,
-            fields[2] == "0", fields[3] == socket, let task = WorkspaceTask(metadata: String(fields[4])),
+        guard (7...11).contains(fields.count) || fields.count == 13,
+            fields[0] == "workspace", let clients = Int(fields[1]), clients >= 0,
+            fields[2] == "0" || (includingDead && fields[2] == "1"),
+            fields[3] == socket, let task = WorkspaceTask(metadata: String(fields[4])),
             let program = Program(rawValue: String(fields[5])),
             let bytes = Data(base64Encoded: String(fields[6])), let path = String(data: bytes, encoding: .utf8),
             path.hasPrefix("/"), !path.contains("\0")
@@ -155,14 +169,19 @@ struct WorkspaceSession: Identifiable, Sendable {
         }
         let step = fields.count >= 10 ? WorkflowStep(rawValue: String(fields[9])) : nil
         var name: String?
-        if fields.count == 11, !fields[10].isEmpty, let data = Data(base64Encoded: String(fields[10])),
+        if fields.count >= 11, !fields[10].isEmpty, let data = Data(base64Encoded: String(fields[10])),
             let text = String(data: data, encoding: .utf8)
         {
             name = try? normalizedName(text)
         }
+        func timestamp(_ index: Int) -> TimeInterval? {
+            guard fields.indices.contains(index), let seconds = UInt64(fields[index]), seconds > 0 else { return nil }
+            return TimeInterval(seconds)
+        }
         return WorkspaceSession(
             id: id, task: task, program: program, directory: URL(fileURLWithPath: path, isDirectory: true),
-            worktreeID: worktreeID, clients: clients, observation: mode, workflowStep: step, customName: name)
+            worktreeID: worktreeID, clients: clients, observation: mode, workflowStep: step, customName: name,
+            activityTime: timestamp(11), creationTime: timestamp(12))
     }
 
     func matches(_ other: WorkspaceSession) -> Bool {
