@@ -187,24 +187,25 @@ never starts an agent or changes a branch.
   A legacy pane can restart only if its original folder identifies a main
   checkout or a saved worktree. Otherwise start a new session separately.
 
-## Hide issues and tasks
+## Hide issues
 
-Right-click an issue or task and choose **Hide from Sidebar**. You can
-also hover over the row and use the crossed-out eye or the **…** menu.
-To bring it back, click **Hidden items** at the bottom of the sidebar
-and choose **Restore**. This list includes hidden items from the current
-checkout and loaded issues, even during a search. For older GitHub issues
-you may need to **Load More Issues** first.
+Right-click an issue and choose **Hide from Sidebar**. You can also hover
+over the row and use the crossed-out eye or the **…** menu. To bring it
+back, click **Hidden items** at the bottom of the sidebar and choose
+**Restore**. This menu lists hidden issues from the loaded Jira and GitHub
+results, even during a search, and hidden issues with a saved workflow or
+worktree for the current checkout. Restoring one of those issues makes
+its local work searchable with **⌘K**. To find older GitHub issues without
+local work, you may need to **Load More Issues** first.
 
-The app remembers hidden items on this Mac across refreshes and restarts.
-An issue stays hidden across checkouts. A local task stays hidden only
-in the current checkout. Running sessions stay accessible.
+The app remembers hidden issues on this Mac across checkouts, refreshes
+and restarts. Running sessions stay accessible.
 
-To delete a saved task, right-click it, choose **Delete Saved Task...**
-and confirm **Move to Trash**. This moves only that task's local workflow
-folder, including its runs, drafts and results. The same action is available
-on an issue or worktree row when it has a saved workflow. Your issues stay
-open and visible, and your worktrees and sessions stay intact.
+To delete an issue's saved workflow, right-click the issue, choose
+**Delete Saved Task...** and confirm **Move to Trash**. This moves the
+task's local workflow folder, including its runs, drafts and results.
+Your issues stay open and visible, and your worktrees and sessions stay
+intact.
 
 ## GitHub issues (optional)
 
@@ -215,8 +216,11 @@ Use `gh auth status` to check access. The app has no separate GitHub token
 form. Repositories without a supported origin, offline use and CLI errors
 do not block local sessions or Jira.
 
-**GitHub issues** lists open issues, initially fetching up to 50. Expand
-the list, **Load More Issues** or refresh next to the repository name.
+**GitHub issues** fetches up to 50 open issues the first time you choose a
+checkout after launching the app. Returning to that checkout reuses the
+results after checking its origin. A different GitHub project or physical
+checkout loads its own list. Use **Load More Issues** to fetch up to 50
+additional issues or **Refresh GitHub Issues** to start again at 50.
 Search matches loaded titles and numbers. Select an issue to read its
 Markdown description, or open **Issue Details** in a running session.
 The reader shows headings, emphasis, lists, checklists, quotes, code and
@@ -237,8 +241,10 @@ not an authentication scheme for distribution to customers.
    `read:jira-user` and `read:jira-work`. No write or admin scopes are
    needed. You need Jira access and **Browse Projects**; issue security,
    field visibility and comment restrictions still apply.
-2. Click **Connect Jira Cloud...**. Enter the site (e.g. `team.atlassian.net`),
-   Atlassian email and scoped API token in the native form. Don't use a
+2. Choose **supermega3000 → Connect Jira Cloud…** in the macOS menu bar.
+   You can connect without selecting a repository. Enter the site (for
+   example, `team.atlassian.net`), Atlassian email and scoped API token in
+   the native form. Don't use a
    password, chat, terminal, environment variable or configuration file.
    The app verifies your account and saves the connection in macOS Keychain.
    If you copied the token, clear it from your clipboard before working in a terminal.
@@ -247,8 +253,9 @@ not an authentication scheme for distribution to customers.
    The app checks visible field metadata and shows the mapped ID. It never
    guesses between duplicates. If the field is missing, empty or unsupported,
    check the full description for inline criteria.
-4. **Assigned to me** includes assignments in Jira's To Do and In Progress
-   categories. Jira excludes the Done category, including custom statuses
+4. After you connect, **Jira · Assigned to me** appears in the sidebar.
+   It includes assignments in Jira's To Do and In Progress categories.
+   Jira excludes the Done category, including custom statuses
    in that category, before returning the list.
    Search by key or summary and filter by status locally. Use **Refresh Issues**
    beside the site to reload from Jira. This is separate from **Refresh Sessions**.
@@ -263,12 +270,13 @@ Atlassian. Disconnect and reconnect to change the account, token or criteria
 field. Local mappings, worktrees and workflow runs are managed separately.
 On expiry, use a new approved token. For access errors, check scopes and site
 permissions; for rate limits, wait the indicated interval before refreshing.
-If Keychain access fails, unlock the login keychain and retry. If needed,
-quit and remove only `local.agentworkspace.app.jira-cloud.v1` for this
-connection in Keychain Access. A failed disconnect isn't a confirmed deletion.
+If Keychain access fails, unlock the login keychain and use **Retry** in
+the alert or choose **Retry Jira Restore…** or **Retry Jira Disconnect…**
+from the app menu. If needed, quit and remove only
+`local.agentworkspace.app.jira-cloud.v1` for this connection in Keychain Access. A failed disconnect isn't a confirmed deletion.
 
-There is no offline issue cache. Searching the issue lists keeps loaded
-issue keys in **Running sessions**. When an issue is no longer available,
+Issue data stays in memory for the current app launch. Searching the issue
+lists keeps loaded issue keys in **Running sessions**. When an issue is no longer available,
 use the session name and short ID to return to the process. Refresh issues
 when access returns.
 
@@ -324,7 +332,7 @@ Choose **Current** to run in the main checkout. The catalog lives in
 For sibling worktrees, the repo's parent folder must belong to you and
 disallow group and public writes. Existing worktrees under the old
 `Worktrees/` directory stay there.
-**Other worktrees** keeps unlisted tasks accessible in the current repo.
+Find existing worktrees and saved workflows for the current checkout with **⌘K**.
 
 For a Jira project or component, open **Manage...**, select the mapping
 scope and use **Save Mapping**, **Replace Mapping** or **Forget Mapping**.
@@ -379,8 +387,8 @@ choose another repository or resume an existing session.
    client exit. It never relaunches an exited shell or agent.
 
 Press **⌘K** to search commands, running sessions, tabs in the active shell,
-local tasks and loaded Jira or GitHub issues. Use **↑ / ↓** to select,
-**Return** to run and **Escape** to cancel. **Close Tab**, **Stop Session** and
+existing worktrees, saved workflows and loaded Jira or GitHub issues.
+Use **↑ / ↓** to select, **Return** to run and **Escape** to cancel. **Close Tab**, **Stop Session** and
 **Restart Session** ask for confirmation. Search for **Keep Awake** to choose
 a duration, **Until Quit**, or **Off**. To see all bindings, open
 **Help → Keyboard Shortcuts** (**⌃⌘K**).

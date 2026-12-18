@@ -48,7 +48,10 @@ private actor TestStore: JiraCredentialStore {
     private var locked = false
 
     init(_ initial: JiraAccount? = account) { saved = initial }
-    func load() -> JiraAccount? { saved }
+    func load() throws -> JiraAccount? {
+        guard !locked else { throw JiraError.keychain }
+        return saved
+    }
     func save(_ account: JiraAccount) { saved = account }
     func lock(_ value: Bool) { locked = value }
 
@@ -208,22 +211,26 @@ struct JiraTests {
             SidebarTasks(
                 terminal: terminal, jira: jira, github: github, savedTasks: flows.savedTasks, hiddenTasks: hidden)
         }
+        func commands() -> [SidebarTasks.Row] {
+            SidebarTasks.commandRows(terminal: terminal, jira: jira, github: github, savedTasks: flows.savedTasks,
+                hiddenTasks: hidden)
+        }
         hidden.hide(task)
         jira.status = "In Progress"
         jira.refresh()
         try await waitUntil { !jira.loading }
         #expect(queue().assignments.rows.map(\.key) == ["NEW-2"])
-        #expect(queue().hidden.map(\.key) == ["DEV-8"] && queue().saved.isEmpty)
+        #expect(queue().hidden.map(\.key) == ["DEV-8"] && !commands().contains { $0.id == task })
         jira.status = nil
         jira.query = "First"
         #expect(queue().assignments.count == 0 && jira.visibleIssues.map(\.id) == [task])
         hidden.restore(task)
         #expect(queue().assignments.rows.map(\.id) == [task])
         jira.query = "Second"
-        #expect(queue().saved.map(\.id) == [task])
+        #expect(queue().assignments.rows.map(\.key) == ["NEW-2"] && commands().contains { $0.id == task })
         let target = try await flows.prepareDeletion(of: task)
         try await flows.delete(target)
-        #expect(queue().saved.isEmpty && queue().hidden.isEmpty)
+        #expect(flows.savedTasks.isEmpty && queue().hidden.isEmpty)
         jira.query = ""
         #expect(queue().assignments.rows.map(\.key) == ["DEV-8", "NEW-2"])
         hidden.hide(task)
@@ -361,14 +368,22 @@ struct JiraTests {
             }
         }
         let jira = JiraController(client: client, store: store)
+        #expect(!jira.showsAssignments && jira.recoveryMessage == nil)
+        await store.lock(true)
         await jira.restore()
+        #expect(jira.connection == .restoreFailed && !jira.showsAssignments && jira.recoveryMessage != nil)
+        await store.lock(false)
+        await jira.retryConnectionRecovery()
+        #expect(jira.connection == .disconnected && !jira.showsAssignments && jira.recoveryMessage == nil)
         jira.connect(
             site: "https://FIXTURE.atlassian.net/", email: access.email, token: access.token, criteriaField: "")
+        #expect(jira.connection == .connecting && !jira.showsAssignments)
         try await waitUntil { jira.connection == .connected && !jira.loading }
+        #expect(jira.showsAssignments)
         #expect(jira.site == account.site)
         #expect(jira.listError == nil)
         #expect(!jira.hasAssignments)
-        #expect(await store.load()?.scope == account.scope)
+        #expect(try await store.load()?.scope == account.scope)
 
         let offline = JiraClient { request in
             #expect(request.url?.host == "api.atlassian.com")
@@ -382,11 +397,11 @@ struct JiraTests {
         await store.lock(true)
         await reopened.disconnect()
         #expect(reopened.connection == .forgetFailed)
-        #expect(reopened.site == nil)
+        #expect(reopened.site == nil && !reopened.showsAssignments && reopened.recoveryMessage != nil)
         await store.lock(false)
-        await reopened.disconnect()
-        #expect(reopened.connection == .disconnected)
-        #expect(await store.load() == nil)
+        await reopened.retryConnectionRecovery()
+        #expect(reopened.connection == .disconnected && !reopened.showsAssignments && reopened.recoveryMessage == nil)
+        #expect(try await store.load() == nil)
     }
 
     @Test @MainActor func rejectedLoginDoesNotPersistOrExposeRemoteErrors() async throws {
@@ -403,7 +418,7 @@ struct JiraTests {
         try await waitUntil { jira.loginError != nil }
         #expect(jira.loginError == .unauthorized)
         #expect(jira.loginError?.message.contains(access.token) == false)
-        #expect(await store.load() == nil)
+        #expect(try await store.load() == nil)
     }
 
     @Test func followsOpaqueSearchTokensAndRejectsIncompleteOrCyclicPages() async throws {
@@ -582,8 +597,8 @@ struct JiraTests {
         let terminal = TerminalController()
         let github = GitHubIssues()
         func commandTasks() -> [SidebarTasks.Row] {
-            SidebarTasks(terminal: terminal, jira: jira, github: github, savedTasks: [],
-                hiddenTasks: hidden, fullSource: true).available
+            SidebarTasks.commandRows(terminal: terminal, jira: jira, github: github, savedTasks: [],
+                hiddenTasks: hidden)
         }
         #expect(commandTasks().map(\.key) == ["DEV-8", "NEW-2"])
         hidden.hide(selected.id)
@@ -717,7 +732,7 @@ struct JiraTests {
         pending.release()
         try await waitUntil { pending.cancelled }
         #expect(jira.visibleIssues.isEmpty && jira.site == nil && jira.listError == nil)
-        #expect(await store.load() == nil)
+        #expect(try await store.load() == nil)
     }
 
     @Test @MainActor func cancelledSignInCannotSaveOverANewerConnection() async throws {
@@ -741,7 +756,7 @@ struct JiraTests {
         try await waitUntil { jira.connection == .connected }
         gate.release()
         try await waitUntil { gate.cancelled }
-        #expect(await store.load()?.scope == account.scope)
+        #expect(try await store.load()?.scope == account.scope)
         #expect(jira.loginError == nil)
     }
 }

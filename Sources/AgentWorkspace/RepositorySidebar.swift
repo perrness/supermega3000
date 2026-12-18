@@ -88,6 +88,7 @@ struct GitHubIssueControls: View {
     @Bindable var github: GitHubIssues
     let repository: LocalRepository
     let queueEmpty: Bool
+    let refresh: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -99,7 +100,7 @@ struct GitHubIssueControls: View {
                     ProgressView().controlSize(.small)
                 } else {
                     Button("Refresh GitHub Issues", systemImage: "arrow.clockwise") {
-                        Task { await github.refresh(repository) }
+                        refresh()
                     }
                     .buttonStyle(.borderless).labelStyle(.iconOnly).help("Refresh open GitHub issues")
                 }

@@ -78,7 +78,7 @@ struct HiddenTasksButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("Restore hidden issues and tasks")
+        .help("Restore hidden issues")
         .padding(.horizontal, 14).padding(.vertical, 10)
         .popover(isPresented: $showing, arrowEdge: .trailing) {
             VStack(alignment: .leading, spacing: 10) {

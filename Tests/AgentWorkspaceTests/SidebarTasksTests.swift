@@ -106,55 +106,69 @@ struct SidebarTasksTests {
             GitHubIssue(repository: remote, number: UInt64($0), title: "Issue \($0)", body: "")
         }
         let tree = try await fixture.create(issues[0].id)
+        let localTree = try await fixture.create(.investigate)
         let terminal = TerminalController(manager: fixture.manager())
         await terminal.selectRepository(at: fixture.repository)
-        let github = GitHubIssues { _, limit in
+        let github = GitHubIssues(validate: { _ in remote }) { _, limit, _ in
             GitHubPage(remote: remote, issues: issues, more: limit == 50)
         }
-        await github.refresh(terminal.repository)
+        let repository = try #require(terminal.repository)
+        github.select(repository)
+        try await waitUntil { !github.loading }
         let jira = JiraController()
         let hidden = HiddenTasks(defaults: defaults)
         let task = terminal.contextualTask(issues[0].id)
         let other = terminal.contextualTask(issues[1].id)
-        let saved = [task, other, terminal.contextualTask(.change)]
-        func queue(all: Bool = false, fullSource: Bool = false) -> SidebarTasks {
-            SidebarTasks(
-                terminal: terminal, jira: jira, github: github, savedTasks: saved, hiddenTasks: hidden,
-                allGitHub: all, fullSource: fullSource)
+        let local = terminal.contextualTask(.change)
+        let saved = [task, other, local, .change]
+        func queue(expanded: Bool = false) -> SidebarTasks {
+            SidebarTasks(terminal: terminal, jira: jira, github: github, savedTasks: saved,
+                hiddenTasks: hidden, allGitHub: expanded)
+        }
+        func commands(_ savedTasks: [WorkspaceTask]) -> [SidebarTasks.Row] {
+            SidebarTasks.commandRows(
+                terminal: terminal, jira: jira, github: github, savedTasks: savedTasks, hiddenTasks: hidden)
         }
         terminal.select(issues[5].id)
         #expect(queue().issues.rows.map(\.key) == ["#1", "#2", "#3", "#6"])
         #expect(queue().issues.rows.first?.id == issues[0].id)
         #expect(queue().issues.rows.first?.task == task)
+        #expect(queue(expanded: true).issues.rows.map(\.key) == ["#1", "#2", "#3", "#4", "#5", "#6"])
+        #expect(commands([]).filter { !$0.task.isIssue }.map(\.task) == [localTree.task])
         hidden.hide(task)
         hidden.hide(other)
         hidden.hide(terminal.task)
-        hidden.hide(terminal.contextualTask(.change))
+        hidden.hide(local)
+        hidden.hide(localTree.task)
         #expect(queue().issues.count == 3)
         #expect(queue().issues.rows.map(\.key) == ["#3", "#4", "#5"])
-        #expect(queue().hidden.map(\.key) == ["#1", "#2", "#6", "LOCAL-03"])
-        #expect(queue().local.map(\.key) == ["LOCAL-01", "LOCAL-02"])
-        #expect(queue().worktrees.isEmpty && queue().saved.isEmpty)
+        #expect(queue().hidden.map(\.key) == ["#1", "#2", "#6"])
         github.query = "#1"
         #expect(queue().issues.rows.isEmpty && github.visible.count == 1)
-        let searchable = queue(fullSource: true)
-        #expect(searchable.issues.rows.map(\.key) == ["#3", "#4", "#5"])
-        #expect(searchable.available.filter { $0.task.isIssue }.count == 3)
-        #expect(searchable.available.allSatisfy { $0.task.repositoryID == terminal.repositoryTask?.id })
+        let searchable = commands(saved)
+        #expect(searchable.map(\.key) == ["#3", "#4", "#5", "LOCAL-02", "LOCAL-03"])
+        #expect(searchable.allSatisfy { $0.task.repositoryID == terminal.repositoryTask?.id })
         #expect(github.query == "#1")
-        #expect(queue().hidden.map(\.key) == ["#1", "#2", "#6", "LOCAL-03"])
-        await github.refresh(terminal.repository, more: true)
+        #expect(queue().hidden.map(\.key) == ["#1", "#2", "#6"])
+        github.refresh(repository, more: true)
+        try await waitUntil { !github.loading }
         #expect(queue().issues.count == 0 && github.page?.more == false)
-        await github.refresh(nil)
-        #expect(queue().worktrees.isEmpty && queue().saved.isEmpty)
-        #expect(Set(queue().hidden.map(\.task)) == Set(saved))
+        github.select(nil)
+        let restoreRows = queue().hidden
+        #expect(restoreRows.map(\.task) == [task, other])
+        #expect(restoreRows.map(\.key) == [task.shortLabel, other.shortLabel])
+        #expect(restoreRows.map(\.title) == [tree.url.lastPathComponent, "Saved workflow"])
+        #expect(commands(saved).map(\.task) == [localTree.task, local])
         #expect(terminal.catalog.workspace(for: task) == tree)
-        hidden.restore(task)
-        hidden.restore(other)
-        #expect(queue().worktrees.map(\.task) == [task])
-        #expect(queue().saved.map(\.task) == [other])
-        await github.refresh(terminal.repository)
-        #expect(queue(all: true).issues.rows.map(\.key) == ["#1", "#2", "#3", "#4", "#5"])
-        #expect(queue().worktrees.isEmpty && queue().saved.isEmpty)
+        let otherFixture = try GitFixture()
+        await terminal.selectRepository(at: otherFixture.repository)
+        #expect(queue().hidden.isEmpty && commands(saved).isEmpty)
+        await terminal.selectRepository(at: fixture.repository)
+        for row in queue().hidden { hidden.restore(row.task) }
+        #expect(commands(saved).map(\.task) == [task, localTree.task, other, local])
+        github.select(repository)
+        try await waitUntil { !github.loading }
+        let expected = [task, other] + issues[2...4].map { terminal.contextualTask($0.id) } + [localTree.task, local]
+        #expect(commands(saved).map(\.task) == expected)
     }
 }
