@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 
 @testable import AgentWorkspace
@@ -50,6 +51,107 @@ struct SpecialistHistoryTests {
         let expired = epoch.addingTimeInterval(SpecialistActivity.activityLife + 2)
         #expect(history.ordered(at: expired).first?.status(at: expired) == .stopped)
         #expect(history.workers.first { $0.row.id == next.key }?.status(at: expired) == .lastReported)
+    }
+
+    @Test @MainActor func liveSummaryFollowsPermissionAndWaitPriorityThenReportsTheToolReturn() throws {
+        let start = try event("SubagentStart", child: "worker", at: epoch)
+        var state = SpecialistActivity(id: UUID(), program: program, session: start.session)
+        var observation = SpecialistObservation(since: epoch)
+        var history = SpecialistTabHistory()
+        let acceptedStart = state.receive(start)
+        #expect(acceptedStart)
+
+        func report(_ hook: String, tool: String, call: String, offset: Double) throws -> SpecialistWorker {
+            let date = epoch.addingTimeInterval(offset)
+            let signal = try event(hook, child: "worker", at: date, more: [
+                "tool_name": tool, "tool_use_id": call,
+                "tool_input": ["command": "make test", "path": "/work/Docs.md"],
+            ])
+            let accepted = state.receive(signal)
+            #expect(accepted)
+            observation.update(state, sinceSession: epoch, now: date)
+            history.observe(observation, at: date)
+            return try #require(history.ordered(at: date).first)
+        }
+
+        let result = try report("PostToolUse", tool: "read", call: "read", offset: 1)
+        let afterResult = SpecialistActivityView.liveSummary(for: result, at: result.row.observed)
+        #expect(afterResult.current == nil)
+        #expect(afterResult.last == "Read request · Docs.md")
+
+        let running = try report("PreToolUse", tool: "exec_command", call: "test", offset: 2)
+        let whileRunning = SpecialistActivityView.liveSummary(for: running, at: running.row.observed)
+        #expect(whileRunning.current == "Running tests")
+        #expect(whileRunning.last == afterResult.last)
+
+        let waiting = try report("PreToolUse", tool: "wait_agent", call: "wait", offset: 3)
+        let whileWaiting = SpecialistActivityView.liveSummary(for: waiting, at: waiting.row.observed)
+        #expect(whileWaiting.current == "Waiting for specialists")
+        #expect(whileWaiting.last == afterResult.last)
+
+        let stillWaiting = try report("PreToolUse", tool: "ls", call: "list", offset: 4)
+        #expect(SpecialistActivityView.liveSummary(for: stillWaiting, at: stillWaiting.row.observed).current
+            == whileWaiting.current)
+
+        _ = try report("PermissionRequest", tool: "exec_command", call: "permission", offset: 5)
+        let permission = try report("PostToolUse", tool: "ls", call: "list", offset: 6)
+        let whileRequesting = SpecialistActivityView.liveSummary(for: permission, at: permission.row.observed)
+        #expect(whileRequesting.current == "Checking permissions")
+        #expect(whileRequesting.last == "Listed files")
+        let expired = permission.row.observed.addingTimeInterval(SpecialistActivity.activityLife)
+        #expect(SpecialistActivityView.liveSummary(for: permission, at: expired).current == nil)
+        #expect(SpecialistActivityView.liveSummary(for: permission, at: expired).last == nil)
+    }
+
+    @Test @MainActor func activityCardUsesTheAvailableTerminalArea() throws {
+        _ = NSApplication.shared
+        let now = Date.now
+        let date = now.addingTimeInterval(-1)
+        let start = try event("SubagentStart", child: "worker", at: date)
+        var state = SpecialistActivity(id: UUID(), program: program, session: start.session)
+        var observation = SpecialistObservation(since: date)
+        var history = SpecialistTabHistory()
+        let acceptedStart = state.receive(start)
+        #expect(acceptedStart)
+        observation.update(state, sinceSession: date, now: now)
+        history.observe(observation, at: now)
+
+        func coverage(width: CGFloat, height: CGFloat) throws -> Int {
+            let view = SpecialistActivityView(history: history, activity: observation, paneWidth: width)
+                .padding(6)
+                .frame(width: width, height: height)
+                .environment(\.scenePhase, .inactive)
+            let pixels = NSBitmapImageRep(cgImage: try #require(ImageRenderer(content: view).cgImage))
+            return (0..<pixels.pixelsHigh).count { y in
+                (pixels.colorAt(x: pixels.pixelsWide - 18, y: y)?.alphaComponent ?? 0) > 0.9
+            }
+        }
+
+        #expect(try coverage(width: 360, height: 230) == 92)
+        #expect(try coverage(width: 268, height: 122) == 28)
+        #expect(try coverage(width: 310, height: 190) == 28)
+        #expect(try coverage(width: 310, height: 230) == 28)
+        #expect(try coverage(width: 360, height: 190) == 28)
+        #expect(try coverage(width: 320, height: 140) == 28)
+        #expect(try coverage(width: 200, height: 230) == 28)
+
+        let permission = try event("PermissionRequest", child: "worker", at: now, more: [
+            "tool_name": "exec_command", "tool_use_id": "permission",
+        ])
+        let acceptedPermission = state.receive(permission)
+        #expect(acceptedPermission)
+        observation.update(state, sinceSession: date, now: now)
+        history.observe(observation, at: now)
+        #expect(history.ordered(at: now).first?.status(at: now) == .waiting)
+        #expect(try coverage(width: 360, height: 230) == 92)
+        #expect(try coverage(width: 310, height: 190) == 28)
+
+        let stop = try event("SubagentStop", child: "worker", at: now)
+        let acceptedStop = state.receive(stop)
+        #expect(acceptedStop)
+        observation.update(state, sinceSession: date, now: now)
+        history.observe(observation, at: now)
+        #expect(try coverage(width: 360, height: 230) == 28)
     }
 
     @Test func lookupDateSurvivesFilteringAndReplayStaysQuiet() throws {

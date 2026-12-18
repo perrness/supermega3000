@@ -20,6 +20,10 @@ struct SpecialistActivityView: View {
 
     @State private var route: Route?
 
+    private static let liveLeadSize = CGSize(width: 226, height: 92)
+    private static let chevronSize: CGFloat = 28
+    private static let buttonSpacing: CGFloat = 2
+
     var body: some View {
         let now = Date.now
         let currentRoute = route
@@ -28,48 +32,108 @@ struct SpecialistActivityView: View {
             let workers = history.ordered(at: now)
             let reading = activity?.reading(at: now)
             if !workers.isEmpty || history.limited || reading?.hasEvidence == true {
-                HStack(spacing: 2) {
-                    if let lead = workers.first {
-                        Button {
-                            self.route = .output(lead.id)
-                        } label: {
-                            leadLabel(lead, title: title(lead), at: now)
-                        }
-                        .accessibilityLabel("Show output for \(title(lead))")
-                        .accessibilityValue(lead.status(at: now).rawValue)
-                        .help("\(title(lead)) · \(lead.status(at: now).rawValue)")
-                    }
-                    Button {
-                        self.route = .list
-                    } label: {
-                        let notice = noticeTitle(reading)
-                        HStack(spacing: 4) {
-                            if workers.isEmpty, let notice {
-                                Image(systemName: "hourglass")
-                                if paneWidth >= 140 { Text(notice).lineLimit(1) }
-                            }
-                            Image(systemName: "chevron.down")
-                                .font(.caption2.weight(.semibold))
-                        }
-                        .padding(.horizontal, 7)
-                        .frame(height: 28)
-                        .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("Show specialists")
-                    .accessibilityValue(noticeTitle(reading) ?? "\(workers.count) specialists")
-                    .help("Show specialists")
-                }
-                .buttonStyle(.plain)
-                .font(.caption.weight(.medium))
-                .background(palette.base, in: RoundedRectangle(cornerRadius: 8))
-                .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.primary.opacity(0.15))
-                    .allowsHitTesting(false) }
-                .popover(item: $route, arrowEdge: .top) { initial in
-                    popover(workers, reading: reading, at: now, selected: (currentRoute ?? initial).worker)
+                GeometryReader { space in
+                    badge(workers, reading: reading, at: now, space: space.size, route: currentRoute)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                 }
             }
         }
-        .fixedSize(horizontal: true, vertical: true)
+    }
+
+    private func badge(
+        _ workers: [SpecialistWorker], reading: SpecialistActivity.Reading?, at now: Date, space: CGSize,
+        route currentRoute: Route?
+    ) -> some View {
+        let lead = workers.first
+        let liveWidth = Self.liveLeadSize.width + Self.buttonSpacing + Self.chevronSize
+        // Leave terminal text visible on the left and keep the pane center free for clicks.
+        let expanded = lead?.status(at: now).live == true && space.width >= liveWidth + 64
+            && space.height >= 2 * Self.liveLeadSize.height + 8
+        let notice = noticeTitle(reading)
+        return HStack(alignment: expanded ? .top : .center, spacing: Self.buttonSpacing) {
+            if let lead {
+                let title = title(lead)
+                let status = lead.status(at: now)
+                let summary = expanded ? Self.liveSummary(for: lead, at: now) : (current: nil, last: nil)
+                let last = summary.last.map { "Last · \($0)" }
+                let details = [status.rawValue, summary.current, last].compactMap { $0 }
+                Button {
+                    route = .output(lead.id)
+                } label: {
+                    if expanded {
+                        liveLabel(lead, title: title, status: status, current: summary.current, last: last, at: now)
+                    } else {
+                        leadLabel(lead, title: title, at: now)
+                    }
+                }
+                .accessibilityLabel("Show output for \(title)")
+                .accessibilityValue(details.joined(separator: ", "))
+                .help(expanded ? ([title] + details).joined(separator: "\n") : "\(title) · \(status.rawValue)")
+            }
+            Button {
+                route = .list
+            } label: {
+                HStack(spacing: 4) {
+                    if lead == nil, let notice {
+                        Image(systemName: "hourglass")
+                        if paneWidth >= 140 { Text(notice).lineLimit(1) }
+                    }
+                    Image(systemName: "chevron.down")
+                        .font(.caption2.weight(.semibold))
+                }
+                .padding(.horizontal, 7)
+                .frame(width: expanded ? Self.chevronSize : nil, height: Self.chevronSize)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Show specialists")
+            .accessibilityValue(notice ?? "\(workers.count) specialists")
+            .help("Show specialists")
+        }
+        .fixedSize()
+        .buttonStyle(.plain)
+        .font(.caption.weight(.medium))
+        .background(palette.base, in: RoundedRectangle(cornerRadius: 8))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8).strokeBorder(.primary.opacity(0.15))
+                .allowsHitTesting(false)
+        }
+        .popover(item: $route, arrowEdge: .top) { initial in
+            popover(workers, reading: reading, at: now, selected: (currentRoute ?? initial).worker)
+        }
+    }
+
+    static func liveSummary(for worker: SpecialistWorker, at now: Date) -> (current: String?, last: String?) {
+        guard worker.status(at: now).live else { return (nil, nil) }
+        let action = worker.row.currentAction(at: now)
+        let current = action.flatMap { action in
+            action.phase == .started && (action.kind == .permission || worker.row.inFlight.contains(action))
+                ? action.title : nil
+        }
+        let last = worker.actions.first { $0.phase != .started && $0.title != current }?.title
+        return (current, last)
+    }
+
+    private func liveLabel(
+        _ worker: SpecialistWorker, title: String, status: SpecialistActivity.Row.Status,
+        current: String?, last: String?, at now: Date
+    ) -> some View {
+        HStack(spacing: 9) {
+            avatar(worker, at: now, width: 72)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: title).font(.callout.weight(.semibold))
+                Label(status.rawValue, systemImage: status.symbol).foregroundStyle(tint(status))
+                if let current { Text(verbatim: current) }
+                if let last {
+                    Text(verbatim: last).font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.leading, 10)
+        .frame(width: Self.liveLeadSize.width, height: Self.liveLeadSize.height)
+        .contentShape(Rectangle())
     }
 
     private func noticeTitle(_ reading: SpecialistActivity.Reading?) -> String? {
