@@ -35,6 +35,24 @@ final class JiraController {
     private(set) var commentError: JiraError?
     private(set) var nextComment: Int?
 
+    var showsAssignments: Bool { connection == .connected }
+
+    var recoveryMessage: String? {
+        switch connection {
+        case .restoreFailed: JiraError.keychain.message
+        case .forgetFailed: "The saved account could not be removed. Unlock Keychain and try again."
+        default: nil
+        }
+    }
+
+    func retryConnectionRecovery() async {
+        switch connection {
+        case .restoreFailed: await restore()
+        case .forgetFailed: await disconnect()
+        default: break
+        }
+    }
+
     var site: String? { account?.site }
     var issueLink: IssueLink? {
         guard let issue, let site else { return nil }

@@ -247,7 +247,7 @@ gets separate history. Choosing another repo preserves the Jira selection
 and clears any GitHub selection.
 
 The sidebar lists each live pane once by session ID under **Running sessions**,
-above the issue and task lists. Sessions remain reachable across repositories,
+above the provider issue lists. Sessions remain reachable across repositories,
 filters, missing issues and legacy IDs. Session rows resolve issue keys from
 the loaded provider lists before search and status filters. Branch labels
 come from Git's worktree list, grouped by saved repository and matched by
@@ -256,15 +256,19 @@ worktree ID and task. The read runs outside the tmux actor and a later
 refresh supersedes earlier results. Missing labels never block attachment.
 Resuming resolves the saved checkout identity from the catalog when possible.
 Attachment is independent of Git, provider access and checkout availability.
-**Other worktrees** and **Saved tasks** show unlisted work in this repo.
-**No Repository** also exposes legacy runs without guessing their checkout.
+**⌘K** lists loaded provider issues, worktrees and saved workflows for the
+current checkout, deduplicated by task. **No Repository** also exposes
+legacy runs without guessing their checkout.
 
-**Hide from Sidebar** stores only task IDs in local preferences. Issues
-use their provider identity across checkouts and local tasks use their
-full ID. The sidebar excludes hidden items before counting and truncating
-results and suppresses duplicate worktree and workflow rows. **Hidden
-items** gets labels from current provider snapshots and local work. Running
-sessions are listed independently.
+**Hide from Sidebar** stores task IDs in local preferences. An issue uses
+its provider identity across checkouts. The sidebar excludes hidden issues
+before counting and truncating results. **Hidden items** shows hidden
+issues from loaded provider results regardless of filters. A hidden issue
+with a worktree or saved workflow in the current checkout also appears
+there if it has left the provider results. Restoring it makes that work
+available in **⌘K**.
+Older local hide preferences are retained and real local work remains
+searchable in **⌘K**.
 
 ## Pull requests
 
@@ -311,11 +315,17 @@ arguments. Run outside the checkout with prompts disabled and a fixed host.
 GitHub CLI owns authentication. The app displays a generic failure without
 echoing a remote URL or CLI diagnostics.
 
-Fetch open issues in increments of 50 plus a lookahead row. Bound command
-time and output, recheck the origin after fetching and reject malformed
-records or duplicate numbers. Only the latest request for this checkout
-can publish results. Search and issue text stay in memory. Parse the selected
-description with Foundation's Markdown parser off the main actor. Use block
+Fetch up to 50 open issues on first selection, including a lookahead row.
+The window controller keeps pending requests, paginated results, empty
+lists and errors in memory for each physical checkout. Locally verify
+the repository and origin off the main actor on return, and discard
+results when the project or checkout changes or fails verification.
+**Refresh GitHub Issues** starts at 50 and **Load More Issues** increases
+the current limit by 50. Bind each request to the validated GitHub project,
+bound command time and output, check the origin before and after fetching,
+and reject malformed records or duplicate numbers. Search
+and issue text stay in memory. Parse the selected description with
+Foundation's Markdown parser off the main actor. Use block
 and inline presentation intents to populate the native issue reader. Build
 the issue link from the validated slug and positive issue number.
 Neither provider supplies terminal input. Suggested Git names may include
@@ -349,10 +359,12 @@ credential are together in one local generic-password item under service
 ID. Use the default macOS login keychain for this SwiftPM build; rebuilding
 can cause macOS to ask for access again. No defaults, token files, command
 arguments, environment or an issue database. Restore independently
-of tmux and check the account ID before loading assignments again. Disconnect
-cancels outstanding reads and discards the snapshot and filters before deleting
-that item. A deletion failure retains the scope for retry, not an active account.
-Remote token revocation remains the user's responsibility.
+of tmux and check the account ID before loading assignments again. The window
+presents connection setup from the app menu with or without a repository,
+and the sidebar shows assignments when connected. Disconnect cancels reads
+and discards the snapshot and filters before deleting the item. Restore and
+deletion failures have alert and app-menu recovery. A deletion failure retains
+the scope for retry. Remote token revocation remains the user's responsibility.
 
 ### Reading issues
 

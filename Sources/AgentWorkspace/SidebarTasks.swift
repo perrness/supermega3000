@@ -50,8 +50,6 @@ final class HiddenTasks {
     }
 }
 
-// A task can be listed by its provider, worktree or saved workflow. Pick one row
-// across all three, including when a search or the three-row preview omits it.
 struct SidebarTasks {
     struct Row: Identifiable {
         // Keep the row stable across checkout changes. Actions use the full scoped task.
@@ -86,78 +84,81 @@ struct SidebarTasks {
 
     let assignments: Issues
     let issues: Issues
-    let local: [Row]
-    let worktrees: [Row]
-    let saved: [Row]
     let hidden: [Row]
-
-    var available: [Row] { assignments.rows + issues.rows + local + worktrees + saved }
 
     @MainActor
     init(
         terminal: TerminalController, jira: JiraController, github: GitHubIssues, savedTasks: [WorkspaceTask],
-        hiddenTasks: HiddenTasks, allJira: Bool = false, allGitHub: Bool = false, fullSource: Bool = false
+        hiddenTasks: HiddenTasks, allJira: Bool = false, allGitHub: Bool = false
     ) {
         let repository = terminal.repositoryTask
         let currentGitHub = github.repository == terminal.repository
-        let githubMatches = currentGitHub ? (fullSource ? github.page?.issues ?? [] : github.visible) : []
-        let jiraMatches = fullSource ? jira.assignedIssues : jira.visibleIssues
-        func assignment(_ issue: JiraIssue) -> Row {
-            Row(task: issue.id.scoped(to: repository), key: issue.key, title: issue.summary, status: issue.status)
-        }
-        func githubRow(_ issue: GitHubIssue) -> Row {
-            Row(task: issue.id.scoped(to: repository), key: issue.key, title: issue.title, status: "Open")
-        }
         assignments = Issues(
-            jiraMatches, hidden: hiddenTasks, selected: terminal.task,
-            expanded: fullSource || allJira || !jira.query.isEmpty, row: assignment)
+            jira.visibleIssues, hidden: hiddenTasks, selected: terminal.task,
+            expanded: allJira || !jira.query.isEmpty, row: { Self.row($0, in: repository) })
         issues = Issues(
-            githubMatches, hidden: hiddenTasks, selected: terminal.task,
-            expanded: fullSource || allGitHub || !github.query.isEmpty, row: githubRow)
+            currentGitHub ? github.visible : [], hidden: hiddenTasks, selected: terminal.task,
+            expanded: allGitHub || !github.query.isEmpty, row: { Self.row($0, in: repository) })
 
         // Keep Restore available even while search or status filters are active.
-        var hiddenRows = jira.assignedIssues.filter { hiddenTasks.contains($0.id) }.map(assignment)
-        if currentGitHub, let page = github.page {
-            hiddenRows += page.issues.filter { hiddenTasks.contains($0.id) }.map(githubRow)
+        let loadedGitHub = currentGitHub ? github.page?.issues ?? [] : []
+        var hiddenRows = jira.assignedIssues.filter { hiddenTasks.contains($0.id) }.map { Self.row($0, in: repository) }
+            + loadedGitHub.filter { hiddenTasks.contains($0.id) }.map { Self.row($0, in: repository) }
+        Self.appendScopedWork(to: &hiddenRows, terminal: terminal, savedTasks: savedTasks) {
+            $0.isIssue && hiddenTasks.contains($0)
         }
-        var listed = Set((assignments.rows + issues.rows + hiddenRows).map(\.id))
-        func include(_ row: Row) -> Bool {
-            guard listed.insert(row.id).inserted else { return false }
-            if !hiddenTasks.contains(row.task) { return true }
-            hiddenRows.append(row)
-            return false
+        hidden = hiddenRows
+    }
+
+    @MainActor
+    static func commandRows(
+        terminal: TerminalController, jira: JiraController, github: GitHubIssues, savedTasks: [WorkspaceTask],
+        hiddenTasks: HiddenTasks
+    ) -> [Row] {
+        let repository = terminal.repositoryTask
+        let assignments = jira.assignedIssues
+        let issues = github.repository == terminal.repository ? github.page?.issues ?? [] : []
+        var rows = assignments.filter { !hiddenTasks.contains($0.id) }.map { row($0, in: repository) }
+            + issues.filter { !hiddenTasks.contains($0.id) }.map { row($0, in: repository) }
+        appendScopedWork(to: &rows, terminal: terminal, savedTasks: savedTasks) {
+            !$0.isIssue || !hiddenTasks.contains($0)
+        }
+        return rows
+    }
+
+    @MainActor
+    private static func appendScopedWork(
+        to rows: inout [Row], terminal: TerminalController, savedTasks: [WorkspaceTask],
+        include: (WorkspaceTask) -> Bool
+    ) {
+        let repository = terminal.repositoryTask
+        var listed = Set(rows.map(\.id))
+
+        func append(_ task: WorkspaceTask, title: String) {
+            guard include(task), listed.insert(task.source).inserted else { return }
+            let label = task.isRepository ? "Repository" : task.shortLabel
+            rows.append(Row(task: task, key: label, title: title))
         }
 
-        var tasks: [Row] = []
         if let repository, let checkout = terminal.repository,
             terminal.sessions.contains(where: { $0.task == repository })
                 || terminal.catalog.workspace(for: repository, in: checkout) != nil
         {
-            tasks.append(Row(task: repository, key: "Repository", title: checkout.name))
+            append(repository, title: checkout.name)
         }
-        // Without a checkout, expose only local tasks backed by legacy work.
-        for source in WorkspaceTask.local {
-            let task = source.scoped(to: repository)
-            if repository != nil || terminal.sessions.contains(where: { $0.task == task }) || savedTasks.contains(task)
-            {
-                tasks.append(Row(task: task, key: source.id, title: source.title))
-            }
+        for tree in terminal.catalog.worktrees where tree.repository == terminal.repository {
+            append(tree.task.scoped(to: repository), title: tree.url.lastPathComponent)
         }
-        local = tasks.filter(include)
-        func label(_ task: WorkspaceTask) -> String {
-            task.sidebarLabel(jira: jiraMatches, github: githubMatches)
+        for task in savedTasks where task.repositoryID == repository?.id {
+            append(task, title: "Saved workflow")
         }
-        worktrees = terminal.catalog.worktrees.compactMap { tree in
-            guard tree.repository == terminal.repository else { return nil }
-            let task = tree.task.scoped(to: repository)
-            let row = Row(task: task, key: label(task), title: tree.url.lastPathComponent)
-            return include(row) ? row : nil
-        }
-        saved = savedTasks.compactMap { task in
-            guard task.repositoryID == repository?.id else { return nil }
-            let row = Row(task: task, key: label(task), title: "Saved workflow")
-            return include(row) ? row : nil
-        }
-        hidden = hiddenRows
+    }
+
+    private static func row(_ issue: JiraIssue, in repository: WorkspaceTask?) -> Row {
+        Row(task: issue.id.scoped(to: repository), key: issue.key, title: issue.summary, status: issue.status)
+    }
+
+    private static func row(_ issue: GitHubIssue, in repository: WorkspaceTask?) -> Row {
+        Row(task: issue.id.scoped(to: repository), key: issue.key, title: issue.title, status: "Open")
     }
 }

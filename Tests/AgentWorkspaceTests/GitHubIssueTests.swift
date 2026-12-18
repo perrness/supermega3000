@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import os
 
 @testable import AgentWorkspace
 
@@ -52,6 +53,8 @@ struct GitHubIssueTests {
             """#)
         await #expect(throws: GitHubIssueError.origin) { try await client.load(repo, limit: 2) }
         try fixture.git("remote", "add", "origin", "git@github.com:team/repo.git")
+        let other = try #require(GitHubRepository(slug: "team/other"))
+        await #expect(throws: GitHubIssueError.repository) { try await client.load(repo, limit: 2, expecting: other) }
         let page = try await client.load(repo, limit: 2)
         #expect(page.more)
         #expect(page.issues.map(\.number) == [42, 9])
@@ -68,35 +71,223 @@ struct GitHubIssueTests {
         await #expect(throws: GitHubIssueError.origin) { try await client.load(repo, limit: 2) }
     }
 
-    @MainActor @Test func switchesIgnoreLateResponsesAndClearOtherRepositoriesAndErrors() async throws {
+    @MainActor @Test func reusesPendingAndCompletedLoadsAndKeepsManualActionsWithTheirCheckout() async throws {
         let a = try GitFixture()
         let b = try GitFixture()
         let first = try LocalRepository(path: a.repository.path)
         let second = try LocalRepository(path: b.repository.path)
         let remote = try #require(GitHubRepository(remote: "git@github.com:team/repo"))
-        let issue = GitHubIssue(repository: remote, number: 15, title: "Refresh labels", body: "Details")
-        let controller = GitHubIssues { repo, limit in
-            if repo == first {
-                try await Task.sleep(for: .milliseconds(150))
-                throw GitHubIssueError.request
-            }
-            return GitHubPage(remote: remote, issues: [issue], more: limit == 50)
+        let requests = Requests()
+        defer { requests.release() }
+        let controller = GitHubIssues(validate: { _ in remote }) { repository, limit, _ in
+            await requests.record(repository, limit)
+            let count = repository == first ? limit : 0
+            return GitHubPage(
+                remote: remote,
+                issues: (0..<count).map {
+                    GitHubIssue(repository: remote, number: UInt64($0 + 1), title: "Issue \($0 + 1)", body: "")
+                },
+                more: limit == 50 && count > 0)
         }
-        let late = Task { await controller.refresh(first) }
-        try await waitUntil { controller.repository == first }
+
+        let selection = Task { controller.select(first) }
+        await selection.value
+        selection.cancel()
+        try await waitUntil { requests.waiting != nil }
         controller.query = "old"
-        await controller.refresh(second)
-        await late.value
-        #expect(controller.error == nil && !controller.loading)
-        #expect(controller.query.isEmpty && controller.visible.map(\.id) == [issue.id])
-        controller.query = "#15"
-        #expect(controller.visible.count == 1)
+        controller.select(second)
+        try await waitUntil { !controller.loading }
+        #expect(controller.page?.issues.isEmpty == true && controller.query.isEmpty)
+        controller.select(first)
+        #expect(controller.loading && controller.page == nil)
+        controller.select(second)
+        requests.release()
+        try await waitUntil { !controller.loading }
+        controller.select(first)
+        try await waitUntil { !controller.loading }
+        #expect(controller.page?.issues.count == 50)
+        #expect(requests.limits[first] == [50] && requests.limits[second] == [50])
+
+        controller.query = "issue 15"
+        #expect(controller.visible.map(\.number) == [15])
         controller.query = "other"
         #expect(controller.visible.isEmpty)
-        controller.query = "labels"
-        await controller.refresh(second, more: true)
-        #expect(controller.page?.more == false && controller.visible.count == 1)
-        await controller.refresh(nil)
-        #expect(controller.page == nil && controller.query.isEmpty && controller.repository == nil)
+        controller.query = "#15"
+        controller.refresh(first, more: true)
+        #expect(controller.visible.map(\.number) == [15])
+        controller.select(second)
+        controller.refresh(first)
+        try await waitUntil { requests.limits[first] == [50, 100] && !controller.loading }
+        #expect(controller.repository == second && controller.page?.issues.isEmpty == true)
+        controller.select(first)
+        try await waitUntil { !controller.loading }
+        #expect(controller.page?.issues.count == 100 && controller.page?.more == false)
+        #expect(controller.query.isEmpty)
+
+        controller.refresh(first)
+        controller.refresh(first)
+        try await waitUntil { !controller.loading }
+        #expect(requests.limits[first] == [50, 100, 50])
+        #expect(controller.page?.issues.count == 50 && controller.page?.more == true)
+        controller.select(nil)
+        #expect(controller.repository == nil && controller.page == nil && !controller.loading)
+    }
+
+    @MainActor @Test func revalidatesRealOriginsAndCachesErrorsUntilManualRefresh() async throws {
+        let fixture = try GitFixture()
+        let repository = try LocalRepository(path: fixture.repository.path)
+        let original = try #require(GitHubRepository(slug: "team/first"))
+        let changed = try #require(GitHubRepository(slug: "team/second"))
+        try fixture.git("remote", "add", "origin", "https://github.com/" + original.slug)
+        let requests = Requests(holdFirst: false)
+        let controller = GitHubIssues(fetch: { checkout, limit, _ in
+            let count = await requests.record(checkout, limit)
+            if checkout == repository && count == 1 { throw GitHubIssueError.request }
+            guard let remote = try GitClient().githubRepository(in: checkout) else { throw GitHubIssueError.origin }
+            return GitHubPage(remote: remote, issues: [], more: false)
+        })
+
+        controller.select(repository)
+        try await waitUntil { !controller.loading }
+        #expect(controller.error == .request)
+        controller.select(nil)
+        controller.select(repository)
+        try await waitUntil { !controller.loading }
+        #expect(controller.error == .request && requests.limits[repository] == [50])
+        controller.refresh(repository)
+        try await waitUntil { !controller.loading }
+        #expect(controller.error == nil && controller.page?.remote == original)
+
+        controller.select(nil)
+        try fixture.git("remote", "set-url", "origin", "git@github.com:" + changed.slug)
+        controller.select(repository)
+        #expect(controller.page == nil)
+        try await waitUntil { !controller.loading }
+        #expect(controller.page?.remote == changed && requests.limits[repository] == [50, 50, 50])
+
+        controller.select(nil)
+        try fixture.git("remote", "remove", "origin")
+        controller.select(repository)
+        try await waitUntil { !controller.loading }
+        #expect(controller.error == .origin && controller.page == nil)
+
+        controller.select(nil)
+        try fixture.git("remote", "add", "origin", "git@github.com:" + changed.slug)
+        try FileManager.default.moveItem(at: fixture.repository, to: fixture.root.appendingPathComponent("moved"))
+        controller.select(repository)
+        try await waitUntil { !controller.loading }
+        #expect(controller.error == .repository && controller.page == nil)
+        #expect(requests.limits[repository] == [50, 50, 50])
+
+        let replacement = try GitFixture()
+        try replacement.git("remote", "add", "origin", "git@github.com:" + changed.slug)
+        try FileManager.default.moveItem(at: replacement.repository, to: fixture.repository)
+        let reopened = try LocalRepository(path: fixture.repository.path)
+        #expect(reopened != repository)
+        controller.select(reopened)
+        try await waitUntil { !controller.loading }
+        #expect(controller.page?.remote == changed && requests.limits[reopened] == [50])
+    }
+
+    @MainActor @Test func revisitingAChangedOriginIgnoresTheOldInFlightCompletion() async throws {
+        let fixture = try GitFixture()
+        let repository = try LocalRepository(path: fixture.repository.path)
+        let original = try #require(GitHubRepository(slug: "team/first"))
+        let changed = try #require(GitHubRepository(slug: "team/second"))
+        try fixture.git("remote", "add", "origin", "https://github.com/" + original.slug)
+        let requests = Requests()
+        defer { requests.release() }
+        let controller = GitHubIssues(fetch: { repository, limit, _ in
+            // Hold the response from the old origin while a new request completes.
+            guard let remote = try GitClient().githubRepository(in: repository) else { throw GitHubIssueError.origin }
+            await requests.record(repository, limit)
+            return GitHubPage(remote: remote, issues: [], more: false)
+        })
+
+        controller.select(repository)
+        try await waitUntil { requests.waiting != nil }
+        controller.select(nil)
+        try fixture.git("remote", "set-url", "origin", "https://github.com/" + changed.slug)
+        controller.select(repository)
+        try await waitUntil { !controller.loading }
+        #expect(controller.page?.remote == changed && requests.limits[repository] == [50, 50])
+        requests.release()
+        controller.select(nil)
+        controller.select(repository)
+        try await waitUntil { !controller.loading }
+        #expect(controller.page?.remote == changed && requests.limits[repository] == [50, 50])
+    }
+
+    @MainActor @Test(arguments: [1, 2])
+    func checksAgainWhenReturningDuringAnOlderOriginCheck(holdValidation: Int) async throws {
+        let fixture = try GitFixture()
+        let repository = try LocalRepository(path: fixture.repository.path)
+        let original = try #require(GitHubRepository(slug: "team/first"))
+        let changed = try #require(GitHubRepository(slug: "team/second"))
+        try fixture.git("remote", "add", "origin", "https://github.com/" + original.slug)
+        let validations = OSAllocatedUnfairLock(initialState: 0)
+        let fetched = OSAllocatedUnfairLock(initialState: [GitHubRepository]())
+        let captured = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let controller = GitHubIssues(validate: { checkout in
+            let remote = try GitClient().githubRepository(in: checkout)
+            let count = validations.withLock { count in
+                count += 1
+                return count
+            }
+            if count == holdValidation {
+                captured.signal()
+                _ = release.wait(timeout: .now() + 5)
+            }
+            return remote
+        }, fetch: { _, _, expected in
+            fetched.withLock { $0.append(expected) }
+            return GitHubPage(remote: expected, issues: [], more: false)
+        })
+
+        controller.select(repository)
+        if holdValidation == 2 {
+            try await waitUntil { !controller.loading }
+            #expect(controller.page?.remote == original)
+            controller.select(nil)
+            controller.select(repository)
+        }
+        try await waitUntil { captured.wait(timeout: .now()) == .success }
+        controller.select(nil)
+        try fixture.git("remote", "set-url", "origin", "https://github.com/" + changed.slug)
+        controller.select(repository)
+        #expect(controller.page == nil)
+        release.signal()
+        try await waitUntil { !controller.loading }
+        #expect(controller.page?.remote == changed)
+        #expect(validations.withLock { $0 } == holdValidation + 1)
+        let expected = holdValidation == 1 ? [changed] : [original, changed]
+        #expect(fetched.withLock { $0 } == expected)
+    }
+
+    @MainActor
+    private final class Requests {
+        private var holdFirst: Bool
+        private(set) var waiting: CheckedContinuation<Void, Never>?
+        private(set) var limits: [LocalRepository: [Int]] = [:]
+
+        init(holdFirst: Bool = true) { self.holdFirst = holdFirst }
+
+        @discardableResult
+        func record(_ repository: LocalRepository, _ limit: Int) async -> Int {
+            limits[repository, default: []].append(limit)
+            let count = limits[repository, default: []].count
+            if holdFirst {
+                holdFirst = false
+                await withCheckedContinuation { waiting = $0 }
+            }
+            return count
+        }
+
+        func release() {
+            waiting?.resume()
+            waiting = nil
+        }
     }
 }

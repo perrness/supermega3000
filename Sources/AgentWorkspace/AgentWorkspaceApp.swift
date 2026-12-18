@@ -20,6 +20,20 @@ struct AgentWorkspaceApp: App {
     @AppStorage("workspaceTheme") private var theme = WorkspaceTheme.system
     @ViewState private var intro = LaunchIntro()
 
+    @ViewState private var jiraSetup = false
+    @ViewState private var jiraRecovery = false
+
+    private var canPresentJira: Bool {
+        guard !intro.isVisible, !jiraSetup, !jiraRecovery, !delegate.updates.presentsDetails,
+            let window = NSApp.keyWindow, window.sheetParent == nil, window.attachedSheet == nil
+        else { return false }
+        return true
+    }
+
+    private var jiraRecoveryTitle: String {
+        delegate.jira.connection == .forgetFailed ? "Retry Jira Disconnect" : "Retry Jira Restore"
+    }
+
     var body: some Scene {
         Window("supermega3000", id: "workspace") {
             ZStack {
@@ -34,8 +48,22 @@ struct AgentWorkspaceApp: App {
                     LaunchIntroView(intro: intro)
                 }
             }
+            .task { await delegate.jira.restore() }
+            .onChange(of: delegate.jira.connection) {
+                if delegate.jira.recoveryMessage != nil && canPresentJira { jiraRecovery = true }
+            }
+            .onChange(of: intro.isVisible) {
+                if delegate.jira.recoveryMessage != nil && canPresentJira { jiraRecovery = true }
+            }
+            .sheet(isPresented: $jiraSetup) { JiraSetup(jira: delegate.jira) }
+            .alert("Jira Keychain Access", isPresented: $jiraRecovery) {
+                Button("Retry") { Task { await delegate.jira.retryConnectionRecovery() } }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(delegate.jira.recoveryMessage ?? "")
+            }
             .sheet(isPresented: Binding(
-                get: { !intro.isVisible && delegate.updates.presentsDetails },
+                get: { !intro.isVisible && !jiraSetup && !jiraRecovery && delegate.updates.presentsDetails },
                 set: { delegate.updates.presentsDetails = $0 }
             )) {
                 UpdateDetailsSheet(updates: delegate.updates)
@@ -48,6 +76,17 @@ struct AgentWorkspaceApp: App {
         .commands {
             if !intro.isVisible { SidebarCommands() }
             CommandGroup(after: .appInfo) {
+                if delegate.jira.connection == .disconnected {
+                    Button("Connect Jira Cloud…") {
+                        if canPresentJira && delegate.jira.connection == .disconnected { jiraSetup = true }
+                    }
+                    .disabled(intro.isVisible || jiraSetup || delegate.updates.presentsDetails)
+                } else if delegate.jira.recoveryMessage != nil {
+                    Button("\(jiraRecoveryTitle)…") {
+                        if canPresentJira && delegate.jira.recoveryMessage != nil { jiraRecovery = true }
+                    }
+                    .disabled(intro.isVisible || delegate.updates.presentsDetails || jiraRecovery)
+                }
                 if delegate.updates.enabled {
                     Button("Check for Updates…") { delegate.updates.check(manual: true) }
                         .disabled(intro.isVisible)

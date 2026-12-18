@@ -211,9 +211,9 @@ struct WorkspaceView: View {
             }
         }
         .task { await terminal.reloadWorkspaces() }
-        .task(id: terminal.repository) {
+        .onChange(of: terminal.repository, initial: true) { _, repository in
             allGitHub = false
-            await github.refresh(terminal.repository)
+            github.select(repository)
         }
         .onChange(of: pullRequestsVisible, initial: true) { _, visible in
             if !visible { pullRequests.deactivate() }
@@ -224,7 +224,6 @@ struct WorkspaceView: View {
         }
         .task(id: terminal.selected?.id) { await pullRequests.selectSession(terminal.selected?.id) }
         .task(id: pullRequestContext) { await trackPullRequestCheckout(pullRequestContext) }
-        .task { await jira.restore() }
         .task { await workflows.refreshTasks() }
         .onChange(of: observeAgentCommands, initial: true) { _, enabled in
             terminal.observeAgentCommands = enabled
@@ -442,11 +441,6 @@ struct WorkspaceView: View {
                 Task {
                     do {
                         try await workflows.delete(target)
-                        if terminal.selectedID == nil, terminal.task == target.task,
-                            queue.saved.contains(where: { $0.task == target.task })
-                        {
-                            terminal.newSession()
-                        }
                     } catch {
                         terminal.errorMessage = error.localizedDescription
                     }
@@ -555,7 +549,7 @@ struct WorkspaceView: View {
     private var taskTitle: String {
         if terminal.task == terminal.repositoryTask, let repository = terminal.repository { return repository.name }
         if terminal.repository == nil, terminal.task == .explore, terminal.selectedID == nil,
-            !sidebarTasks.local.contains(where: { $0.id == .explore })
+            !workflows.savedTasks.contains(.explore), terminal.workspace == nil
         {
             return "supermega3000"
         }
@@ -582,13 +576,14 @@ struct WorkspaceView: View {
             if let status = jira.status, status != assignment.status { jira.status = nil }
             if !jira.visibleIssues.contains(where: { $0.id == assignment.id }) { jira.query = "" }
             if !sidebarTasks.assignments.rows.contains(where: { $0.id == source }) { allJira = true }
+            restoredTask = source
         } else if github.repository == terminal.repository,
             github.page?.issues.contains(where: { $0.id == source }) == true
         {
             if !githubIssues.contains(where: { $0.id == source }) { github.query = "" }
             if !sidebarTasks.issues.rows.contains(where: { $0.id == source }) { allGitHub = true }
+            restoredTask = source
         }
-        restoredTask = source
     }
 
     private func sectionHeading(_ title: String, symbol: String) -> some View {
@@ -602,44 +597,44 @@ struct WorkspaceView: View {
     private func tasks(_ queue: SidebarTasks) -> some View {
         List(selection: selection) {
             if !terminal.sessions.isEmpty { runningSessions }
-            Section(header: sectionHeading(
-                jira.connection == .connected ? "Jira · Assigned to me" : "Jira", symbol: "tray.full")) {
-                JiraSidebar(jira: jira, queueEmpty: queue.assignments.count == 0).selectionDisabled()
-                ForEach(queue.assignments.rows, content: taskRow)
-                if jira.query.isEmpty && queue.assignments.count > 3 {
-                    Button(allJira ? "Show Fewer" : "Show All \(queue.assignments.count) Assignments") {
-                        allJira.toggle()
+            if jira.showsAssignments {
+                Section(header: sectionHeading("Jira · Assigned to me", symbol: "tray.full")) {
+                    JiraSidebar(jira: jira, queueEmpty: queue.assignments.count == 0).selectionDisabled()
+                    ForEach(queue.assignments.rows, content: taskRow)
+                    if jira.query.isEmpty && queue.assignments.count > 3 {
+                        Button(allJira ? "Show Fewer" : "Show All \(queue.assignments.count) Assignments") {
+                            allJira.toggle()
+                        }
+                        .buttonStyle(.borderless)
                     }
-                    .buttonStyle(.borderless)
                 }
             }
             if let repository = terminal.repository, github.repository == repository {
                 Section(header: sectionHeading("GitHub issues", symbol: "circle.dotted")) {
-                    GitHubIssueControls(github: github, repository: repository, queueEmpty: queue.issues.count == 0)
+                    GitHubIssueControls(github: github, repository: repository, queueEmpty: queue.issues.count == 0) {
+                        if terminal.repository == repository { github.refresh(repository) }
+                    }
                     ForEach(queue.issues.rows, content: taskRow)
-                    if github.query.isEmpty && queue.issues.count > 3 {
-                        Button(allGitHub ? "Show Fewer" : "Show \(queue.issues.count) Issues") { allGitHub.toggle() }
-                            .buttonStyle(.borderless)
+                    let canExpand = github.query.isEmpty && queue.issues.count > 3
+                    let canLoadMore = github.page?.more == true && queue.issues.rows.count == queue.issues.count
+                    if canExpand || canLoadMore {
+                        // Keep one control row to avoid a reentrant AppKit table update during expansion.
+                        VStack(alignment: .leading, spacing: 8) {
+                            if canExpand {
+                                Button(allGitHub ? "Show Fewer" : "Show \(queue.issues.count) Issues") {
+                                    allGitHub.toggle()
+                                }
+                            }
+                            if canLoadMore {
+                                Button("Load More Issues") {
+                                    if terminal.repository == repository { github.refresh(repository, more: true) }
+                                }
+                                .disabled(github.loading)
+                            }
+                        }
+                        .buttonStyle(.borderless)
+                        .selectionDisabled()
                     }
-                    if github.page?.more == true && queue.issues.rows.count == queue.issues.count {
-                        Button("Load More Issues") { Task { await github.refresh(repository, more: true) } }
-                            .disabled(github.loading)
-                    }
-                }
-            }
-            if !queue.local.isEmpty {
-                Section(header: sectionHeading("Local tasks", symbol: "checklist")) {
-                    ForEach(queue.local, content: taskRow)
-                }
-            }
-            if !queue.worktrees.isEmpty {
-                Section(header: sectionHeading("Other worktrees", symbol: "arrow.triangle.branch")) {
-                    ForEach(queue.worktrees, content: taskRow)
-                }
-            }
-            if !queue.saved.isEmpty {
-                Section(header: sectionHeading("Saved tasks", symbol: "bookmark")) {
-                    ForEach(queue.saved, content: taskRow)
                 }
             }
         }
@@ -1039,9 +1034,9 @@ extension WorkspaceView {
                     shortcut: WorkspaceCommand.numbered(.pane, index + 1).hint))
             }
         }
-        let tasks = SidebarTasks(terminal: terminal, jira: jira, github: github, savedTasks: workflows.savedTasks,
-            hiddenTasks: hiddenTasks, fullSource: true)
-        for row in tasks.available {
+        let tasks = SidebarTasks.commandRows(terminal: terminal, jira: jira, github: github, savedTasks: workflows.savedTasks,
+            hiddenTasks: hiddenTasks)
+        for row in tasks {
             let title = row.task.isIssue ? "\(row.key) · \(row.title)" : row.title
             let detail = row.task.isIssue ? "\(row.task.issueSource) issue" : "Task · \(row.key)"
             entries.append(WorkspaceCommandEntry(id: .task(row.task), intent: .task(row.task),
