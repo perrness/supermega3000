@@ -1,3 +1,4 @@
+import Darwin
 import SwiftUI
 import Testing
 
@@ -300,7 +301,7 @@ struct ShellCommandTests {
         let agent = try #require(tab.agent)
         let display = try #require(terminal.display)
         terminal.focus(terminal.activePane)
-        let width = display.frame.width
+        let size = display.frame.size
         let activity = AgentActivityStore(support: await terminal.manager.store)
         let child = try JSONSerialization.data(withJSONObject: [
             "cwd": "/", "session_id": "thread", "turn_id": "specialist-turn", "agent_id": "worker",
@@ -308,23 +309,35 @@ struct ShellCommandTests {
         ])
         activity.receive(id: agent.id, hook: "codex-specialist", data: child, now: Date())
         await terminal.refreshActivity()
-        try await waitUntil {
-            host.layoutSubtreeIfNeeded()
-            return display.frame.width < width
-        }
+        let scope = terminal.specialistScope(in: session)
+        try #require(terminal.specialistHistory[scope]?.workers.count == 1)
+        host.layoutSubtreeIfNeeded()
+        #expect(display.frame.size == size)
         #expect(terminal.display === display && display.hasKeyboardFocus)
-        terminal.toggleSpecialists(in: session)
-        try await waitUntil {
-            host.layoutSubtreeIfNeeded()
-            return display.frame.width == width
+        for width: CGFloat in [650, 220, 650] {
+            window.setContentSize(NSSize(width: width, height: 420))
+            try await waitUntil {
+                host.layoutSubtreeIfNeeded()
+                return display.frame.width == width && display.frame.height == size.height
+            }
+            let top = display.isFlipped ? display.bounds.minY + 20 : display.bounds.maxY - 20
+            let points = [
+                NSPoint(x: display.bounds.maxX - 16, y: top),
+                NSPoint(x: display.bounds.maxX - 74, y: top),
+            ]
+            for point in points {
+                let hit = host.hitTest(display.convert(point, to: host.superview))
+                #expect(hit != nil && hit !== display)
+            }
+            let terminalPoints = [
+                NSPoint(x: display.bounds.midX, y: display.bounds.midY),
+                NSPoint(x: display.bounds.minX + 4, y: top),
+            ]
+            for point in terminalPoints {
+                #expect(host.hitTest(display.convert(point, to: host.superview)) === display)
+            }
+            #expect(terminal.display === display && display.hasKeyboardFocus)
         }
-        #expect(terminal.display === display && display.hasKeyboardFocus)
-        terminal.toggleSpecialists(in: session)
-        try await waitUntil {
-            host.layoutSubtreeIfNeeded()
-            return display.frame.width < width
-        }
-        #expect(terminal.display === display && display.hasKeyboardFocus)
         let reference = "Source.swift:12"
         #expect(try await chat.insert(reference))
         try await waitUntil {
@@ -338,7 +351,7 @@ struct ShellCommandTests {
         await terminal.refreshActivity()
         try await waitUntil {
             host.layoutSubtreeIfNeeded()
-            return display.frame.width == width
+            return display.frame.size == size
         }
         #expect(terminal.display === display && display.hasKeyboardFocus)
         _ = try await terminal.manager.changeTab(.select(tab.id), in: session)
@@ -356,6 +369,51 @@ struct ShellCommandTests {
         #expect(try await !resumed.insert(reference))
         await terminal.refreshActivity()
         #expect(terminal.reviewChat == nil)
+    }
+
+    @Test func specialistHistorySurvivesTmuxTimeoutAndClearsWhenTheStaleSocketIsConfirmed() async throws {
+        let tmux = try PrivateTmux()
+        defer { tmux.cleanup() }
+        let fixture = try GitFixture()
+        let terminal = try await makeController(fixture, tmux)
+        defer { terminal.detachAll() }
+        let session = try #require(terminal.selected)
+        #expect(session.observation == .terminal)
+        try send("codex", to: session, via: tmux)
+        _ = try await waitFor("codex-ready", in: tmux, session: session)
+        await terminal.refreshActivity()
+        let agent = try #require(terminal.activeTab(in: session)?.agent)
+        let store = AgentActivityStore(support: await terminal.manager.store)
+        let child = try JSONSerialization.data(withJSONObject: [
+            "cwd": "/", "session_id": "thread", "turn_id": "child-turn", "agent_id": "child",
+            "agent_type": "reviewer", "hook_event_name": "SubagentStart",
+        ])
+        store.receive(id: agent.id, hook: "codex-specialist", data: child, now: Date())
+        await terminal.refreshActivity()
+        let scope = terminal.specialistScope(in: session)
+        let worker = try #require(terminal.specialistHistory[scope]?.workers.first)
+        let server = try #require(Int32(tmux.command(session.socket, ["display-message", "-p", "#{pid}"])))
+        try #require(server > 1)
+        try #require(kill(server, SIGSTOP) == 0)
+        var stopped = true
+        defer { if stopped { _ = kill(server, SIGCONT) } }
+
+        await terminal.refresh()
+        #expect(terminal.sessions.isEmpty)
+        #expect(terminal.specialistHistory[scope]?.workers.first?.id == worker.id)
+        #expect(terminal.specialistHistory[scope]?.workers.first?.status(at: Date()) == .lastReported)
+        try #require(kill(server, SIGCONT) == 0)
+        stopped = false
+        #expect(try await terminal.manager.discover().contains(where: session.matches))
+
+        // Let the server die outside Stop. The socket remains and the controller no longer has a previous session.
+        try #require(kill(server, SIGKILL) == 0)
+        try await waitUntil { kill(server, 0) == -1 && errno == ESRCH }
+        let socket = tmux.folder.appendingPathComponent("tmux-\(getuid())").appendingPathComponent(session.socket)
+        let info = try FileManager.default.attributesOfItem(atPath: socket.path)
+        #expect(info[.type] as? FileAttributeType == .typeSocket)
+        await terminal.refresh()
+        #expect(terminal.specialistHistory[scope] == nil)
     }
 
     @Test func plainCommandsTrackTwoAgentsAndDiscardReportsAfterExitOrRelaunch() async throws {
@@ -389,8 +447,8 @@ struct ShellCommandTests {
         store.receive(id: codex.id, hook: "codex-specialist", data: child, now: Date())
         await terminal.refreshActivity()
         #expect(terminal.specialistActivity(in: session)?.visible == true)
-        #expect(terminal.specialistActivity(in: session)?.collapsed == false)
-        terminal.toggleSpecialists(in: session)
+        let firstScope = terminal.specialistScope(in: session)
+        let workerID = try #require(terminal.specialistHistory[firstScope]?.workers.first?.id)
         let other = try await manager.changeTab(.create, in: session)
         let second = try #require(other.tabs.first { $0.active })
         await terminal.refreshActivity()
@@ -399,6 +457,10 @@ struct ShellCommandTests {
         #expect(terminal.paneActivity(session).reading.indicator == .quiet)
         #expect(terminal.specialistActivity(in: session) == nil)
         #expect(terminal.sessionActivity[session.id]?.specialists.map(\.role) == ["reviewer"])
+        let secondScope = terminal.specialistScope(in: session)
+        #expect(firstScope != secondScope)
+        #expect(terminal.specialistHistory[secondScope] == nil)
+        #expect(terminal.specialistHistory[firstScope]?.workers.first?.id == workerID)
         try send("copilot", to: session, via: tmux)
         let secondID = try await waitFor("copilot-ready", in: tmux, session: session)
         await terminal.refreshActivity()
@@ -434,7 +496,7 @@ struct ShellCommandTests {
         #expect(terminal.reading(first).indicator == .working)
         #expect(terminal.paneActivity(session).reading.indicator == .working)
         let resumed = try #require(terminal.specialistActivity(in: session))
-        #expect(resumed.visible && resumed.collapsed)
+        #expect(resumed.visible)
         #expect(resumed.reading(at: Date())?.rows.first?.role == "reviewer")
         let activity = try #require(terminal.sessionActivity[session.id])
         #expect(activity.tabs.first { $0.id == first.id }?.specialists.first?.status == .waiting)
@@ -460,6 +522,9 @@ struct ShellCommandTests {
         #expect(terminal.sessionActivity[session.id]?.specialists.isEmpty == true)
         #expect(terminal.specialistActivity(in: session) == nil)
         #expect(try tmux.pid(session) == shellPID)
+        #expect(terminal.specialistHistory[firstScope]?.workers.first?.id == workerID)
+        #expect(terminal.specialistHistory[firstScope]?.workers.first?.status(at: Date()) == .lastReported)
+        #expect(terminal.specialistHistory[secondScope]?.workers.first?.status(at: Date()) == .lastReported)
         try FileManager.default.removeItem(at: tmux.folder.appendingPathComponent("codex-ready"))
         try send("codex", to: session, via: tmux)
         let nextID = try await waitFor("codex-ready", in: tmux, session: session)
@@ -473,6 +538,15 @@ struct ShellCommandTests {
         await reopened.refreshActivity()
         #expect(reopened.reading(session).state == .previous)
         #expect(reopened.paneActivity(session).reading.indicator == .quiet)
+        #expect(reopened.specialistHistory.isEmpty)
+        store.receive(id: try #require(terminal.activeTab(in: session)?.agent).id,
+                      hook: "codex-specialist", data: child, now: Date())
+        await terminal.refreshActivity()
+        #expect(terminal.specialistHistory[firstScope]?.workers.count == 2)
+        #expect(terminal.specialistHistory[firstScope]?.workers.contains { $0.id == workerID } == true)
+        _ = try await manager.changeTab(.close(second.id), in: session)
+        await terminal.refreshActivity()
+        #expect(terminal.specialistHistory[secondScope] == nil)
         try send("leave", to: session, via: tmux)
         try await waitUntil {
             (try? support.directory("Activity-v1", create: false)?.names(limit: 6)) == []

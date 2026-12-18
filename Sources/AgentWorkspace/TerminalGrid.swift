@@ -8,7 +8,6 @@ struct TerminalGrid<Launch: View>: View {
     let hidden: Bool
     var requestCloseTab: (WorkspaceSession, TerminalTab) -> Void = { _, _ in }
     @ViewBuilder let launch: () -> Launch
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ViewState private var column: CGFloat = 0.5
     @ViewState private var row: CGFloat = 0.5
 
@@ -23,9 +22,6 @@ struct TerminalGrid<Launch: View>: View {
                     let session = terminal.session(in: pane)
                     let working = pane.phase == .attached && !concealed
                         && session.map { terminal.paneActivity($0).reading.indicator == .working } == true
-                    let activity = pane.phase == .attached && !concealed
-                        ? session.flatMap(terminal.specialistActivity) : nil
-                    let showsPanel = activity?.visible == true
                     let frame = !split && active ? CGRect(origin: .zero, size: space.size) : layout.frames[index]
                     VStack(spacing: 0) {
                         if split {
@@ -36,42 +32,38 @@ struct TerminalGrid<Launch: View>: View {
                             TerminalTabBar(terminal: terminal, session: session, requestClose: requestCloseTab)
                             Divider()
                         }
-                        SpecialistTerminalLayout(showsPanel: showsPanel, collapsed: activity?.collapsed == true) {
-                            ZStack {
-                                if !pane.needsReload && (active || pane.sessionID != nil) {
-                                    TerminalView(terminal: terminal, connectionID: pane.id, hidden: concealed)
-                                        .allowsHitTesting(pane.phase == .attached)
-                                }
-                                if pane.phase != .attached {
-                                    if active && pane.sessionID == nil && !pane.needsReload {
-                                        launch()
-                                    } else {
-                                        PanePlaceholder(terminal: terminal, pane: pane)
-                                    }
-                                }
+                        ZStack {
+                            if !pane.needsReload && (active || pane.sessionID != nil) {
+                                TerminalView(terminal: terminal, connectionID: pane.id, hidden: concealed)
+                                    .allowsHitTesting(pane.phase == .attached)
                             }
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .overlay(alignment: .bottom) {
-                                if working && showsPanel { WorkingBar().transition(.opacity) }
-                            }
-                            .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: working)
-                            .clipped()
-
-                            if let activity, activity.visible, let session {
-                                SpecialistActivityView(activity: activity) {
-                                    terminal.toggleSpecialists(in: session)
+                            if pane.phase != .attached {
+                                if active && pane.sessionID == nil && !pane.needsReload {
+                                    launch()
+                                } else {
+                                    PanePlaceholder(terminal: terminal, pane: pane)
                                 }
-                                .id(activity.snapshot?.id)
                             }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .overlay(alignment: .topTrailing) {
+                            if pane.phase == .attached, !concealed, let session {
+                                let scope = terminal.specialistScope(in: session)
+                                SpecialistActivityView(
+                                    history: terminal.specialistHistory[scope] ?? SpecialistTabHistory(),
+                                    activity: terminal.specialistActivity(in: session), paneWidth: frame.width)
+                                    .padding(6)
+                                    .id(scope)
+                                    .id(active)
+                            }
+                        }
                         .clipped()
                     }
                     .frame(width: frame.width, height: frame.height)
                     .clipped()
                     .overlay {
                         if !concealed {
-                            TerminalFrame(selected: split && active, working: working, showsWorkingBar: !showsPanel)
+                            TerminalFrame(selected: split && active, working: working)
                         }
                     }
                     .position(x: frame.midX, y: frame.midY)

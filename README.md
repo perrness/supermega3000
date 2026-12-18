@@ -467,21 +467,23 @@ running. Exiting the command clears that tab’s status.
 - **Done** means the CLI reported the end of the turn. Check the result
   before relying on it. Other hooks can continue the turn.
 
-**Specialists** opens when a tracked Codex or Copilot command in the
-selected tab reports fresh specialist activity. It sits below the terminal
-in narrow panes. Click the heading to collapse it for that command. In a
-short pane, click the compact **Specialists** button to open the cards in a
-popover. The panel keeps up to 24 specialist records and five recent actions per
-specialist. Open a card to see recent actions and timestamps. Recognized
-file actions can show a safe basename such as `TerminalGrid.swift`.
+A compact control in the top-right of the terminal shows the most recently
+active specialist, or the latest one when work is quiet. Click the
+specialist to view their messages and recent actions with timestamps.
+Use the chevron to choose another specialist from the same tab.
+
+The control keeps up to 24 recent specialists and five action summaries
+per specialist until you close the tab or quit the app. It stays visible
+after a CLI exits and keeps each tab’s history when you switch tabs.
 
 - **Working** shows fresh start or in-progress evidence. **Waiting** shows a
   reported wait, input request or permission check.
 - **Done** means the CLI sent a stop event. Check the terminal for the
   outcome. A tool return alone does not establish success.
 - **Quiet** means the app has limited evidence or a minute has passed
-  since the last report. **Recent** acknowledges a tool result when the
-  app missed the worker’s start. An elapsed timer requires a known start.
+  since the last report. An observation gap or CLI exit also leaves
+  unfinished workers **Quiet**. **Recent** acknowledges a tool result when
+  the app missed the worker’s start.
 - **Launch pending** shows a Codex launch request for up to 30 seconds
   while its tool call is outstanding. Launch requests are counted
   separately from workers. A Copilot start without a worker ID briefly
@@ -515,10 +517,15 @@ The helper keeps statuses, timestamps, app identity, hashed provider IDs,
 roles, tool names, bounded action summaries, recognized file basenames,
 hashes for matching some Bash permissions, and directory-prefix hashes
 under `~/Library/Application Support/Agent Workspace/Activity-v1/`. It
-discards raw prompts, commands, paths, arguments and results, and never
-reads transcripts or terminal output for activity. Copilot’s generated
-plugin also lives there. The app leaves CLI and project settings and hook
-trust under your control.
+discards raw prompts, commands, paths, arguments and results from hooks.
+Copilot’s generated plugin also lives there. The app leaves CLI and project
+settings and hook trust under your control.
+
+Opening a specialist loads matched assistant messages, including the final
+reply when available, from local Codex or Copilot transcripts. The app
+refreshes the messages while the output popover is open. It displays them
+in memory and keeps them out of its activity records. Specialist status
+comes from hooks.
 
 ## See what a session is doing
 

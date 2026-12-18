@@ -432,11 +432,10 @@ struct SpecialistActivityTests {
         var panel = SpecialistObservation(since: epoch)
         panel.update(state, sinceSession: epoch, now: start)
         #expect(panel.visible)
-        panel.collapsed = true
         let gap = epoch.addingTimeInterval(2)
         panel.lose(at: gap)
         panel.update(state, sinceSession: epoch, now: gap)
-        #expect(!panel.visible && panel.collapsed)
+        #expect(!panel.visible)
 
         let stop = try codex("SubagentStop")
         let end = epoch.addingTimeInterval(3)
@@ -444,7 +443,7 @@ struct SpecialistActivityTests {
         else { Issue.record("Expected the specialist stop fixture to decode"); return }
         state.receive(completion)
         panel.update(state, sinceSession: epoch, now: end)
-        #expect(panel.visible && panel.collapsed)
+        #expect(panel.visible)
         #expect(panel.reading(at: end)?.rows.first?.elapsed(at: end) == nil)
 
         var reattached = SpecialistObservation(since: epoch.addingTimeInterval(4))

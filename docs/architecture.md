@@ -718,14 +718,33 @@ recognized tool and input shapes for action labels and carefully filtered
 file basenames. It discards raw paths, commands, prompts, arguments and
 results, and never verifies success by examining output.
 
-The disclosure belongs to the visible tab or tracked direct CLI session.
-It opens on fresh evidence, remembers manual collapse during the invocation
-and does not replay earlier activity after a gap or app relaunch. Working
-and Waiting distinguish activity from reported waits. Done reflects a CLI
-stop. Quiet reflects limited or silent evidence, and Recent briefly marks a
-result without a known start. Elapsed time requires a known start and
-freezes at a stop or at the most recent report after 60 seconds of silence.
-The terminal stays mounted as the disclosure moves from beside to below it.
+The terminal overlay belongs to a workspace session and stable tmux window,
+or to a direct CLI session. The controller merges fresh observations into
+up to 24 recent workers per tab in memory. The invocation UUID, hashed
+provider session and row digest distinguish workers across CLI replacements.
+A gap or exit clears live status. Done reflects an explicit CLI stop.
+History survives tab switches and observation gaps and is removed when
+the tab or session closes or the app quits.
+
+The highest-ranked live worker has its own button. The chevron opens a
+list of recent workers and provisional hook notices. A worker choice pins
+the identity in the popover. The terminal keeps its full size and the
+overlay sits below the tab bar without changing terminal focus when reports
+arrive.
+
+Opening worker output starts a cancellable local reader. Codex rows can
+carry validated child and turn hashes whose combined digest matches the
+row key. The reader uses those hashes to verify the rollout filename,
+session metadata and exact turn. Copilot output matches the parent session
+and envelope agent ID in its event log. The reader uses the configured
+provider homes, rejects symbolic links and requires regular, owned files
+with a single link. It validates records in order so intervening session
+and turn boundaries are checked. A refresh reads up to 64 MiB, up to 8 MiB
+per record, with a two-second deadline. It ignores incomplete lines,
+marks output truncated when a read limit is reached, and displays only
+matched assistant text in memory. An open popover reuses the parsed output
+while the verified file revision stays the same. Hook events determine
+specialist status.
 
 `AgentReading.indicator` drives the badge, card outline, section count,
 split-pane icon and terminal activity bar. During continuous observation,

@@ -38,18 +38,38 @@ actor SessionManager {
     }
 
     func discover(previous: [WorkspaceSession] = []) throws -> [WorkspaceSession] {
-        let live = try candidates().compactMap { socket -> WorkspaceSession? in
+        try discoverWithGaps(previous: previous).sessions
+    }
+
+    func discoverWithGaps(previous: [WorkspaceSession]) throws -> (sessions: [WorkspaceSession], unknown: Set<UUID>) {
+        let sockets = try candidates()
+        var unknown = Set(sockets.compactMap(WorkspaceSession.socketID))
+        var exited = Set<UUID>()
+        let live = try sockets.compactMap { socket -> WorkspaceSession? in
             do {
-                return try lookup(socket)
+                guard let result = try queryResult(socket, WorkspaceSession.query) else { return nil }
+                if Self.noServer(result), let id = WorkspaceSession.socketID(socket) {
+                    unknown.remove(id)
+                    exited.insert(id)
+                    return nil
+                }
+                guard let output = Self.text(result), let session = WorkspaceSession.parse(socket: socket, output: output)
+                else { return nil }
+                unknown.remove(session.id)
+                return session
             } catch LaunchError.timeout {
                 // One unresponsive candidate must not hide the other live sessions.
                 return nil
             }
         }
         for old in previous where old.observation == .hooks && !live.contains(where: old.matches) {
-            retireIfExited(old)
+            if exited.contains(old.id) {
+                activityStore.retire(old)
+            } else if retireIfExited(old) {
+                unknown.remove(old.id)
+            }
         }
-        return live
+        return (live, unknown)
     }
 
     func start(
@@ -159,7 +179,7 @@ actor SessionManager {
             guard try output(launch.create(config: config, size: size)) != nil,
                 let live = try lookup(launch.session.socket), live.matches(launch.session)
             else {
-                retireIfExited(launch.session)
+                _ = retireIfExited(launch.session)
                 throw LaunchError.start
             }
             return live
@@ -241,14 +261,15 @@ actor SessionManager {
     }
 
     // A failed read isn't an exit. Only a confirmed absent server may retire a detached session's files.
-    private func retireIfExited(_ session: WorkspaceSession) {
+    private func retireIfExited(_ session: WorkspaceSession) -> Bool {
         guard session.observation == .hooks,
             let info = try? fileInfo(sockets.appendingPathComponent(session.socket).path),
             info.st_mode & S_IFMT == S_IFSOCK, info.st_uid == getuid(),
             let result = try? CommandOutput(command(session.socket, ["list-sessions"]), timeout: 2, limit: 64 * 1024),
-            result.status == 1, result.stdout.isEmpty, result.stderr.starts(with: "no server running on ".utf8)
-        else { return }
+            Self.noServer(result)
+        else { return false }
         activityStore.retire(session)
+        return true
     }
 
     func activity(_ session: WorkspaceSession) throws -> AgentActivitySnapshot? {
@@ -320,12 +341,16 @@ actor SessionManager {
     }
 
     private func query(_ socket: String, _ arguments: [String]) throws -> String? {
+        try queryResult(socket, arguments).flatMap(Self.text)
+    }
+
+    private func queryResult(_ socket: String, _ arguments: [String]) throws -> CommandOutput? {
         let path = sockets.appendingPathComponent(socket).path
         guard let file = try? FileManager.default.attributesOfItem(atPath: path),
             file[.type] as? FileAttributeType == .typeSocket,
             (file[.ownerAccountID] as? NSNumber)?.uint32Value == getuid()
         else { return nil }
-        return try output(command(socket, arguments))
+        return try commandResult(command(socket, arguments))
     }
 
     private func executable() throws -> URL {
@@ -344,11 +369,22 @@ actor SessionManager {
         return process
     }
 
+    private static func text(_ result: CommandOutput) -> String? {
+        guard result.status == 0 else { return nil }
+        return String(data: result.stdout, encoding: .utf8)
+    }
+
+    private static func noServer(_ result: CommandOutput) -> Bool {
+        result.status == 1 && result.stdout.isEmpty && result.stderr.starts(with: "no server running on ".utf8)
+    }
+
     private func output(_ process: Process) throws -> String? {
+        try commandResult(process).flatMap(Self.text)
+    }
+
+    private func commandResult(_ process: Process) throws -> CommandOutput? {
         do {
-            let result = try CommandOutput(process, timeout: 2, limit: 64 * 1024)
-            guard result.status == 0 else { return nil }
-            return String(data: result.stdout, encoding: .utf8)
+            return try CommandOutput(process, timeout: 2, limit: 64 * 1024)
         } catch CommandOutput.Failure.timeout {
             throw LaunchError.timeout
         } catch is CommandOutput.Failure {

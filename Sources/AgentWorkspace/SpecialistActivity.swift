@@ -14,7 +14,8 @@ struct SpecialistEvent {
     let sample: String?
     var action: SpecialistAction?
     var launch: SpecialistLaunch?
-    var turn: String?
+    var lookup: SpecialistCodexLookup?
+    var turn: String? { lookup?.turn }
 
     private static let markers = [
         "agent_id", "agent_type", "parent_agent_id", "agentId", "agentType", "parentAgentId", "agentName",
@@ -114,7 +115,8 @@ struct SpecialistEvent {
         return Self(
             program: .codex, session: session, key: digest(agent + turn), kind: kind, date: now,
             role: label(object["agent_type"]), tool: tool, sample: sample, action: action,
-            launch: launch(object, name: eventName, date: now), turn: turn)
+            launch: launch(object, name: eventName, date: now),
+            lookup: SpecialistCodexLookup(child: agent, turn: turn))
     }
 
     private static func copilot(_ object: [String: Any], command: String, now: Date) -> Self? {
@@ -172,7 +174,7 @@ struct SpecialistEvent {
         return text
     }
 
-    private static func identity(_ value: Any?) -> String? {
+    static func identity(_ value: Any?) -> String? {
         guard let text = value as? String, text.utf8.count <= 128,
             text.wholeMatch(of: /[A-Za-z0-9._:-]{1,128}/) != nil
         else { return nil }
@@ -184,7 +186,7 @@ struct SpecialistEvent {
         text.utf8.count == 64 && text.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
 
-    fileprivate static func digest(_ text: String) -> String { WorkflowText.hash(Data(text.utf8)) }
+    static func digest(_ text: String) -> String { WorkflowText.hash(Data(text.utf8)) }
 
     private static func isBoolean(_ value: Any?) -> Bool {
         guard let value = value as? NSNumber else { return false }
@@ -214,6 +216,16 @@ struct SpecialistLaunch: Codable, Equatable, Identifiable, Sendable {
     let returned: Bool
 }
 
+struct SpecialistCodexLookup: Codable, Equatable, Sendable {
+    let child: String
+    let turn: String
+
+    func matches(_ row: String) -> Bool {
+        SpecialistEvent.validDigest(child) && SpecialistEvent.validDigest(turn)
+            && SpecialistEvent.digest(child + turn) == row
+    }
+}
+
 struct SpecialistActivity: Codable, Equatable, Sendable {
     static func roleTitle(_ role: String, number: Int? = nil) -> String {
         let words = role.replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ")
@@ -228,6 +240,7 @@ struct SpecialistActivity: Codable, Equatable, Sendable {
         var started: Date?
         var observed: Date
         var stopped = false
+        var lookup: SpecialistCodexLookup?
         var tool: String?
         var toolDate: Date?
         var samples: [String] = []
@@ -293,6 +306,7 @@ struct SpecialistActivity: Codable, Equatable, Sendable {
         var notice: Notice? { starts.first }
         var pending: [SpecialistLaunch]
         var limited: Bool
+        var lookupDates: [String: Date] = [:]
 
         var hasEvidence: Bool { !rows.isEmpty || !starts.isEmpty || !pending.isEmpty }
     }
@@ -301,7 +315,7 @@ struct SpecialistActivity: Codable, Equatable, Sendable {
     private static let rowLimit = 24
     private static let retiredLimit = 256
     private static let sampleLimit = 32
-    private static let historyLimit = 5
+    static let historyLimit = 5
     private static let pendingActionLimit = 8
     private static let launchLimit = 16
     private static let launchRetention = 64
@@ -368,6 +382,7 @@ struct SpecialistActivity: Codable, Equatable, Sendable {
 
         return rows.allSatisfy { row in
                 (1...(Self.rowLimit + Self.retiredLimit)).contains(row.number)
+                    && (row.lookup.map { program == .codex && $0.matches(row.id) } ?? true)
                     && SpecialistEvent.label(row.role) != nil && row.observed >= earliest
                     && (row.started.map { $0 >= earliest && $0 <= row.observed } ?? true)
                     && (row.tool == nil) == (row.toolDate == nil)
@@ -540,6 +555,7 @@ struct SpecialistActivity: Codable, Equatable, Sendable {
                 row.toolDate = event.date
             }
         }
+        if let lookup = event.lookup, lookup.matches(row.id) { row.lookup = lookup }
         if let role = event.role, row.role == Self.fallbackRole || event.kind != .progress {
             row.role = role
         }
@@ -612,7 +628,8 @@ struct SpecialistActivity: Codable, Equatable, Sendable {
     }
 
     func reading(since: Date, now: Date) -> Reading {
-        let visible = rows.filter { $0.observed >= since && $0.observed <= now }
+        let fresh = rows.filter { $0.observed >= since && $0.observed <= now }
+        let visible = fresh
             .map { row in
                 var row = row
                 row.history?.removeAll { $0.date < since }
@@ -636,7 +653,8 @@ struct SpecialistActivity: Codable, Equatable, Sendable {
             !$0.returned && $0.date >= since && $0.date <= now && now.timeIntervalSince($0.date) < Self.launchLife
         }
         return Reading(rows: visible, starts: starts, pending: Array(pending.suffix(Self.launchLimit)),
-                       limited: limitedAt.map { $0 >= since && $0 <= now } ?? false)
+                       limited: limitedAt.map { $0 >= since && $0 <= now } ?? false,
+                       lookupDates: Dictionary(uniqueKeysWithValues: fresh.map { ($0.id, $0.started ?? $0.observed) }))
     }
 }
 
@@ -650,7 +668,6 @@ struct SpecialistObservation: Equatable {
     private(set) var snapshot: SpecialistActivity?
     private(set) var since: Date
     private(set) var visible = false
-    var collapsed = false
 
     init(since: Date) { self.since = since }
 

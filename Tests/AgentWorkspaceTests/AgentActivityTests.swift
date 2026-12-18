@@ -130,7 +130,8 @@ struct ObservedSessionTests {
             id: session.id, hook: "codex-specialist", data: try codex("SubagentStart", extra: specialist), now: Date())
         await terminal.refreshActivity()
         #expect(terminal.specialistActivity(in: session)?.visible == true)
-        terminal.toggleSpecialists(in: session)
+        let scope = terminal.specialistScope(in: session)
+        let workerID = try #require(terminal.specialistHistory[scope]?.workers.first?.id)
 
         let path = try support.root + "/Activity-v1/\(session.id)/signal.json"
         let backup = tmux.folder.appendingPathComponent("backup").path
@@ -147,13 +148,16 @@ struct ObservedSessionTests {
         await terminal.refreshActivity()
         #expect(terminal.reading(session).state == .signal(.permissionCheck))
         #expect(terminal.specialistActivity(in: session)?.visible == false)
+        #expect(terminal.specialistHistory[scope]?.workers.first?.id == workerID)
+        #expect(terminal.specialistHistory[scope]?.workers.first?.status(at: Date()) == .lastReported)
         var stop = specialist
         stop["stop_hook_active"] = false
         store.receive(
             id: session.id, hook: "codex-specialist", data: try codex("SubagentStop", extra: stop), now: Date())
         await terminal.refreshActivity()
         let refreshed = try #require(terminal.specialistActivity(in: session))
-        #expect(refreshed.visible && refreshed.collapsed)
+        #expect(refreshed.visible)
+        #expect(terminal.specialistHistory[scope]?.workers.first?.status(at: Date()) == .stopped)
         #expect(refreshed.reading(at: Date())?.rows.first?.stopped == true)
         #expect(refreshed.reading(at: Date())?.rows.first?.started == nil)
         #expect(terminal.phase == .idle && terminal.selectedID == nil)

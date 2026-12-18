@@ -36,7 +36,9 @@ struct AgentActivityView: View {
     static let privacy =
         "The app keeps statuses, timestamps, hashed identifiers, specialist roles, tool names and file basenames "
         + "from recognized actions on this Mac. It also keeps hashes for matching some Bash permissions and "
-        + "directory prefixes for checkout history. It discards prompts, raw commands and paths, arguments and results."
+        + "directory prefixes for checkout history. It discards hook prompts, raw commands and paths, arguments and results. "
+        + "Opening a specialist shows matched assistant messages from the CLI’s local transcript when available. "
+        + "The app displays those messages only in memory."
 
     let session: WorkspaceSession
     let reading: AgentReading
