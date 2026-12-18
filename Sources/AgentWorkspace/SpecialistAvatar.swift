@@ -5,11 +5,12 @@ struct SpecialistAvatar: View {
     enum Pose { case typing, thinking, waiting, quiet, recent, done }
     let number: Int
     let pose: Pose
+    var animates = true
     @Environment(\.animateWorkspace) private var animate
 
     var body: some View {
         Group {
-            if animate && (pose == .typing || pose == .thinking) {
+            if animates && animate && (pose == .typing || pose == .thinking) {
                 TimelineView(.animation(minimumInterval: 1.0 / 6)) { tick in
                     frame(Int(tick.date.timeIntervalSinceReferenceDate * 6) + number * 11)
                 }

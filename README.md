@@ -512,12 +512,36 @@ and shell commands.
 
 Hooks can receive sensitive prompts, replies, tool inputs and tool outputs.
 The helper keeps statuses, timestamps, app identity, hashed provider IDs,
-roles, tool names, bounded action summaries and recognized file basenames
+roles, tool names, bounded action summaries, recognized file basenames,
+hashes for matching some Bash permissions, and directory-prefix hashes
 under `~/Library/Application Support/Agent Workspace/Activity-v1/`. It
 discards raw prompts, commands, paths, arguments and results, and never
 reads transcripts or terminal output for activity. Copilot’s generated
 plugin also lives there. The app leaves CLI and project settings and hook
 trust under your control.
+
+## See what a session is doing
+
+The running-session card shows reported specialists, detected apps and
+worktrees in use. Open **Session activity** on the card or use the waveform
+button in the terminal status bar for a per-tab view, including background
+tabs. Specialist rows show the reported role and **Working** or **Waiting**.
+Some CLI runs omit specialist events, and silent specialists age out of
+the live summary.
+
+App rows show executable names and local listening TCP ports from the
+session's own process tree. This works in shell tabs independently of
+provider hooks. A Maven server may appear as `java`, and a
+.NET child can be grouped under `dotnet`. Foreground project runtimes
+like Bun can appear before they open a port. Process access and jobs that
+exit between samples limit what the app can detect.
+
+**Launch folder** is the original path, with its currently verified branch.
+**In use** identifies checkouts seen in live processes. **Last used** can
+include a short hook-reported operation that finished between samples.
+Paths come from the original repository's verified Git registrations.
+The hook helper hashes directory prefixes from confirmed tool returns
+and discards raw paths and command inputs.
 
 ## Track your pull requests
 
@@ -587,6 +611,12 @@ and your running session on the right. Drag the divider to resize the
 session, double-click it to reset, or hide the pane for more reading space.
 **Back to Terminal** restores the terminal layout and the previously open inspector.
 Without a session, Review uses the task’s selected checkout or saved worktree.
+
+If the session uses another verified checkout of its repository, use
+**Review checkout** to compare that worktree. **Back to Launch** restores
+the original checkout in Review. This picker changes only the diff and
+its file references. If the selected worktree is removed or replaced,
+Review shows it as unavailable.
 
 Review shows **uncommitted work** in each checkout. It refreshes while
 active and when you return. Press **Command-R** to refresh immediately.

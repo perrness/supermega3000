@@ -25,6 +25,20 @@ struct AgentEvent: Codable, Equatable, Sendable {
     let tool: String?
 
     enum Invalid: Error { case payload }
+
+    func correlating(tool id: String) -> Self {
+        Self(kind: kind, session: session, turn: turn, request: request, milliseconds: milliseconds, tool: id)
+    }
+
+    static func shellSignature(_ data: Data) -> String? {
+        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+            let name = object["tool_name"] as? String, name == "Bash",
+            let input = object["tool_input"] as? [String: Any],
+            let command = input["command"] as? String, !command.isEmpty
+        else { return nil }
+        // No tokenization, descriptions or arguments are persisted.
+        return WorkflowText.hash(Data((name + "\0" + command).utf8))
+    }
     static let limit = 64 * 1024
 
     private static func identity(_ value: Any?) throws -> String {
@@ -94,10 +108,12 @@ struct AgentEvent: Codable, Equatable, Sendable {
                     guard object["tool_response"] != nil else { throw Invalid.payload }
                     kind = .toolResult
                 } else {
-                    kind = name == "request_user_input" ? .question : .toolUse
+                    kind = ["request_user_input", "request_user_input_async"].contains(SpecialistAction.toolAlias(name))
+                        ? .question : .toolUse
                 }
             case "PermissionRequest":
                 guard object["tool_name"] is String, object["tool_input"] != nil else { throw Invalid.payload }
+                if let value = object["tool_use_id"] { tool = try identity(value) }
                 kind = .permissionCheck
             case "Stop":
                 guard boolean(object["stop_hook_active"]) else { throw Invalid.payload }
@@ -183,7 +199,42 @@ struct AgentActivity: Codable, Equatable, Sendable {
     private var retired: [String] = []
     private var requests: [AgentEvent.Request] = []
     private var tools: [String]?
+    private var completedTools: [Int]?
     private var submitted = false
+    private struct PermissionCandidate: Codable, Equatable, Sendable {
+        let tool: String
+        let signature: String
+    }
+    private var permissionCandidate: PermissionCandidate?
+    private var permissionAmbiguous: Bool?
+    private var overlappingBash: [Int]?
+    private struct CodexAttention: Codable, Equatable, Sendable {
+        var questions: [Int] = []
+        var permissions: [Int] = []
+        var uncertain = false
+
+        var empty: Bool { questions.isEmpty && permissions.isEmpty && !uncertain }
+
+        func event(in turn: AgentEvent, tools: [String]) -> AgentEvent? {
+            let kind: AgentEvent.Kind
+            let call: String?
+            if let index = questions.first {
+                kind = .question
+                call = tools[index]
+            } else if let index = permissions.first {
+                kind = .permissionCheck
+                call = tools[index]
+            } else if uncertain {
+                kind = .permissionCheck
+                call = nil
+            } else {
+                return nil
+            }
+            return AgentEvent(kind: kind, session: turn.session, turn: turn.turn, request: nil,
+                              milliseconds: nil, tool: call)
+        }
+    }
+    private var codexAttention: CodexAttention?
 
     init(id: UUID, program: Program, now: Date) {
         self.id = id
@@ -192,22 +243,34 @@ struct AgentActivity: Codable, Equatable, Sendable {
     }
 
     private static let toolLimit = 128
+    private static let attentionReserve = 8
+    private static let retiredLimit = 168
 
     var valid: Bool {
-        guard program != .shell, retired.count <= 129, requests.count <= 257,
-            (tools?.count ?? 0) <= Self.toolLimit,
+        guard program != .shell, retired.count <= Self.retiredLimit + 1, requests.count <= 257,
+            (tools?.count ?? 0) <= Self.toolLimit + Self.attentionReserve,
             (last == nil) == (observed == nil)
         else { return false }
-        guard let last else { return retired.isEmpty && requests.isEmpty && tools == nil && !submitted }
-        let ids = retired + requests.map(\.id) + (tools ?? []) + [last.session, last.turn].compactMap { $0 }
+        let completed = completedTools ?? []
+        guard Set(completed).count == completed.count,
+            completed.allSatisfy({ $0 >= 0 && $0 < (tools?.count ?? 0) })
+        else { return false }
+        guard let last else {
+            return retired.isEmpty && requests.isEmpty && tools == nil && completedTools == nil && !submitted
+                && permissionCandidate == nil && permissionAmbiguous == nil && overlappingBash == nil
+                && codexAttention == nil
+        }
+        let ids = retired + requests.map(\.id) + (tools ?? []) + [last.session, last.turn, last.tool].compactMap { $0 }
         guard ids.allSatisfy({ $0.wholeMatch(of: /[0-9a-f]{64}/) != nil }),
-            requests.allSatisfy({ $0.attempt > 0 }), !retired.contains(where: { $0 == last.turn })
+            requests.allSatisfy({ $0.attempt > 0 }), !retired.contains(where: { $0 == last.turn }),
+            permissionAmbiguous != false
         else { return false }
         if program == .copilot {
             guard let milliseconds = last.milliseconds, milliseconds > 0,
                 observed == Date(timeIntervalSince1970: Double(milliseconds) / 1000),
-                last.turn == nil, last.request == nil, last.tool == nil, tools == nil,
-                retired.isEmpty, requests.isEmpty
+                last.turn == nil, last.request == nil, last.tool == nil, tools == nil, completedTools == nil,
+                retired.isEmpty, requests.isEmpty, permissionCandidate == nil, permissionAmbiguous == nil,
+                overlappingBash == nil, codexAttention == nil
             else { return false }
             if last.kind.copilotProgress { return submitted }
             return [.start, .submitted, .permissionPrompt, .question, .stop, .error, .end].contains(last.kind)
@@ -215,6 +278,25 @@ struct AgentActivity: Codable, Equatable, Sendable {
         guard last.milliseconds == nil, (last.kind == .start) == (last.turn == nil),
             last.turn == nil ? (!submitted && requests.isEmpty && tools == nil) : (submitted || !requests.isEmpty)
         else { return false }
+        if let attention = codexAttention {
+            let pending = Set(attention.questions + attention.permissions)
+            guard !attention.empty, Set(attention.questions).count == attention.questions.count,
+                Set(attention.permissions).count == attention.permissions.count,
+                pending.allSatisfy({ $0 >= 0 && $0 < (tools?.count ?? 0) && !completed.contains($0) }),
+                attention.event(in: last, tools: tools ?? []) == last
+            else { return false }
+        }
+        if let overlaps = overlappingBash {
+            guard permissionAmbiguous == true, !overlaps.isEmpty, Set(overlaps).count == overlaps.count,
+                overlaps.allSatisfy({ $0 >= 0 && $0 < (tools?.count ?? 0) && !completed.contains($0) })
+            else { return false }
+        }
+        if let candidate = permissionCandidate {
+            guard permissionAmbiguous == nil, SpecialistEvent.validDigest(candidate.signature),
+                SpecialistEvent.validDigest(candidate.tool),
+                tools?.contains(candidate.tool) == true || (tools?.count ?? 0) >= Self.toolLimit
+            else { return false }
+        }
         switch last.kind {
         case .working, .requestEnded, .requestFailed, .requestCancelled:
             return last.tool == nil && last.request != nil && last.request == requests.last
@@ -222,12 +304,45 @@ struct AgentActivity: Codable, Equatable, Sendable {
             guard let tool = last.tool else { return false }
             return last.request == nil && tools?.contains(tool) == true
         case .submitted: return submitted && requests.isEmpty && last.request == nil && last.tool == nil
-        case .start, .permissionCheck, .interrupted, .stop: return last.request == nil && last.tool == nil
+        case .permissionCheck: return last.request == nil
+        case .start, .interrupted, .stop: return last.request == nil && last.tool == nil
         default: return false
         }
     }
 
     private var closed: Bool { problem == .conflict || problem == .ended || problem == .limit }
+
+    func acceptsLocation(turn: String?) -> Bool {
+        problem == nil && turn.map { !retired.contains($0) } != false
+    }
+
+    var mayHaveUntrackedToolReturn: Bool {
+        program == .codex && problem == nil && last?.kind != .stop && last?.kind != .interrupted
+            && (tools?.count ?? 0) >= Self.toolLimit
+    }
+
+    func locationEvent(_ data: Data, hook: String, previous: Self) -> AgentEvent? {
+        guard problem == nil, let last,
+            let event = try? AgentEvent.decode(data, hook: hook),
+            event.session == last.session, event.turn == last.turn
+        else { return nil }
+        if program == .copilot {
+            return event == last && event != previous.last && [.toolResult, .inputReturned].contains(event.kind)
+                ? event : nil
+        }
+        guard event.kind == .toolResult, let id = event.tool, event.turn != nil,
+            last.kind != .stop, last.kind != .interrupted
+        else { return nil }
+        if let index = tools?.firstIndex(of: id) {
+            guard completedTools?.contains(index) == true, previous.completedTools?.contains(index) != true
+            else { return nil }
+        } else {
+            // Overflow returns can still supply a confirmed location. The optional
+            // location record independently deduplicates their hashed call IDs.
+            guard mayHaveUntrackedToolReturn else { return nil }
+        }
+        return event
+    }
 
     var specialistSession: String? {
         closed ? nil : last?.session
@@ -236,7 +351,7 @@ struct AgentActivity: Codable, Equatable, Sendable {
     mutating func receive(_ data: Data, hook: String, now: Date) {
         guard !closed, program != .shell, (program == .codex) == (hook == "codex") else { return }
         do {
-            guard let event = try AgentEvent.decode(data, hook: hook) else { return }
+            guard var event = try AgentEvent.decode(data, hook: hook) else { return }
             if let last, last.session != event.session {
                 problem = .conflict
                 return
@@ -258,7 +373,11 @@ struct AgentActivity: Codable, Equatable, Sendable {
                     if last?.kind == .question && (event.kind == .toolResult || event.kind == .toolFailed) { return }
                     if ms == previous {
                         // Parallel tool results can tie. Prefer a boundary or attention report over progress.
-                        if event.kind.copilotProgress { return }
+                        if event.kind.copilotProgress {
+                            guard event.kind == .processing, last?.kind == .submitted, problem == nil else { return }
+                            recordCopilot(event, at: source)
+                            return
+                        }
                         if last?.kind.copilotProgress != true {
                             problem = .sequence
                             return
@@ -267,10 +386,53 @@ struct AgentActivity: Codable, Equatable, Sendable {
                 }
                 recordCopilot(event, at: source)
             } else {
+                let prior = last
+                let needsSignature = event.kind == .toolUse || (event.kind == .permissionCheck && event.tool == nil)
+                let signature = needsSignature ? AgentEvent.shellSignature(data) : nil
+                if event.kind == .permissionCheck, event.tool == nil, event.turn == prior?.turn,
+                    let candidate = permissionCandidate, candidate.signature == signature {
+                    event = event.correlating(tool: candidate.tool)
+                }
+                let openTurn = event.turn != nil && event.turn == prior?.turn
+                    && prior?.kind != .stop && prior?.kind != .interrupted
+                let newBash = openTurn && event.kind == .toolUse && signature != nil
+                    && event.tool.map { tools?.contains($0) != true } == true
                 recordCodex(event, at: now)
+                if prior?.turn != last?.turn || (openTurn && [.stop, .interrupted].contains(event.kind)) {
+                    permissionCandidate = nil
+                    permissionAmbiguous = nil
+                    overlappingBash = nil
+                } else if newBash, let tool = event.tool, let signature {
+                    registerBashCall(tool, signature: signature)
+                } else if openTurn, event.kind == .toolResult, let tool = event.tool {
+                    if permissionCandidate?.tool == tool { permissionCandidate = nil }
+                    if let index = tools?.firstIndex(of: tool), completedTools?.contains(index) == true {
+                        overlappingBash?.removeAll { $0 == index }
+                        if overlappingBash?.isEmpty == true {
+                            overlappingBash = nil
+                            permissionAmbiguous = nil
+                        }
+                    }
+                }
             }
         } catch {
             if problem != .sequence { problem = .invalid }
+        }
+    }
+
+    private mutating func registerBashCall(_ tool: String, signature: String) {
+        let index = tools?.firstIndex(of: tool)
+        if permissionAmbiguous == true {
+            if let index { overlappingBash?.append(index) }
+            else { overlappingBash = nil }
+        } else if let candidate = permissionCandidate, candidate.tool != tool {
+            if let index, let prior = tools?.firstIndex(of: candidate.tool) {
+                overlappingBash = [prior, index]
+            }
+            permissionCandidate = nil
+            permissionAmbiguous = true
+        } else if permissionCandidate == nil, index != nil || mayHaveUntrackedToolReturn {
+            permissionCandidate = PermissionCandidate(tool: tool, signature: signature)
         }
     }
 
@@ -299,71 +461,139 @@ struct AgentActivity: Codable, Equatable, Sendable {
 
     private mutating func recordCodex(_ event: AgentEvent, at date: Date) {
         if event == last { return }
-        if let turn = event.turn {
-            if retired.contains(turn) { return }
-            let different = last?.turn != turn
-            let terminal = last?.kind == .stop || last?.kind == .interrupted
-            if different && (event.kind == .submitted || event.kind == .working) {
-                if let prior = last?.turn { retired.append(prior) }
-                requests = []
-                tools = nil
-                submitted = event.kind == .submitted
+        guard let turn = event.turn else {
+            if last == nil {
                 problem = nil
+                updateCodexSignal(event, at: date)
             }
-            if event.kind == .submitted {
-                guard different else { return }
-            } else if event.kind == .working, let request = event.request {
-                if let prior = requests.first(where: { $0.id == request.id }) {
-                    guard prior == requests.last, request.attempt > prior.attempt else { return }
-                }
-                if !different && terminal {
-                    problem = .sequence
-                    return
-                }
-                if request.id == requests.last?.id { requests.removeLast() }
-                requests.append(request)
-            } else if let tool = event.tool {
-                guard !different, !terminal else { return }
-                if tools?.contains(tool) == true {
-                    guard event.kind == .toolResult, last?.tool == tool else { return }
-                } else {
-                    guard (tools?.count ?? 0) < Self.toolLimit else { return }
-                    if tools == nil { tools = [] }
-                    tools?.append(tool)
-                }
-                // Another parallel tool finishing doesn't answer an outstanding question.
-                if last?.kind == .question, last?.tool != tool { return }
-                if last?.kind == .permissionCheck, event.kind != .question { return }
-            } else if different {
+            return
+        }
+        if retired.contains(turn) { return }
+        let different = last?.turn != turn
+        let terminal = last?.kind == .stop || last?.kind == .interrupted
+        if !different, event.kind == .working, let request = event.request,
+            let prior = requests.first(where: { $0.id == request.id }),
+            prior != requests.last || request.attempt <= prior.attempt {
+            return
+        }
+        if different {
+            guard event.kind == .submitted || event.kind == .working else {
                 // An end before its start cannot become a new working turn later.
+                // An unmatched tool callback does not establish a boundary.
+                guard event.tool == nil || event.kind == .permissionCheck else { return }
                 retired.append(turn)
-                problem = .sequence
-                if retired.count > 128 { problem = .limit }
+                problem = retired.count > Self.retiredLimit ? .limit : .sequence
                 return
-            } else if terminal {
-                if event.kind == .stop || event.kind == .interrupted { problem = .sequence }
+            }
+            if let prior = last?.turn { retired.append(prior) }
+            requests = []
+            tools = nil
+            completedTools = nil
+            codexAttention = nil
+            submitted = event.kind == .submitted
+            problem = nil
+        } else if terminal {
+            if [.working, .stop, .interrupted].contains(event.kind) { problem = .sequence }
+            return
+        }
+        var attention = different ? CodexAttention() : currentCodexAttention()
+        switch event.kind {
+        case .submitted:
+            guard different else { return }
+        case .working:
+            guard let request = event.request else { return }
+            if request.id == requests.last?.id { requests.removeLast() }
+            requests.append(request)
+            attention.uncertain = false
+        case .permissionCheck:
+            if let call = event.tool, let index = toolIndex(call, reservingAttention: true) {
+                guard completedTools?.contains(index) != true, !attention.permissions.contains(index) else { return }
+                attention.permissions.append(index)
+            } else {
+                guard !attention.uncertain else { return }
+                attention.uncertain = true
+            }
+        case .question, .toolUse, .toolResult:
+            guard let call = event.tool else { return }
+            let priorIndex = tools?.firstIndex(of: call)
+            guard let index = toolIndex(call, reservingAttention: event.kind == .question) else {
+                if event.kind == .question {
+                    attention.uncertain = true
+                    updateCodexAttention(attention, for: event, at: date)
+                }
                 return
-            } else if let request = event.request, request != requests.last {
+            }
+            if event.kind == .toolResult {
+                guard completedTools?.contains(index) != true else { return }
+                if completedTools == nil { completedTools = [] }
+                completedTools?.append(index)
+                let resolved = attention.questions.contains(index) || attention.permissions.contains(index)
+                attention.questions.removeAll { $0 == index }
+                attention.permissions.removeAll { $0 == index }
+                if !resolved, priorIndex != nil, last?.tool != call { return }
+            } else {
+                guard priorIndex == nil || (event.kind == .question && attention.permissions.contains(index)),
+                    completedTools?.contains(index) != true
+                else { return }
+                if event.kind == .question {
+                    guard !attention.questions.contains(index) else { return }
+                    attention.questions.append(index)
+                }
+            }
+        case .requestEnded, .requestFailed, .requestCancelled:
+            guard let request = event.request else { return }
+            if request != requests.last {
                 if !requests.contains(where: { $0.id == request.id && $0.attempt >= request.attempt }) {
                     problem = .sequence
                 }
                 return
-            } else if last?.kind == .question && (event.kind == .permissionCheck || event.request != nil) {
-                // Keep the tool ID so the answer can resume the turn after a parallel access check or late reply.
-                return
-            } else if event.request != nil {
-                if event.kind == .requestEnded && (last?.kind == .permissionCheck || last?.tool != nil) { return }
-                if last?.request != nil && last?.kind != .working {
-                    problem = .sequence
-                    return
-                }
             }
-            if retired.count > 128 || requests.count > 256 { problem = .limit }
-        } else if last != nil {
+            if !attention.empty || (event.kind == .requestEnded && last?.tool != nil) { return }
+            if last?.request != nil && last?.kind != .working {
+                problem = .sequence
+                return
+            }
+        case .stop, .interrupted:
+            attention = CodexAttention()
+        default:
             return
-        } else {
-            problem = nil
         }
+        if retired.count > Self.retiredLimit || requests.count > 256 { problem = .limit }
+        updateCodexAttention(attention, for: event, at: date)
+    }
+
+    private func currentCodexAttention() -> CodexAttention {
+        if let codexAttention { return codexAttention }
+        // Older snapshots kept only the visible question or access check.
+        var attention = CodexAttention()
+        if let last, last.kind == .question || last.kind == .permissionCheck {
+            if let tool = last.tool, let index = tools?.firstIndex(of: tool) {
+                if last.kind == .question { attention.questions.append(index) }
+                else { attention.permissions.append(index) }
+            } else {
+                attention.uncertain = true
+            }
+        }
+        return attention
+    }
+
+    private mutating func toolIndex(_ call: String, reservingAttention: Bool) -> Int? {
+        if let index = tools?.firstIndex(of: call) { return index }
+        let count = tools?.count ?? 0
+        let limit = Self.toolLimit + (reservingAttention ? Self.attentionReserve : 0)
+        guard count < limit else { return nil }
+        if tools == nil { tools = [] }
+        tools?.append(call)
+        return count
+    }
+
+    private mutating func updateCodexAttention(_ attention: CodexAttention, for event: AgentEvent, at date: Date) {
+        codexAttention = attention.empty ? nil : attention
+        let signal = attention.event(in: event, tools: tools ?? []) ?? event
+        if signal != last { updateCodexSignal(signal, at: date) }
+    }
+
+    private mutating func updateCodexSignal(_ event: AgentEvent, at date: Date) {
         if problem == .invalid { problem = nil }
         last = event
         observed = date
@@ -416,6 +646,7 @@ struct AgentReading: Equatable, Sendable {
 struct AgentActivitySnapshot: Sendable {
     let root: AgentActivity
     let specialistSnapshot: SpecialistSnapshot
+    var locations: [HookLocation] = []
 
     var specialists: SpecialistActivity? {
         guard case .available(let activity) = specialistSnapshot else { return nil }

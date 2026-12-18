@@ -160,7 +160,8 @@ struct WorkspaceView: View {
                 ) {
                     ReviewView(
                         controller: reviews, context: terminal.reviewContext,
-                        chat: showReviewSession ? terminal.reviewChat : nil)
+                        chat: showReviewSession ? terminal.reviewChat : nil,
+                        sessionActivity: terminal.selected.flatMap { terminal.sessionActivity[$0.id] })
                 }
             } inspector: { context in
                 if inspector == .pullRequests {
@@ -678,7 +679,8 @@ struct WorkspaceView: View {
                     issueKey: session.task.issueKey(jira: jira.assignedIssues, github: loadedIssues),
                     branch: terminal.sessionBranches[session.id],
                     connection: connectionStatus(session),
-                    attachedHere: terminal.pane(showing: session)?.phase == .attached
+                    attachedHere: terminal.pane(showing: session)?.phase == .attached,
+                    sessionActivity: terminal.sessionActivity[session.id]
                 ) { name in
                     Task { await terminal.rename(session, to: name) }
                 } actions: {
@@ -938,6 +940,8 @@ struct WorkspaceView: View {
             }
             Spacer()
             if let session = terminal.selected {
+                SessionActivityButton(session: session, activity: terminal.sessionActivity[session.id] ?? SessionActivity(),
+                                      compact: true)
                 if narrow {
                     Menu("Session Actions", systemImage: "ellipsis.circle") { sessionActions(session) }
                         .labelStyle(.iconOnly).menuStyle(.borderlessButton).fixedSize()

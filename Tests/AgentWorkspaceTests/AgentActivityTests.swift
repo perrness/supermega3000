@@ -557,3 +557,433 @@ struct AgentActivityTests {
         #expect(try Data(contentsOf: outside) == bytes)
     }
 }
+
+extension AgentActivityTests {
+    @Test func canonicalCodexQuestionsAndPermissionReturnsStayCorrelated() throws {
+        var state = AgentActivity(id: UUID(), program: .codex, now: epoch)
+        var time = epoch
+        func send(_ name: String, turn: String = "turn-A", extra: [String: Any] = [:]) throws {
+            time = time.addingTimeInterval(1)
+            state.receive(try codex(name, turn: turn, extra: extra), hook: "codex", now: time)
+            #expect(state.valid)
+        }
+        try send("UserPromptSubmit")
+        let question = ["tool_name": "functionsrequest_user_input_async", "tool_use_id": "question"]
+        try send("PreToolUse", extra: question)
+        #expect(state.last?.kind == .question)
+        try send("PostToolUse", extra: question)
+        let input = ["command": "git worktree list", "description": "private description"]
+        try send("PreToolUse", extra: ["tool_input": input, "tool_use_id": "awaited"])
+        try send("PermissionRequest", extra: [
+            "tool_input": ["command": "git worktree list", "description": "different human description"],
+        ])
+        let waiting = state.last
+        #expect(waiting?.kind == .permissionCheck && waiting?.tool != nil)
+        try send("PostToolUse", extra: ["tool_use_id": "unrelated"])
+        #expect(state.last == waiting)
+        try send("PostToolUse", extra: ["tool_input": input, "tool_use_id": "awaited"])
+        #expect(state.last?.kind == .toolResult)
+        try send("PreToolUse", extra: ["tool_use_id": "following"])
+        try send("PermissionRequest", extra: ["tool_use_id": "awaited"])
+        #expect(state.last?.kind == .toolUse)
+        try send("PermissionRequest", extra: ["tool_input": ["command": "unmatched"]])
+        let uncorrelated = state.last
+        #expect(uncorrelated?.kind == .permissionCheck && uncorrelated?.tool == nil)
+        try send("PostToolUse", extra: ["tool_use_id": "another"])
+        #expect(state.last == uncorrelated)
+        try send("UserPromptSubmit", turn: "turn-B")
+        try send("PreToolUse", turn: "turn-B", extra: ["tool_use_id": "same-call"])
+        try send("PermissionRequest", turn: "turn-B", extra: ["tool_use_id": "same-call"])
+        try send("PostToolUse", extra: ["tool_use_id": "same-call"])
+        #expect(state.last?.kind == .permissionCheck)
+        try send("PostToolUse", turn: "turn-B", extra: ["tool_use_id": "same-call"])
+        #expect(state.last?.kind == .toolResult)
+    }
+
+    @Test func copilotSameMillisecondTransformationOnlyAdvancesAnUnambiguousOpenPrompt() throws {
+        var state = AgentActivity(id: UUID(), program: .copilot, now: epoch)
+        let prompt = ["prompt": "private", "transformedPrompt": "sensitive"]
+        let stop = ["stopReason": "end_turn", "stop_hook_active": false] as [String: Any]
+        func send(_ hook: String, _ fields: [String: Any], at offset: TimeInterval) throws {
+            let date = epoch.addingTimeInterval(offset)
+            state.receive(try copilot(fields, at: date), hook: hook, now: date)
+        }
+        try send("userPromptSubmitted", submission, at: 1)
+        try send("userPromptTransformed", prompt, at: 1)
+        #expect(state.last?.kind == .processing)
+        try send("agentStop", stop, at: 1)
+        let done = state
+        try send("userPromptTransformed", prompt, at: 1)
+        #expect(state == done && state.last?.kind == .stop)
+        try send("userPromptSubmitted", submission, at: 2)
+        try send("userPromptSubmitted", submission, at: 3)
+        try send("userPromptTransformed", prompt, at: 3)
+        #expect(state.problem == .sequence && state.last?.kind == .submitted)
+    }
+
+    @Test func codexLongHistoryFitsTheActivityRecordAtTheBound() throws {
+        var state = AgentActivity(id: UUID(), program: .codex, now: epoch)
+        for index in 0...168 {
+            state.receive(try codex("UserPromptSubmit", turn: "turn-\(index)"), hook: "codex", now: epoch)
+        }
+        #expect(state.problem == nil)
+        let turn = "turn-168"
+        for index in 0..<128 {
+            let fields: [String: Any] = [
+                "tool_use_id": "tool-\(index)", "tool_input": ["command": "printf 'example'"],
+            ]
+            state.receive(try codex("PreToolUse", turn: turn, extra: fields), hook: "codex", now: epoch)
+            if index < 127 {
+                state.receive(try codex("PostToolUse", turn: turn, extra: fields), hook: "codex", now: epoch)
+            }
+        }
+        for index in 0...256 {
+            state.receive(try codex("PreModelRequest", turn: turn, request: "request-\(index)", attempt: Int.max),
+                          hook: "codex", now: epoch)
+        }
+        #expect(state.valid && state.problem == .limit)
+        #expect(try WorkflowText.encode(state).count < 48 * 1024)
+        let limited = state
+        state.receive(try codex("UserPromptSubmit", turn: "turn-0"), hook: "codex", now: epoch)
+        #expect(state == limited)
+    }
+
+    @Test func copilotLocationsAcceptPinnedSpecialistsAndRejectForeignClaims() throws {
+        let fixture = try GitFixture()
+        let store = AgentActivityStore(support: WorkspaceStore(location: fixture.support))
+        let route = UUID()
+        _ = try store.prepare(id: route, program: .copilot, now: epoch)
+        func send(_ hook: String, _ object: [String: Any], session: String = "root", after offset: Double) throws {
+            let time = epoch.addingTimeInterval(offset)
+            store.receive(id: route, hook: hook, data: try copilot(object, at: time, session: session), now: time)
+        }
+        try send("userPromptSubmitted", submission, after: 1)
+        let fields: [String: Any] = [
+            "toolName": "view", "toolArgs": ["path": "/repo/sibling/Code.swift"],
+            "toolResult": ["resultType": "success"],
+        ]
+        try send("postToolUse", fields, after: 2)
+        let root = try store.snapshot(id: route, program: .copilot, now: epoch.addingTimeInterval(3))
+        #expect(root.locations.first?.prefixes == LocationPrefixes("/repo/sibling"))
+        let specialist = fields.merging([
+            "agentId": "child", "parentAgentId": "root", "agentType": "reviewer",
+            "toolName": "edit", "toolArgs": ["path": "/repo/another/Code.swift"],
+        ]) { $1 }
+        try send("postToolUse", specialist, session: "child", after: 3)
+        try send("postToolUse", specialist.merging(["parentAgentId": "foreign"]) { $1 }, session: "child", after: 4)
+        let observed = try store.snapshot(id: route, program: .copilot, now: epoch.addingTimeInterval(4))
+        #expect(observed.locations.count == 2)
+        #expect(observed.locations.last?.prefixes == LocationPrefixes("/repo/another"))
+        #expect(observed.root == root.root)
+        let failure: [String: Any] = ["toolName": "edit", "toolArgs": ["path": "/repo/failed/Code.swift"],
+                                      "error": "private failure"]
+        try send("postToolUseFailure", failure, after: 5)
+        try send("postToolUseFailure", specialist.merging(failure) { $1 }, session: "child", after: 6)
+        #expect(try store.snapshot(id: route, program: .copilot, now: epoch.addingTimeInterval(6)).locations == observed.locations)
+    }
+
+    @Test func hookLocationsKeepOnlyHashedPathsAndNeverReviveLateTurns() throws {
+        let fixture = try GitFixture()
+        let support = WorkspaceStore(location: fixture.support)
+        let helper = AgentActivityStore(support: support)
+        let now = epoch.addingTimeInterval(10)
+        let id = UUID()
+        let sibling = fixture.root.appendingPathComponent("private sibling").path
+        let location = try #require(LocationPrefixes(sibling))
+        _ = try helper.prepare(id: id, program: .codex, now: epoch)
+        func send(_ name: String, _ extra: [String: Any] = [:], turn: String = "turn-A", at offset: Double) throws {
+            let hook = name.contains("ToolUse") ? "codex-tool" : "codex"
+            helper.receive(id: id, hook: hook, data: try codex(name, turn: turn, extra: extra),
+                           now: epoch.addingTimeInterval(offset))
+        }
+        try send("UserPromptSubmit", at: 1)
+        let input: [String: Any] = [
+            "cwd": "/private/cwd",
+            "tool_input": ["command": "git -C '\(sibling)' status", "description": "private description"],
+        ]
+        try send("PreToolUse", input, at: 2)
+        #expect(try helper.snapshot(id: id, program: .codex, now: epoch.addingTimeInterval(2)).locations.isEmpty)
+        try send("PostToolUse", input, at: 3)
+        let state = try helper.snapshot(id: id, program: .codex, now: now)
+        #expect(state.locations.count == 1 && state.locations.first?.prefixes.contains(location) == true)
+        #expect(state.locations.first?.explicit == true)
+        #expect(try helper.snapshot(id: id, program: .codex, now: epoch).locations.isEmpty)
+        try send("UserPromptSubmit", turn: "turn-B", at: 4)
+        try send("PostToolUse", input.merging(["tool_use_id": "late"]) { $1 }, at: 5)
+        try send("PostToolUse", input.merging(["tool_target_is_remote": true, "tool_use_id": "remote"]) { $1 },
+                 turn: "turn-B", at: 6)
+        let remote = try helper.snapshot(id: id, program: .codex, now: now)
+        #expect(remote.root.last?.kind == .toolResult && remote.root.observed == epoch.addingTimeInterval(6))
+        #expect(remote.locations == state.locations)
+        try send("PostToolUse", input.merging(["review_only": true, "tool_use_id": "review"]) { $1 },
+                 turn: "turn-B", at: 7)
+        let review = try helper.snapshot(id: id, program: .codex, now: now)
+        #expect(review.root.last?.kind == .toolResult && review.root.observed == epoch.addingTimeInterval(7))
+        #expect(review.locations == state.locations)
+        let file = fixture.support.appendingPathComponent("Activity-v1/\(id)/locations.json")
+        let bytes = try Data(contentsOf: file)
+        let saved = String(decoding: bytes, as: UTF8.self)
+        #expect(!saved.contains("sibling") && !saved.contains("git -C") && !saved.contains("private description"))
+        let foreign = UUID()
+        _ = try helper.prepare(id: foreign, program: .codex, now: epoch)
+        helper.receive(id: foreign, hook: "codex", data: try codex("UserPromptSubmit"),
+                       now: epoch.addingTimeInterval(8))
+        let pinned = try helper.snapshot(id: foreign, program: .codex, now: now)
+        let providerSession = try #require(state.root.specialistSession)
+        try #require(pinned.root.specialistSession == providerSession && pinned.root.id == foreign)
+        let root = try #require(try support.directory("Activity-v1", create: false))
+        let foreignFolder = try #require(try root.child(foreign.uuidString, create: false))
+        try #require(try foreignFolder.publish(bytes, as: "locations.json"))
+        try #require(try foreignFolder.read("locations.json", limit: HookLocations.fileLimit) == bytes)
+        #expect(try helper.snapshot(id: foreign, program: .codex, now: now).locations.isEmpty)
+        helper.retire(id: id, program: .codex)
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+    }
+}
+
+extension AgentActivityTests {
+    @Test(arguments: [true, false])
+    func concurrentApprovalsAndQuestionsRemainUntilEachCallReturns(reverse: Bool) throws {
+        var state = AgentActivity(id: UUID(), program: .codex, now: epoch)
+        var seconds = 0.0
+        func send(_ event: String, call: String = "a", name: String = "Bash", turn: String = "turn-A") throws {
+            seconds += 1
+            state.receive(try codex(event, turn: turn, extra: ["tool_use_id": call, "tool_name": name]),
+                          hook: "codex", now: epoch.addingTimeInterval(seconds))
+            #expect(state.valid)
+        }
+        let a = reverse ? "b" : "a"
+        let b = reverse ? "a" : "b"
+        try send("UserPromptSubmit")
+        try send("PreToolUse", call: "a")
+        try send("PreToolUse", call: "b")
+        try send("PermissionRequest", call: "a")
+        try send("PermissionRequest", call: "b")
+        try send("PostToolUse", call: a)
+        #expect(state.last?.kind == .permissionCheck)
+        try send("PermissionRequest", call: a)
+        try send("PostToolUse", call: a)
+        #expect(state.last?.kind == .permissionCheck)
+        try send("PostToolUse", call: b)
+        #expect(state.last?.kind == .toolResult)
+
+        try send("UserPromptSubmit", turn: "turn-B")
+        let question = "functionsrequest_user_input_async"
+        try send("PreToolUse", call: "a", name: question, turn: "turn-B")
+        try send("PreToolUse", call: "b", name: question, turn: "turn-B")
+        try send("PostToolUse", call: a, name: question, turn: "turn-B")
+        try send("PostToolUse", call: b, name: question)
+        #expect(state.last?.kind == .question)
+        try send("PostToolUse", call: b, name: question, turn: "turn-B")
+        #expect(state.last?.kind == .toolResult)
+    }
+
+    @Test func attentionAfterTheNormalToolBudgetAndMaximumOccupancyStaysBounded() throws {
+        let turn = "turn-168"
+        var state = AgentActivity(id: UUID(), program: .codex, now: epoch)
+        func send(_ event: String, _ turn: String, extra: [String: Any] = [:]) throws {
+            state.receive(try codex(event, turn: turn, extra: extra), hook: "codex", now: epoch)
+        }
+        for index in 0...168 { try send("UserPromptSubmit", "turn-\(index)") }
+        for index in 0..<140 {
+            let id = ["tool_use_id": "tool-\(index)"]
+            try send("PreToolUse", turn, extra: id)
+            try send("PostToolUse", turn, extra: id)
+        }
+        let late = ["tool_use_id": "late", "tool_name": "functionsrequest_user_input_async"]
+        try send("PreToolUse", turn, extra: late)
+        #expect(state.last?.kind == .question)
+        try send("PostToolUse", turn, extra: late)
+        #expect(state.last?.kind == .toolResult)
+
+        let approval: [String: Any] = ["tool_input": ["command": "git worktree list"]]
+        try send("PreToolUse", turn, extra: approval.merging(["tool_use_id": "approve"]) { $1 })
+        try send("PermissionRequest", turn, extra: approval)
+        #expect(state.last?.kind == .permissionCheck)
+        try send("PostToolUse", turn, extra: approval.merging(["tool_use_id": "approve"]) { $1 })
+        #expect(state.last?.kind == .toolResult)
+
+        state = AgentActivity(id: UUID(), program: .codex, now: epoch)
+        for index in 0...168 { try send("UserPromptSubmit", "turn-\(index)") }
+        for index in 0..<256 {
+            state.receive(try codex("PreModelRequest", turn: turn, request: "request-\(index)", attempt: Int.max),
+                          hook: "codex", now: epoch)
+        }
+        try send("PreToolUse", turn, extra: approval.merging(["tool_use_id": "approve"]) { $1 })
+        try send("PermissionRequest", turn, extra: approval)
+        for index in 1..<136 {
+            let ids = ["tool_use_id": "pending-\(index)", "tool_name": "functionsrequest_user_input_async"]
+            try send("PreToolUse", turn, extra: ids)
+            try send("PermissionRequest", turn, extra: ids)
+        }
+        state.receive(try codex("PreModelRequest", turn: turn, request: "request-last", attempt: Int.max),
+                      hook: "codex", now: epoch)
+        #expect(state.valid && state.problem == .limit)
+        #expect(try WorkflowText.encode(state).count < 48 * 1024)
+    }
+
+    @Test func onlyConfirmedRootAndSpecialistToolsRecordStructuredLocations() throws {
+        let fixture = try GitFixture()
+        let store = AgentActivityStore(support: WorkspaceStore(location: fixture.support))
+        let route = UUID()
+        _ = try store.prepare(id: route, program: .codex, now: epoch)
+        let sibling = "/repo/sibling"
+        let patch = "*** Begin Patch\n*** Update File: \(sibling)/A.swift\n@@\n-private text\n+another\n*** End Patch"
+        func send(_ name: String, after: Double, turn: String = "turn-A", extra: [String: Any] = [:]) throws {
+            store.receive(id: route, hook: name.contains("ToolUse") ? "codex-tool" : "codex",
+                          data: try codex(name, turn: turn, extra: extra), now: epoch.addingTimeInterval(after))
+        }
+        func snapshot(_ after: Double) throws -> AgentActivitySnapshot {
+            try store.snapshot(id: route, program: .codex, now: epoch.addingTimeInterval(after))
+        }
+        try send("UserPromptSubmit", after: 1)
+        try send("PreToolUse", after: 2, extra: [
+            "tool_use_id": "denied", "tool_input": ["command": "git -C \(sibling) status"],
+        ])
+        try send("Interrupt", after: 3)
+        #expect(try snapshot(3).locations.isEmpty)
+        try send("UserPromptSubmit", after: 4, turn: "turn-B")
+        try send("PermissionRequest", after: 5, turn: "turn-B", extra: ["tool_use_id": "pending"])
+        let root: [String: Any] = ["tool_name": "apply_patch", "tool_use_id": "patch", "tool_input": ["command": patch]]
+        try send("PreToolUse", after: 6, turn: "turn-B", extra: root)
+        #expect(try snapshot(6).locations.isEmpty)
+        try send("PostToolUse", after: 7, turn: "turn-B", extra: root)
+        let first = try snapshot(7)
+        #expect(first.root.last?.kind == .permissionCheck)
+        #expect(first.locations.map(\.prefixes) == [try #require(LocationPrefixes(sibling))])
+        try send("PostToolUse", after: 8, turn: "turn-B", extra: root)
+        #expect(try snapshot(8).locations == first.locations)
+        let mixed = patch.replacingOccurrences(of: "*** End Patch", with: "*** Add File: relative.txt\n+x\n*** End Patch")
+        try send("PostToolUse", after: 9, turn: "turn-B", extra: root.merging([
+            "tool_input": ["command": mixed], "tool_use_id": "mixed",
+        ]) { $1 })
+        #expect(try snapshot(9).locations == first.locations)
+        let child = root.merging(["agent_id": "reviewer", "agent_type": "reviewer", "tool_use_id": "child-patch"]) { $1 }
+        try send("PreToolUse", after: 10, turn: "turn-B", extra: child)
+        #expect(try snapshot(10).locations == first.locations)
+        try send("PostToolUse", after: 11, turn: "turn-B", extra: child)
+        #expect(try snapshot(11).locations.count == 2)
+        try send("PostToolUse", after: 12, turn: "turn-B", extra: child)
+        #expect(try snapshot(12).locations == snapshot(11).locations)
+    }
+}
+
+extension AgentActivityTests {
+    @Test(arguments: ["Stop", "Interrupt"])
+    func knownRequestReplayCannotReplaceAClosedTurn(_ boundary: String) throws {
+        var state = AgentActivity(id: UUID(), program: .codex, now: epoch)
+        for name in ["PreModelRequest", "PostModelRequest", boundary] {
+            state.receive(try codex(name), hook: "codex", now: epoch)
+        }
+        let closed = state
+        state.receive(try codex("PreModelRequest"), hook: "codex", now: epoch.addingTimeInterval(1))
+        #expect(state == closed)
+        state.receive(try codex("PreModelRequest", request: "new"), hook: "codex", now: epoch.addingTimeInterval(2))
+        #expect(state.problem == .sequence)
+    }
+
+    @Test func evictedLocationCannotBeReplayedAsNewEvidence() throws {
+        let id = UUID()
+        let session = WorkflowText.hash(Data("session".utf8))
+        var locations = HookLocations(id: id, session: session)
+        let first = WorkflowText.hash(Data("first".utf8))
+        let original = try #require(LocationPrefixes("/original"))
+        locations.insert(HookLocation(sample: first, date: epoch, prefixes: original, explicit: true))
+        for index in 1...22 {
+            locations.insert(HookLocation(
+                sample: WorkflowText.hash(Data("tool-\(index)".utf8)),
+                date: epoch.addingTimeInterval(Double(index)), prefixes: original, explicit: false))
+        }
+        #expect(!locations.confirmedEntries.contains { $0.sample == first })
+        let saved = try JSONDecoder().decode(HookLocations.self, from: WorkflowText.encode(locations))
+        locations.insert(HookLocation(sample: first, date: epoch.addingTimeInterval(50), prefixes: original, explicit: true))
+        #expect(locations == saved && locations.valid(since: epoch))
+    }
+}
+
+extension AgentActivityTests {
+    @Test(arguments: ["git -C /repo/sibling status", "cd /repo/sibling && git status"])
+    func literalDirectoryOverridesABashLaunchWorkdir(command: String) throws {
+        let data = try codex("PostToolUse", extra: [
+            "cwd": "/repo/main", "tool_input": ["command": command, "workdir": "/repo/main"],
+        ])
+        let sample = WorkflowText.hash(Data("confirmed-call".utf8))
+        let location = HookLocation.tool(data, program: .codex, hook: "codex", date: epoch, sample: sample)
+        #expect(location?.prefixes == LocationPrefixes("/repo/sibling"))
+    }
+
+    @Test(arguments: [true, false])
+    func completedOverlappingBashCallsAllowFreshUnambiguousPermission(reverse: Bool) throws {
+        var state = AgentActivity(id: UUID(), program: .codex, now: epoch)
+        func send(_ event: String, call: String? = nil, command: String) throws {
+            var fields: [String: Any] = ["tool_input": ["command": command]]
+            if let call { fields["tool_use_id"] = call }
+            state.receive(try codex(event, extra: fields), hook: "codex", now: epoch)
+            #expect(state.valid)
+        }
+        try send("UserPromptSubmit", command: "")
+        try send("PreToolUse", call: "a", command: "first")
+        try send("PreToolUse", call: "b", command: "second")
+        let first = reverse ? "b" : "a"
+        let second = reverse ? "a" : "b"
+        try send("PostToolUse", call: first, command: reverse ? "second" : "first")
+        // Complete both overlapping calls before the next call requests permission.
+        try send("PostToolUse", call: second, command: reverse ? "first" : "second")
+        try send("PreToolUse", call: "c", command: "third")
+        try send("PermissionRequest", command: "third")
+        #expect(state.last?.kind == .permissionCheck && state.last?.tool != nil)
+        try send("PostToolUse", call: "c", command: "third")
+        #expect(state.last?.kind == .toolResult)
+
+        try send("PreToolUse", call: "d", command: "fourth")
+        try send("PreToolUse", call: "e", command: "fifth")
+        try send("PostToolUse", call: "d", command: "fourth")
+        try send("PermissionRequest", command: "fifth")
+        #expect(state.last?.kind == .permissionCheck && state.last?.tool == nil)
+        try send("PostToolUse", call: "e", command: "fifth")
+        #expect(state.last?.kind == .permissionCheck)
+    }
+
+    @Test func confirmedOverflowReturnUpdatesHistoryOnceWithoutChangingTheRoot() throws {
+        let fixture = try GitFixture()
+        let support = WorkspaceStore(location: fixture.support)
+        let store = AgentActivityStore(support: support)
+        let route = UUID()
+        _ = try store.prepare(id: route, program: .codex, now: epoch)
+        var state = AgentActivity(id: route, program: .codex, now: epoch)
+        state.receive(try codex("UserPromptSubmit", turn: "old"), hook: "codex", now: epoch)
+        state.receive(try codex("UserPromptSubmit"), hook: "codex", now: epoch)
+        for index in 0..<128 {
+            let payload = ["tool_use_id": "normal-\(index)"]
+            state.receive(try codex("PreToolUse", extra: payload), hook: "codex", now: epoch)
+            state.receive(try codex("PostToolUse", extra: payload), hook: "codex", now: epoch)
+        }
+        let folder = try #require(try support.directory("Activity-v1", create: false)?.child(route.uuidString, create: false))
+        #expect(try folder.publish(WorkflowText.encode(state), as: "signal.json", replace: true))
+        let patch = "*** Begin Patch\n*** Add File: /repo/sibling/A.swift\n+private\n*** End Patch"
+        let tool: [String: Any] = [
+            "tool_name": "apply_patch", "tool_use_id": "overflow", "tool_input": ["command": patch],
+        ]
+        func send(_ event: String, _ time: Double, turn: String = "turn-A", fields: [String: Any]? = nil) throws {
+            store.receive(id: route, hook: event.contains("ToolUse") ? "codex-tool" : "codex",
+                          data: try codex(event, turn: turn, extra: fields ?? tool), now: epoch.addingTimeInterval(time))
+        }
+        func snapshot() throws -> AgentActivitySnapshot {
+            try store.snapshot(id: route, program: .codex, now: epoch.addingTimeInterval(20))
+        }
+        try send("PreToolUse", 1)
+        try send("PostToolUse", 2, turn: "old")
+        try send("PostToolUse", 3, fields: tool.merging(["tool_response": ["success": false]]) { $1 })
+        #expect(try snapshot().locations.isEmpty)
+        try send("PostToolUse", 4)
+        let confirmed = try snapshot()
+        #expect(confirmed.root == state)
+        #expect(confirmed.locations.count == 1)
+        #expect(confirmed.locations.first?.prefixes == LocationPrefixes("/repo/sibling"))
+        try send("PostToolUse", 5)
+        try send("Interrupt", 6)
+        try send("PostToolUse", 7, fields: tool.merging(["tool_use_id": "after-interrupt"]) { $1 })
+        #expect(try snapshot().locations == confirmed.locations)
+        #expect(try snapshot().root.last?.kind == .interrupted)
+    }
+}

@@ -94,6 +94,17 @@ struct SpecialistAction: Codable, Equatable, Sendable {
         }
     }
 
+    private static func fileOperation(_ name: String) -> Kind? {
+        switch name {
+        case "view", "read", "read_file", "read_text_file", "open_file": .read
+        case "edit", "write", "write_file", "edit_file", "str_replace", "replace", "multi_edit": .edit
+        case "create", "create_file": .create
+        default: nil
+        }
+    }
+
+    static func isFileTool(_ name: String) -> Bool { fileOperation(name.lowercased()) != nil }
+
     static func tool(
         _ name: String, input: Any?, phase: Phase, date: Date, call: String? = nil
     ) -> Self {
@@ -114,18 +125,15 @@ struct SpecialistAction: Codable, Equatable, Sendable {
             operation = shell(command)
         case "apply_patch":
             operation = patch(command)
-        case "view", "read", "read_file", "read_text_file", "open_file":
-            operation = (.read, path)
-        case "edit", "write", "write_file", "edit_file", "str_replace", "replace", "multi_edit":
-            operation = (.edit, path)
-        case "create", "create_file": operation = (.create, path)
         case "grep", "rg", "search", "search_files", "code_search": operation = (.search, nil)
         case "glob", "ls", "list_dir", "list_directory": operation = (.list, nil)
         case "spawn_agent", "task": operation = (.dispatch, nil)
         case "wait", "wait_agent": operation = (.wait, nil)
         case "ask_user", "request_user_input", "request_user_input_async": operation = (.question, nil)
         default:
-            if key.hasPrefix("mcp__"), key.hasSuffix("__read_file") || key.hasSuffix("__read_text_file") {
+            if let file = fileOperation(key) {
+                operation = (file, path)
+            } else if key.hasPrefix("mcp__"), key.hasSuffix("__read_file") || key.hasSuffix("__read_text_file") {
                 operation = (.read, path)
             } else {
                 operation = (.tool, nil)

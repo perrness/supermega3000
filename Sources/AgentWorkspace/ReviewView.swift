@@ -4,6 +4,9 @@ struct ReviewView: View {
     let controller: ReviewController
     let context: ReviewContext
     var chat: ReviewChat?
+    var sessionActivity: SessionActivity?
+
+    private var sessionLocations: [SessionCheckoutLocation] { sessionActivity?.reviewLocations ?? [] }
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.workspacePalette) private var palette
     @ViewState private var details = false
@@ -20,6 +23,10 @@ struct ReviewView: View {
                 }
                 .frame(height: 44)
                 Divider()
+                if context.sessionID != nil, !sessionLocations.isEmpty || controller.usingSessionWorktree {
+                    sessionCheckoutPicker
+                    Divider()
+                }
                 if let error = controller.error {
                     HStack {
                         ReviewWarning(error)
@@ -42,6 +49,54 @@ struct ReviewView: View {
             if let target { await ReviewMonitor().watch(target, controller: controller) }
         }
         .onDisappear { if controller.context == context { controller.leave() } }
+    }
+
+    private var sessionCheckoutPicker: some View {
+        let visit = controller.visit
+        let choice = controller.primaryCheckout
+        return HStack(spacing: 8) {
+            Image(systemName: "arrow.triangle.branch").foregroundStyle(palette.accent)
+            Text("Review checkout").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            Menu {
+                Button {
+                    Task { await controller.chooseSessionCheckout(nil, visit: visit) }
+                } label: {
+                    Label("Launched checkout", systemImage: controller.usingSessionWorktree ? "location" : "checkmark")
+                }
+                ForEach(sessionLocations) { location in
+                    Button {
+                        Task { await controller.chooseSessionCheckout(location, visit: visit) }
+                    } label: {
+                        Label(
+                            ReviewFile.display(location.branch + " · " + location.checkout.name)
+                                + (sessionActivity?.last?.id == location.id ? " · Last used" : " · In use"),
+                            systemImage: choice == location.checkout ? "checkmark" : "arrow.triangle.branch")
+                    }
+                }
+            } label: {
+                Text(verbatim: controller.usingSessionWorktree
+                     ? ReviewFile.display(choice?.name ?? "Session worktree") : "Launched checkout")
+                    .lineLimit(1).truncationMode(.middle)
+            }
+            .controlSize(.small)
+            .accessibilityLabel("Review checkout")
+            .help(choice.map { ReviewFile.display($0.path) } ?? "Review checkout")
+            if controller.usingSessionWorktree, controller.stale != nil {
+                Label("Unavailable", systemImage: "exclamationmark.circle")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            if controller.usingSessionWorktree {
+                Button("Back to Launch", systemImage: "arrow.uturn.backward") {
+                    Task { await controller.chooseSessionCheckout(nil, visit: visit) }
+                }
+                .labelStyle(.iconOnly).buttonStyle(.borderless)
+                .help("Back to launched checkout")
+            }
+        }
+        .disabled(controller.busy)
+        .padding(.horizontal, 12).padding(.vertical, 5)
+        .background(palette.accent.opacity(0.055))
     }
 
     private func header(compact: Bool) -> some View {
@@ -218,6 +273,7 @@ private struct ReviewLocation: View {
                 value("Worktree", tree.path)
                 if target.branch != tree.branch { ReviewWarning("Different from the saved branch \(tree.branch).") }
             }
+            if let linked = target.checkout.linked { value("Worktree", linked.path) }
             value("Branch", target.branch ?? "Detached HEAD")
             value("HEAD", target.unborn ? "No commits yet" : target.head)
             Text("Unstaged edits compare disk with the index. Staged edits compare the index with HEAD. Untracked files appear separately.")

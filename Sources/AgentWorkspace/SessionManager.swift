@@ -259,9 +259,8 @@ actor SessionManager {
     }
 
     // Get the session identity and its windows in a single tmux client round trip.
-    private func tabs(_ session: WorkspaceSession) throws -> [TerminalTab]? {
-        guard session.program == .shell,
-            let result = try query(session.socket, WorkspaceSession.query + [";"] + TerminalTab.query),
+    func sessionTabs(_ session: WorkspaceSession) throws -> [TerminalTab]? {
+        guard let result = try query(session.socket, WorkspaceSession.query + [";"] + TerminalTab.query),
             let end = result.firstIndex(of: "\n"),
             let live = WorkspaceSession.parse(socket: session.socket, output: String(result[...end])),
             live.matches(session), live.observation == session.observation
@@ -270,19 +269,20 @@ actor SessionManager {
     }
 
     func terminalSnapshot(_ session: WorkspaceSession) throws -> TerminalSnapshot? {
-        guard let current = try tabs(session) else { return nil }
+        guard session.program == .shell, let current = try sessionTabs(session) else { return nil }
         var snapshot = TerminalSnapshot(tabs: current)
         for agent in snapshot.tabs.compactMap(\.agent) where agent.observation == .hooks {
             if let signal = try? activityStore.snapshot(id: agent.id, program: agent.program) {
                 snapshot.signals[agent.id] = signal.root
                 snapshot.specialists[agent.id] = signal.specialistSnapshot
+                snapshot.locations[agent.id] = signal.locations
             }
         }
         return snapshot
     }
 
     func changeTab(_ action: TabAction, in session: WorkspaceSession) throws -> TerminalSnapshot {
-        guard let before = try tabs(session) else { throw LaunchError.unavailable }
+        guard session.program == .shell, let before = try sessionTabs(session) else { throw LaunchError.unavailable }
         switch action {
         case .create:
             if let id = session.worktreeID {
