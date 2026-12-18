@@ -87,22 +87,30 @@ struct IssueBody: View {
         } else {
             blockStack {
                 ForEach(blocks.indices, id: \.self) { index in
-                    let block = blocks[index]
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        if let marker = block.marker { label(marker) }
-                        content(block.content)
-                    }
-                    .padding(.leading, CGFloat(min(4, max(0, block.depth - (block.marker == nil ? 0 : 1)))) * 20)
-                    .padding(.leading, block.quoted ? 14 : 0)
-                    .overlay(alignment: .leading) {
-                        if block.quoted { Capsule().fill(.secondary.opacity(0.4)).frame(width: 3) }
-                    }
-                    .padding(.top, spacing(before: index))
+                    row(at: index)
                 }
             }
-            .font(.system(size: 14)).lineSpacing(3)
             .textSelection(.enabled)
         }
+    }
+
+    func row(at index: Int) -> some View {
+        row(at: index) { _ in nil as EmptyView? }
+    }
+
+    func row<Replacement: View>(at index: Int, replacingContent: (IssueBlock.Content) -> Replacement?) -> some View {
+        let block = blocks[index]
+        return HStack(alignment: .firstTextBaseline, spacing: 6) {
+            if let marker = block.marker { label(marker) }
+            content(block.content, replacement: replacingContent(block.content))
+        }
+        .padding(.leading, CGFloat(min(4, max(0, block.depth - (block.marker == nil ? 0 : 1)))) * 20)
+        .padding(.leading, block.quoted ? 14 : 0)
+        .overlay(alignment: .leading) {
+            if block.quoted { Capsule().fill(.secondary.opacity(0.4)).frame(width: 3) }
+        }
+        .padding(.top, spacing(before: index))
+        .font(.system(size: 14)).lineSpacing(3)
     }
 
     // Measure ordinary issues in full. For long documents, avoid creating hundreds
@@ -135,7 +143,9 @@ struct IssueBody: View {
         }
     }
 
-    @ViewBuilder private func content(_ content: IssueBlock.Content) -> some View {
+    @ViewBuilder private func content<Replacement: View>(
+        _ content: IssueBlock.Content, replacement: Replacement?
+    ) -> some View {
         switch content {
         case .paragraph(let text):
             Text(text).fixedSize(horizontal: false, vertical: true)
@@ -148,7 +158,11 @@ struct IssueBody: View {
                     Text(verbatim: language).font(.caption.weight(.medium)).foregroundStyle(.secondary)
                 }
                 ScrollView(.horizontal) {
-                    Text(verbatim: code).font(.system(.body, design: .monospaced)).fixedSize()
+                    if let replacement {
+                        replacement
+                    } else {
+                        Text(verbatim: code).font(.system(.body, design: .monospaced)).fixedSize()
+                    }
                 }
             }
             .padding(12)
@@ -157,18 +171,24 @@ struct IssueBody: View {
             Rectangle().fill(.separator).frame(height: 1)
         case .table(let rows, let header):
             ScrollView(.horizontal) {
-                Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
-                    ForEach(rows.indices, id: \.self) { row in
-                        GridRow {
-                            ForEach(rows[row].indices, id: \.self) { column in
-                                Text(rows[row][column])
-                                    .fontWeight(header && row == 0 ? .semibold : .regular)
-                                    .frame(maxWidth: 280, alignment: .leading)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .padding(.horizontal, 12).padding(.vertical, 7)
+                Group {
+                    if let replacement {
+                        replacement
+                    } else {
+                        Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
+                            ForEach(rows.indices, id: \.self) { row in
+                                GridRow {
+                                    ForEach(rows[row].indices, id: \.self) { column in
+                                        Text(rows[row][column])
+                                            .fontWeight(header && row == 0 ? .semibold : .regular)
+                                            .frame(maxWidth: 280, alignment: .leading)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                            .padding(.horizontal, 12).padding(.vertical, 7)
+                                    }
+                                }
+                                .background(row.isMultiple(of: 2) ? Color.secondary.opacity(0.09) : .clear)
                             }
                         }
-                        .background(row.isMultiple(of: 2) ? Color.secondary.opacity(0.09) : .clear)
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 6))

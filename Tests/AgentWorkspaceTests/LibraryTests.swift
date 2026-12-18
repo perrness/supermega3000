@@ -1,3 +1,4 @@
+import AppKit
 import Darwin
 import Foundation
 import Testing
@@ -34,6 +35,101 @@ private struct LibraryFixture {
 }
 
 struct LibraryTests {
+    @Test @MainActor func nativeLibraryContentThresholds() {
+        #expect(!LibraryTextView.prefersNativeText(String(repeating: "line\n", count: 498) + "last"))
+        #expect(LibraryTextView.prefersNativeText(String(repeating: "line\r\n", count: 499) + "last"))
+        #expect(!LibraryTextView.prefersNativeText(String(repeating: "é", count: 8191)))
+        #expect(LibraryTextView.prefersNativeText(String(repeating: "é", count: 8192)))
+        let cells = Array(repeating: AttributedString(), count: 127)
+        #expect(LibraryTextView.replacement(for: .table([cells], header: true)) == nil)
+        #expect(LibraryTextView.replacement(for: .table([cells, [AttributedString()]], header: true)) != nil)
+    }
+
+    @Test @MainActor func nativeLibraryTextKeepsSelectionAndRestoresWrappingWidth() throws {
+        _ = NSApplication.shared
+        let view = LibraryTextView.TextView.configured()
+        let text = String(repeating: "A log line with é and 🔧. ", count: 100) + "https://example.com\n"
+        let content = LibraryTextView.Content.wrapped(text)
+        view.setFrameSize(NSSize(width: 320, height: 200))
+        view.show(content)
+        let range = NSRange(location: 2, length: 8)
+        view.setSelectedRange(range)
+        let narrow = try #require(view.measure(proposedWidth: 160))
+        let wide = try #require(view.measure(proposedWidth: 320))
+        #expect(narrow.height > wide.height)
+        #expect(view.textContainer?.containerSize.width == 320)
+        #expect(view.measure(proposedWidth: 160) == narrow)
+        #expect(view.measure(proposedWidth: 320) == wide)
+        view.setFrameSize(NSSize(width: 240, height: 200))
+        let resized = try #require(view.measure(proposedWidth: nil))
+        #expect(resized.width == 240 && resized.height > wide.height && resized.height < narrow.height)
+        #expect(view.measure(proposedWidth: 160) == narrow)
+        #expect(view.textContainer?.containerSize.width == 240)
+        view.show(content)
+        #expect(view.selectedRange() == range)
+        #expect(view.isSelectable && !view.isEditable)
+        #expect(view.string == text)
+        #expect(view.textStorage?.attribute(.link, at: text.utf16.count - 3, effectiveRange: nil) == nil)
+
+        view.show(.wrapped("Short replacement\n"))
+        let replacement = try #require(view.measure(proposedWidth: 160))
+        #expect(replacement.height < narrow.height)
+        #expect(view.measure(proposedWidth: 160) == replacement)
+        #expect(view.textContainer?.containerSize.width == 240)
+
+        let wideCode = String(repeating: "界", count: 1000) + "\ntrailing 🔧\n"
+        view.show(.code(wideCode))
+        let codeSize = try #require(view.measure(proposedWidth: 160))
+        #expect(codeSize.width > 1000)
+        #expect(view.string == wideCode)
+    }
+
+    @Test(arguments: [false, true])
+    @MainActor func nativeLibraryTextUpdatesCanonicallyEquivalentLiteral(code: Bool) {
+        _ = NSApplication.shared
+        let view = LibraryTextView.TextView.configured()
+        let prefix = String(repeating: "Code\n", count: 2000)
+        let original = prefix + "é"
+        let replacement = prefix + "e\u{301}"
+        #expect(original == replacement)
+        #expect(!original.utf8.elementsEqual(replacement.utf8))
+        view.show(code ? .code(original) : .wrapped(original))
+        #expect(view.string.utf8.elementsEqual(original.utf8))
+        view.show(code ? .code(replacement) : .wrapped(replacement))
+        #expect(view.string.utf8.elementsEqual(replacement.utf8))
+    }
+
+    @Test @MainActor func nativeLibraryTableKeepsSanitizedStylesAndRaggedCells() throws {
+        _ = NSApplication.shared
+        let blocks = IssueBlock.markdown("""
+            | Heading | Column |
+            | --- | --- |
+            | \\*literal\\* *Italic* `code` ~~old~~ [Docs](https://example.com) [local](file:///tmp/example) | End |
+            """)
+        guard let block = blocks.first, case .table(let rows, let header) = block.content else {
+            Issue.record("Expected a parsed Markdown table")
+            return
+        }
+        let view = LibraryTextView.TextView.configured()
+        view.show(.table(rows + [[AttributedString()], [AttributedString("Last 🔧")]], header: header))
+        let storage = try #require(view.textStorage)
+        try #require(storage.string == "Heading\nColumn\n*literal* Italic code old Docs local\nEnd\n\nLast 🔧\n")
+
+        func attributes(at token: String) -> [NSAttributedString.Key: Any] {
+            storage.attributes(at: (storage.string as NSString).range(of: token).location, effectiveRange: nil)
+        }
+        let heading = try #require(attributes(at: "Heading")[.font] as? NSFont)
+        let it = try #require(attributes(at: "Italic")[.font] as? NSFont)
+        #expect(NSFontManager.shared.weight(of: heading) > NSFontManager.shared.weight(of: it))
+        #expect(NSFontManager.shared.traits(of: it).contains(.italicFontMask))
+        #expect((attributes(at: "code")[.font] as? NSFont)?.isFixedPitch == true)
+        #expect(attributes(at: "old")[.strikethroughStyle] as? Int == NSUnderlineStyle.single.rawValue)
+        #expect((attributes(at: "Docs")[.link] as? URL)?.absoluteString == "https://example.com")
+        #expect(attributes(at: "local")[.link] == nil)
+        let size = try #require(view.measure(proposedWidth: 160))
+        #expect(size.width > 160 && size.height > 70)
+    }
+
     @Test func indexesSupportedSourcesWithoutCrawlingTheCheckout() throws {
         let fixture = LibraryFixture()
         defer { fixture.cleanup() }
