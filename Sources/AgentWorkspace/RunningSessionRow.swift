@@ -22,6 +22,7 @@ struct RunningSessionRow<Actions: View>: View {
     let branch: String?
     let connection: String
     let attachedHere: Bool
+    var sessionActivity: SessionActivity? = nil
     let rename: (String) -> Void
     @ViewBuilder let actions: () -> Actions
     @Environment(\.backgroundProminence) private var prominence
@@ -153,9 +154,16 @@ struct RunningSessionRow<Actions: View>: View {
         let tint = prominence == .increased ? Color.white : reading.indicator.tint(in: palette)
         let card = RoundedRectangle(cornerRadius: 10, style: .continuous)
         VStack(alignment: .leading, spacing: 4) {
-            heading
-            context
-            metadata
+            VStack(alignment: .leading, spacing: 4) {
+                heading
+                context
+                metadata
+            }
+            .accessibilityElement(children: .combine)
+            if let sessionActivity, !sessionActivity.specialists.isEmpty || !sessionActivity.apps.isEmpty
+                || !sessionActivity.reviewLocations.isEmpty {
+                SessionActivityButton(session: session, activity: sessionActivity)
+            }
         }
         .lineLimit(1)
         .foregroundStyle(prominence == .increased ? Color.white : .primary)
@@ -182,7 +190,7 @@ struct RunningSessionRow<Actions: View>: View {
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: hovering)
         .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
         .accessibilityAction(named: "Rename Session", editName)
         .onHover { hovering = $0 }
         .contextMenu {

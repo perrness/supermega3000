@@ -29,13 +29,21 @@ struct ReviewContext: Hashable, Sendable {
     }
 }
 
+struct LinkedReviewCheckout: Codable, Hashable, Sendable {
+    let path: String
+    let directory: DirectoryID
+    let admin: DirectoryID
+}
+
 struct ReviewCheckout: Codable, Hashable, Sendable {
     let task: WorkspaceTask
     let repository: LocalRepository
     let managed: ManagedWorktree?
 
-    var path: String { managed?.path ?? repository.path }
-    var name: String { managed?.url.lastPathComponent ?? repository.name }
+    var linked: LinkedReviewCheckout? = nil
+
+    var path: String { managed?.path ?? linked?.path ?? repository.path }
+    var name: String { URL(fileURLWithPath: path).lastPathComponent }
 }
 
 struct ReviewTarget: Sendable {
@@ -92,36 +100,69 @@ struct ReviewGit: Sendable {
 
     func inspect(_ checkout: ReviewCheckout) throws -> ReviewTarget {
         let repository = checkout.repository
+        try checkRepositoryStorage(repository)
+        _ = try git.repository(at: repository.url, expecting: repository)
+        let admin: String?
+        if let tree = checkout.managed {
+            guard checkout.linked == nil, tree.matches(checkout.task), tree.repository == repository,
+                try store.load().workspace(for: tree.task, in: repository) == tree
+            else { throw WorkspaceError.stale }
+            let (identity, directory) = try linkedIdentity(at: tree.path, repository: repository)
+            guard identity.directory == tree.directory, identity.admin == tree.admin else { throw WorkspaceError.stale }
+            admin = directory
+        } else if let linked = checkout.linked {
+            guard checkout.task.belongs(to: repository),
+                try !store.load().worktrees.contains(where: { $0.path == linked.path }),
+                try allowsExternalCheckout(at: linked.path)
+            else { throw WorkspaceError.stale }
+            let (identity, directory) = try linkedIdentity(at: linked.path, repository: repository)
+            guard identity == linked else { throw WorkspaceError.stale }
+            admin = directory
+        } else {
+            admin = nil
+        }
+        if let admin { try checkStorage(admin) }
+        let entries = try git.trees(in: repository).filter { $0.path == checkout.path }
+        guard entries.count == 1, let entry = entries.first, !entry.prunable else { throw WorkspaceError.stale }
+        if let admin, try git.adminDirectory(at: checkout.path, in: repository) != admin {
+            throw WorkspaceError.stale
+        }
+        return ReviewTarget(checkout: checkout, branch: entry.branch, head: entry.tip)
+    }
+
+    func checkRepositoryStorage(_ repository: LocalRepository) throws {
         let common = repository.path + "/.git"
         try store.checkLocation(of: repository)
         try repository.verify()
         guard try fileInfo(common + "/commondir") == nil else { throw WorkspaceError.stale }
         try checkStorage(common)
-        var admin = common
-        if let tree = checkout.managed {
-            guard tree.matches(checkout.task), tree.repository == repository,
-                try store.load().workspace(for: tree.task, in: repository) == tree,
-                try DirectoryID(tree.path) == tree.directory
-            else { throw WorkspaceError.stale }
-            // Do not let Git follow a replaced worktree pointer before checking its destination.
-            let prefix = "gitdir: " + common + "/worktrees/"
-            let pointer = try metadata(tree.path + "/.git")
-            guard pointer.utf8.starts(with: prefix.utf8), !pointer.dropFirst(prefix.count).contains("/"),
-                try DirectoryID(common + "/worktrees").device == repository.gitDirectory.device
-            else { throw WorkspaceError.stale }
-            admin = String(pointer.dropFirst("gitdir: ".count))
-            guard try DirectoryID(admin) == tree.admin, try metadata(admin + "/commondir") == "../..",
-                try metadata(admin + "/gitdir") == tree.path + "/.git"
-            else { throw WorkspaceError.stale }
-            try checkStorage(admin)
-        }
-        _ = try git.repository(at: URL(fileURLWithPath: repository.path), expecting: repository)
-        if checkout.managed != nil, try git.adminDirectory(at: checkout.path, in: repository) != admin {
-            throw WorkspaceError.stale
-        }
-        let entries = try git.trees(in: repository).filter { $0.path == checkout.path }
-        guard entries.count == 1, let entry = entries.first, !entry.prunable else { throw WorkspaceError.stale }
-        return ReviewTarget(checkout: checkout, branch: entry.branch, head: entry.tip)
+    }
+
+    func allowsExternalCheckout(at path: String) throws -> Bool {
+        let root = try store.root
+        return !containsPath(root, path) && !containsPath(path, root)
+    }
+
+    // Only call with a path obtained from the verified repository's registrations
+    // or a pinned checkout. Process and hook evidence never supplies this path.
+    func linkedIdentity(at path: String, repository: LocalRepository) throws -> (LinkedReviewCheckout, String) {
+        let directory = try DirectoryID(path)
+        guard path != repository.path else { throw WorkspaceError.stale }
+        let common = repository.path + "/.git"
+        let parent = common + "/worktrees"
+        let prefix = "gitdir: " + parent + "/"
+        let pointer = try metadata(path + "/.git")
+        let name = pointer.dropFirst(prefix.count)
+        guard pointer.utf8.starts(with: prefix.utf8), !name.isEmpty, name != ".", name != "..", !name.contains("/"),
+            try DirectoryID(parent).device == repository.gitDirectory.device
+        else { throw WorkspaceError.stale }
+        let admin = parent + "/" + name
+        let identity = try DirectoryID(admin)
+        guard try metadata(admin + "/commondir") == "../..",
+            try metadata(admin + "/gitdir").utf8.elementsEqual((path + "/.git").utf8),
+            try DirectoryID(path) == directory, try DirectoryID(admin) == identity
+        else { throw WorkspaceError.stale }
+        return (LinkedReviewCheckout(path: path, directory: directory, admin: identity), admin)
     }
 
     private func metadata(_ path: String) throws -> String {

@@ -25,6 +25,8 @@ final class ReviewController {
 
     var snapshot: ReviewSnapshot? { comparisons.first?.snapshot }
     var stale: String? { comparisons.first?.problem }
+    var primaryCheckout: ReviewCheckout? { comparisons.first?.checkout }
+    var usingSessionWorktree: Bool { primaryCheckout != nil && primaryCheckout != context?.checkout }
     var selectedComparison: ReviewComparison? {
         guard let root = browser.root else { return comparisons.first }
         return comparisons.first { $0.id == root }
@@ -78,14 +80,14 @@ final class ReviewController {
     }
 
     private func rememberViewed(_ comparison: ReviewComparison) {
-        guard let context, comparison.problem == nil, let snapshot = comparison.snapshot, !browser.viewed.isEmpty
+        guard let context, comparison.problem == nil, let snapshot = comparison.snapshot
         else { return }
         var marked: [ReviewFile.Key: ReviewFile] = [:]
         for file in snapshot.files where file.problem == nil && browser.viewed.contains(file.id) {
             marked[file.key] = file
         }
-        guard !marked.isEmpty else { return }
-        savedViewed[context, default: [:]][comparison.checkout] = ViewedFiles(target: snapshot.target, files: marked)
+        savedViewed[context, default: [:]][comparison.checkout] = marked.isEmpty
+            ? nil : ViewedFiles(target: snapshot.target, files: marked)
     }
 
     func open(_ context: ReviewContext) async {
@@ -95,6 +97,48 @@ final class ReviewController {
         guard let checkout = context.checkout else { return }
         comparisons = ([checkout] + (additions[context] ?? [])).map { ReviewComparison(checkout: $0) }
         await refresh(visit: visit)
+    }
+
+    func chooseSessionCheckout(_ choice: SessionCheckoutLocation?, visit token: UUID) async {
+        guard let context, context.sessionID != nil, let original = context.checkout,
+            let oldPrimary = primaryCheckout, !Task.isCancelled
+        else { return }
+        let checkout = choice?.checkout ?? original
+        guard checkout != oldPrimary, checkout.repository == original.repository,
+            choice == nil || checkout.path != original.path,
+            begin(token)
+        else { return }
+        defer { if token == visit { busy = false } }
+        let read = Task.detached(priority: .utility) { [git] in try git.read(checkout) }
+        let result = await withTaskCancellationHandler { await read.result } onCancel: { read.cancel() }
+        guard token == visit, !Task.isCancelled else { return }
+        switch result {
+        case .failure(let failure):
+            error = failure.localizedDescription
+        case .success(let snapshot):
+            if let choice, !snapshot.target.sameBranch(as: choice.branch == "Detached HEAD" ? nil : choice.branch) {
+                error = "The worktree changed branches. Choose it again once its activity updates."
+                return
+            }
+            let extras = (additions[context] ?? []).filter { $0.path != checkout.path && $0.path != original.path }
+            let retained = extras.map { extra in
+                comparisons.first { $0.checkout == extra } ?? ReviewComparison(checkout: extra)
+            }
+            for comparison in comparisons where !extras.contains(comparison.checkout) {
+                rememberViewed(comparison)
+            }
+            visit = UUID()
+            checkRequest = nil
+            let saved = savedViewed[context]?.removeValue(forKey: checkout)
+            let marks = browser.viewed.union(saved?.matchingIDs(in: snapshot) ?? [])
+            comparisons = [ReviewComparison(checkout: checkout, snapshot: snapshot, checked: snapshot.date)] + retained
+            browser = ReviewFileBrowser()
+            updateBrowser(restoring: marks)
+            busy = false
+            if comparisons.dropFirst().contains(where: { $0.snapshot == nil }) {
+                await readComparisons(visit: visit, startingAt: 1)
+            }
+        }
     }
 
     private func begin(_ token: UUID) -> Bool {
@@ -120,6 +164,7 @@ final class ReviewController {
         guard let context, !urls.isEmpty, begin(visit) else { return }
         defer { if visit == self.visit { busy = false } }
         var included = Set(comparisons.map(\.id))
+        if let original = context.checkout?.path { included.insert(original) }
         var chosen: [ReviewComparison] = []
         var problems: [String] = []
         for url in urls {
@@ -135,7 +180,7 @@ final class ReviewController {
         guard !chosen.isEmpty else { return }
         let start = comparisons.count
         comparisons.append(contentsOf: chosen)
-        additions[context] = comparisons.dropFirst().map(\.checkout)
+        additions[context, default: []].append(contentsOf: chosen.map(\.checkout))
         browser.clearFilters()
         let selection = browser.selection
         await readComparisons(visit: visit, startingAt: start)
@@ -153,7 +198,7 @@ final class ReviewController {
         checkRequest = nil
         let removed = comparisons.remove(at: index)
         savedViewed[context]?[removed.checkout] = nil
-        additions[context] = comparisons.count == 1 ? nil : comparisons.dropFirst().map(\.checkout)
+        additions[context]?.removeAll { $0.path == path }
         updateBrowser()
     }
 
@@ -240,7 +285,11 @@ final class ReviewController {
                 comparison.problem == nil, let snapshot = comparison.snapshot,
                 var text = section.excerpt(rows, includeCode: includeCode)
             else { return nil }
-            if comparisons.count > 1 {
+            if usingSessionWorktree {
+                let branch = ReviewFile.display(snapshot.target.branch ?? "Detached HEAD")
+                let path = ReviewFile.display(snapshot.target.checkout.path)
+                text = includeCode ? "Checkout: \(path) (\(branch))\n" + text : "\(path) (\(branch)) / " + text
+            } else if comparisons.count > 1 {
                 let branch = ReviewFile.display(snapshot.target.branch ?? "Detached HEAD")
                 let repository = label(for: comparison.checkout)
                 text = includeCode ? "Repository: \(repository) (\(branch))\n" + text : "\(repository) (\(branch)) / " + text

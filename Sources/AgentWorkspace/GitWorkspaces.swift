@@ -36,29 +36,55 @@ extension SessionManager {
     // A sidebar refresh must not queue a tmux attachment behind Git. Read each checkout
     // once, even when several sessions share it or use different linked worktrees.
     nonisolated func sessionBranches(_ sessions: [WorkspaceSession], in catalog: WorkspaceCatalog) async
-        -> [UUID: String]
+        -> (labels: [UUID: String], locations: [UUID: SessionCheckoutInventory])
     {
         let groups = Dictionary(grouping: sessions) { session -> LocalRepository? in
             if session.worktreeID != nil { return catalog.workspace(for: session)?.repository }
             guard let repo = catalog.repository(for: session.task) else { return nil }
             return repo.path == session.directory.path ? repo : nil
         }
-        var labels = [UUID: String]()
+        var labels: [UUID: String] = [:]
+        var locations: [UUID: SessionCheckoutInventory] = [:]
+        let review = ReviewGit(store: store, git: git)
         for (repo, group) in groups {
             guard !Task.isCancelled else { break }
-            guard let repo, (try? git.repository(at: repo.url, expecting: repo)) != nil,
+            guard let repo, (try? store.checkLocation(of: repo)) != nil,
+                (try? git.repository(at: repo.url, expecting: repo)) != nil,
                 let trees = try? git.trees(in: repo)
             else { continue }
+            let safe = (try? review.checkRepositoryStorage(repo)) != nil
+            let verified = trees.prefix(128).compactMap { tree -> (GitClient.Tree, LinkedReviewCheckout?)? in
+                guard safe, !tree.prunable else { return nil }
+                if tree.path == repo.path { return (tree, nil) }
+                guard let (identity, _) = try? review.linkedIdentity(at: tree.path, repository: repo) else { return nil }
+                return (tree, identity)
+            }
             for session in group {
                 let path = session.directory.path
                 guard let tree = trees.first(where: { $0.path == path && !$0.prunable }) else { continue }
-                if let saved = catalog.workspace(for: session), (try? DirectoryID(path)) != saved.directory {
-                    continue
-                }
+                if let saved = catalog.workspace(for: session), (try? DirectoryID(path)) != saved.directory { continue }
                 labels[session.id] = tree.branch ?? "Detached HEAD"
+                let candidates = verified.compactMap { entry, identity -> SessionCheckoutLocation? in
+                    guard let prefixes = LocationPrefixes(entry.path) else { return nil }
+                    let checkout: ReviewCheckout
+                    if let saved = catalog.worktrees.first(where: { $0.path == entry.path }) {
+                        guard saved.repository == repo, saved.directory == identity?.directory, saved.admin == identity?.admin
+                        else { return nil }
+                        checkout = ReviewCheckout(task: saved.task, repository: repo, managed: saved)
+                    } else {
+                        guard identity == nil || (try? review.allowsExternalCheckout(at: entry.path)) == true
+                        else { return nil }
+                        checkout = ReviewCheckout(task: session.task, repository: repo, managed: nil, linked: identity)
+                    }
+                    return SessionCheckoutLocation(
+                        checkout: checkout, branch: entry.branch ?? "Detached HEAD", prefixes: prefixes)
+                }
+                if let launch = candidates.first(where: { $0.id == path }) {
+                    locations[session.id] = SessionCheckoutInventory(launch: launch, checkouts: candidates)
+                }
             }
         }
-        return labels
+        return (labels, locations)
     }
 
     func fetchOrigin(in repository: LocalRepository, expecting originID: Data) throws {

@@ -14,6 +14,7 @@ struct SpecialistEvent {
     let sample: String?
     var action: SpecialistAction?
     var launch: SpecialistLaunch?
+    var turn: String?
 
     private static let markers = [
         "agent_id", "agent_type", "parent_agent_id", "agentId", "agentType", "parentAgentId", "agentName",
@@ -113,7 +114,7 @@ struct SpecialistEvent {
         return Self(
             program: .codex, session: session, key: digest(agent + turn), kind: kind, date: now,
             role: label(object["agent_type"]), tool: tool, sample: sample, action: action,
-            launch: launch(object, name: eventName, date: now))
+            launch: launch(object, name: eventName, date: now), turn: turn)
     }
 
     private static func copilot(_ object: [String: Any], command: String, now: Date) -> Self? {
@@ -214,6 +215,12 @@ struct SpecialistLaunch: Codable, Equatable, Identifiable, Sendable {
 }
 
 struct SpecialistActivity: Codable, Equatable, Sendable {
+    static func roleTitle(_ role: String, number: Int? = nil) -> String {
+        let words = role.replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ")
+        let title = words.prefix(1).uppercased() + words.dropFirst()
+        return number.map { "\(title) · \($0)" } ?? title
+    }
+
     struct Row: Codable, Equatable, Identifiable, Sendable {
         let id: String
         let number: Int
@@ -399,24 +406,25 @@ struct SpecialistActivity: Codable, Equatable, Sendable {
         launches = recent
     }
 
-    mutating func receive(_ event: SpecialistEvent) {
-        guard event.program == program, event.session == session else { return }
+    @discardableResult
+    mutating func receive(_ event: SpecialistEvent) -> Bool {
+        guard event.program == program, event.session == session else { return false }
         guard let key = event.key else {
             let start = Notice(role: event.role ?? Self.fallbackRole, date: event.date)
             var starts = [notice].compactMap { $0 } + (priorStarts ?? [])
-            guard !starts.contains(start) else { return }
+            guard !starts.contains(start) else { return false }
             starts.append(start)
             starts.sort { $0.date > $1.date }
             notice = starts.first
             priorStarts = Array(starts.dropFirst().prefix(Self.launchLimit - 1))
-            return
+            return true
         }
         if let index = rows.firstIndex(where: { $0.id == key }) {
             let accepted = Self.update(&rows[index], with: event)
             if let launch = event.launch, accepted || launch.returned { receive(launch) }
-            return
+            return accepted
         }
-        guard !retired.contains(key) else { return }
+        guard !retired.contains(key) else { return false }
         if rows.count == Self.rowLimit {
             // A full history can retire a finished or silent run, never one that is still working.
             limitedAt = max(limitedAt ?? event.date, event.date)
@@ -429,16 +437,17 @@ struct SpecialistActivity: Codable, Equatable, Sendable {
                 }), event.date >= rows[oldest].observed
             else {
                 if event.kind == .stop && retired.count < Self.retiredLimit { retired.append(key) }
-                return
+                return false
             }
             retired.append(rows.remove(at: oldest).id)
         }
         var row = Row(
             id: key, number: rows.count + retired.count + 1, role: event.role ?? Self.fallbackRole,
             observed: event.date)
-        guard Self.update(&row, with: event) else { return }
+        guard Self.update(&row, with: event) else { return false }
         rows.append(row)
         if let launch = event.launch { receive(launch) }
+        return true
     }
 
     private static func update(_ row: inout Row, with event: SpecialistEvent) -> Bool {

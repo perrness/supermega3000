@@ -81,7 +81,11 @@ See [Review usage](../README.md#review-local-changes).
   A worktree ID must match the saved tree, task and directory. A session
   launched in the main checkout ignores any other saved worktree for the
   same task. Without a session, use the task's selected launch checkout.
-  Never use a terminal's current directory or a mapping as a path.
+  An explicit picker can change Review's primary comparison to a pinned
+  checkout reported for the same session and repository. The original
+  context still identifies the visit, task, terminal, Library and PRs.
+  A failed switch retains the previous comparison. An invalidated
+  selection requires another explicit choice or a return to launch.
 - Additional comparisons are explicit. Keep the chosen checkout identities
   in memory by `ReviewContext` across visits.
   Accept trusted main checkout directories and registered app worktrees;
@@ -90,7 +94,10 @@ See [Review usage](../README.md#review-local-changes).
   comparison doesn't replace or invalidate another.
 - `ReviewGit` checks directory identities, repository and admin paths,
   registration and actual branch or detached HEAD. For managed work, also
-  check the saved task association and worktree pointers. Recheck HEAD,
+  check the saved task association. For linked worktrees, require the
+  directory and admin identities, worktree pointer, backlink, common
+  directory and safe local storage before running Git in the checkout.
+  Recheck HEAD,
   the current branch and the index across each read. Comparison requires
   no other branch, shared history or remote.
 - Reuse the [Git process boundary](#execution-and-removal). Before discovery,
@@ -618,16 +625,23 @@ identity. A different provider session closes the route.
 - Codex tracks root turns, requests and attempts, rejecting retired turns
   and stale retries. A new root prompt or request can start another turn
   even when the previous stop was missed. `PreToolUse` and `PostToolUse`
-  track up to 128 hashed tool IDs per turn. A delayed model completion,
+  track up to 128 hashed tool IDs per turn and keep a bounded history of
+  168 retired turns. A delayed model completion,
   access check or unrelated tool result cannot clear a `request_user_input`
   question.
   A completed model request isn't a turn end. An access check precedes the
-  actual permission decision.
+  actual permission decision. A matching return can clear an access check
+  by tool-use ID. For Bash checks without an ID, the helper can correlate
+  an unambiguous open call by hashing the command and tool name. Separate
+  pending call identities keep attention visible across parallel approvals
+  and questions. Reserve slots for attention after the ordinary tool budget.
 - Copilot has no hook turn ID. Compare source milliseconds only within the
   pinned session. Submission may be queued. Prompt transformation and tool
   results report progress only with an open submission. An `ask_user`
   result can supersede an input notification; unrelated tool results cannot.
-  Tied progress defers to a boundary or notification. Overlapping submissions
+  A transformation at the submission millisecond can advance a single
+  open prompt. Other tied progress defers to a boundary or notification.
+  Overlapping submissions
   cannot establish which prompt stopped.
 
 The helper drops over-budget supplemental progress samples without losing
@@ -644,8 +658,7 @@ only; uncertain ownership, interrupted writes or exits while the app is
 away can leave unused directories. Discovery never adopts them. These
 signals are advisory, not authenticated against other same-user processes.
 
-`TerminalController` polls shell tabs and observed legacy agents about
-every two seconds. `SessionManager` revalidates the live session before
+`TerminalController` polls running sessions about every two seconds. `SessionManager` revalidates the live session before
 reading the signal for each registered foreground job. A suspended job
 does not receive Review actions. For the sidebar, attention takes
 precedence over working, then done, then a neutral reading. Check request and session identity again when returning to
@@ -690,6 +703,33 @@ shows **Done**. Startup, submission alone and uncertain evidence leave the
 indicator neutral. Codex uses local receipt time. A missed hook can leave
 the status out of date until another report arrives. No change of selection,
 focus, terminal input or clipboard follows a report.
+
+### Processes and checkout evidence
+
+A verified tmux query supplies each pane PID and its server PID.
+`TerminalProcessScanner` runs off the UI and session manager actors. It
+samples bounded same-user descendant trees and checks parent and start
+identity before keeping observations. It reads executable basenames,
+working directories and TCP listen sockets. Process arguments, terminal
+output and network payloads stay outside the scan. Group known runtimes
+with their listening children and deduplicate ports. Incomplete scans
+remain visible as partial evidence.
+
+`SessionManager.sessionBranches` groups lookups by verified local
+repository. Git supplies the set of registered candidates, including
+independently created linked worktrees. The controller matches the longest
+component prefix, pins the root and admin identities, and keeps the most
+recent inactive checkout alongside simultaneous live checkouts. Each
+session has its own history. The inventory refresh runs separately from
+hook polling.
+
+The optional `locations.json` record shares the hook lock and has its own
+size limit. Confirmed root and specialist tool returns can record hashed
+absolute directory prefixes using explicit workdir fields, a narrow
+literal command or patch shape, or the supplied cwd. The helper never
+opens or resolves those strings. These reports supply historical evidence.
+Process scans establish live use, and Git registration supplies each
+checkout path used by Review.
 
 ## External terminals
 

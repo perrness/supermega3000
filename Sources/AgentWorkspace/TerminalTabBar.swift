@@ -44,7 +44,15 @@ struct TerminalTabBar: View {
     private func item(_ tab: TerminalTab, index: Int) -> some View {
         let reading = terminal.reading(tab)
         let badge = reading.indicator.badge
-        let label = badge.map { "\(tab.title) · \($0.title)" } ?? tab.title
+        let apps = terminal.sessionActivity[session.id]?.tabs.first { $0.id == tab.id }?.apps ?? []
+        let status = badge.map { "\(tab.title) · \($0.title)" } ?? tab.title
+        let summary = apps.prefix(2).map { app in
+            let name = ReviewFile.display(app.name)
+            let short = name.count > 40 ? String(name.prefix(40)) + "…" : name
+            let ports = app.ports.prefix(2).map { ":\($0)" }
+            return ([short] + ports).joined(separator: " ")
+        }
+        let label = ([status] + summary).joined(separator: " · ")
         return HStack(spacing: 6) {
             Button {
                 Task { await terminal.changeTab(.select(tab.id), in: session) }
@@ -54,6 +62,10 @@ struct TerminalTabBar: View {
                         .foregroundStyle(badge == nil ? palette.accent : reading.indicator.tint(in: palette))
                     Text(verbatim: tab.title).fontWeight(tab.active ? .semibold : .regular)
                         .lineLimit(1).fixedSize()
+                    if !apps.isEmpty {
+                        Image(systemName: "server.rack").font(.caption2).foregroundStyle(palette.accent)
+                            .accessibilityHidden(true)
+                    }
                 }
                 .frame(height: 26)
                 .padding(.leading, 9).padding(.trailing, tabs.count > 1 ? 0 : 9)

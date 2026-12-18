@@ -15,7 +15,7 @@ final class ReviewMonitor {
             var paths = Set<String>()
             for comparison in controller.comparisons {
                 paths.insert(comparison.id)
-                if comparison.checkout.managed != nil {
+                if comparison.checkout.managed != nil || comparison.checkout.linked != nil {
                     paths.insert(comparison.checkout.repository.path + "/.git")
                 }
             }

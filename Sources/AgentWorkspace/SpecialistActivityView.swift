@@ -314,9 +314,7 @@ private struct SpecialistCard: View {
     private var status: SpecialistActivity.Row.Status { row.status(at: now) }
     private var action: SpecialistAction? { row.currentAction(at: now) }
     private var title: String {
-        let role = row.role.replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ")
-        let name = role.prefix(1).uppercased() + role.dropFirst()
-        return duplicate ? "\(name) · \(row.number)" : name
+        SpecialistActivity.roleTitle(row.role, number: duplicate ? row.number : nil)
     }
 
     private var color: Color {

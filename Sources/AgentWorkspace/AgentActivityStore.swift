@@ -9,7 +9,9 @@ struct AgentActivityStore: Sendable {
     static let route = "AGENT_WORKSPACE_SESSION"
     static let configuration = "AGENT_WORKSPACE_HOOKS"
     private static let record = "signal.json"
+    private static let recordLimit = 48 * 1024
     private static let specialists = "specialists.json"
+    private static let locations = "locations.json"
     private static let gap = "interrupted"
     private static let copilotProgress = ["userPromptTransformed", "postToolUse", "postToolUseFailure"]
     private static let codexTool = "codex-tool"
@@ -125,7 +127,7 @@ struct AgentActivityStore: Sendable {
     }
 
     private func read(_ folder: WorkflowDirectory, id: UUID) throws -> AgentActivity {
-        guard let data = try folder.read(Self.record, limit: 48 * 1024),
+        guard let data = try folder.read(Self.record, limit: Self.recordLimit),
             let state = try? JSONDecoder().decode(AgentActivity.self, from: data),
             state.id == id, state.valid, try WorkflowText.encode(state) == data
         else { throw LaunchError.observation }
@@ -141,7 +143,7 @@ struct AgentActivityStore: Sendable {
         try snapshot(id: id, program: program).root
     }
 
-    func snapshot(id: UUID, program: Program) throws -> AgentActivitySnapshot {
+    func snapshot(id: UUID, program: Program, now: Date = Date()) throws -> AgentActivitySnapshot {
         let folder = try directory(id, create: false)
         let state = try read(folder, id: id)
         guard state.program == program, try folder.read(Self.gap, limit: 1) == nil
@@ -152,7 +154,9 @@ struct AgentActivityStore: Sendable {
         } catch {
             result = .unavailable
         }
-        return AgentActivitySnapshot(root: state, specialistSnapshot: result)
+        let locations = state.acceptsLocation(turn: nil) ? (try? readLocations(folder, root: state))?.confirmedEntries : nil
+        let verified = locations.flatMap { entries in entries.allSatisfy { $0.date <= now } ? entries : nil }
+        return AgentActivitySnapshot(root: state, specialistSnapshot: result, locations: verified ?? [])
     }
 
     private func readSpecialists(
@@ -168,7 +172,31 @@ struct AgentActivityStore: Sendable {
         return state
     }
 
-    private func receiveSpecialist(id: UUID, event: SpecialistEvent) {
+    private func readLocations(
+        _ folder: WorkflowDirectory, root: AgentActivity
+    ) throws -> HookLocations? {
+        guard let session = root.last?.session, let bytes = try folder.read(Self.locations, limit: HookLocations.fileLimit)
+        else { return nil }
+        let earliest = root.created.addingTimeInterval(root.program == .copilot ? -0.001 : 0)
+        guard let state = try? JSONDecoder().decode(HookLocations.self, from: bytes),
+            state.id == root.id, state.session == session, state.valid(since: earliest),
+            try WorkflowText.encode(state) == bytes
+        else { throw LaunchError.observation }
+        return state
+    }
+
+    private func updateLocations(_ folder: WorkflowDirectory, root: AgentActivity, entry: HookLocation) throws {
+        guard let session = root.specialistSession else { return }
+        let previous = try readLocations(folder, root: root)
+        var state = previous ?? HookLocations(id: root.id, session: session)
+        state.insert(entry)
+        guard previous != state else { return }
+        let encoded = try WorkflowText.encode(state)
+        guard encoded.count <= HookLocations.fileLimit else { return }
+        _ = try folder.publish(encoded, as: Self.locations, replace: previous != nil)
+    }
+
+    private func receiveSpecialist(id: UUID, event: SpecialistEvent, hook: String, data: Data) {
         guard let folder = try? directory(id, create: false) else { return }
         // Specialist samples are advisory. Losing one never invalidates the root signal.
         try? folder.locked(until: .now() + Self.specialistLockWait) {
@@ -177,33 +205,41 @@ struct AgentActivityStore: Sendable {
             let earliest = root.created.addingTimeInterval(event.program == .copilot ? -0.001 : 0)
             guard root.program == event.program, root.specialistSession == event.session, event.date >= earliest
             else { return }
-            try updateSpecialists(folder, root: root) { $0.receive(event) }
+            var accepted = false
+            let published = try updateSpecialists(folder, root: root) { accepted = $0.receive(event) }
+            guard published, accepted, event.kind == .progress, let key = event.key, root.acceptsLocation(turn: event.turn),
+                let location = HookLocation.tool(
+                    data, program: event.program, hook: hook, date: event.date,
+                    sample: WorkflowText.hash(Data((key + (event.action?.call ?? event.sample ?? String(event.date.timeIntervalSince1970))).utf8)))
+            else { return }
+            try? updateLocations(folder, root: root, entry: location)
         }
     }
 
+    @discardableResult
     private func updateSpecialists(
         _ folder: WorkflowDirectory, root: AgentActivity, change: (inout SpecialistActivity) -> Void
-    ) throws {
-        guard let session = root.specialistSession else { return }
+    ) throws -> Bool {
+        guard let session = root.specialistSession else { return false }
         let previous = try readSpecialists(folder, root: root)
         var state = previous ?? SpecialistActivity(id: root.id, program: root.program, session: session)
         change(&state)
         // The previous canonical value was validated above. Reducers accept only
         // normalized events and preserve its invariants.
-        guard state != previous else { return }
+        guard state != previous else { return false }
         var encoded = try WorkflowText.encode(state)
         while encoded.count > SpecialistActivity.fileLimit, state.trimSupplementalEvidence() {
             encoded = try WorkflowText.encode(state)
         }
-        guard encoded.count <= SpecialistActivity.fileLimit else { return }
-        _ = try folder.publish(encoded, as: Self.specialists, replace: previous != nil)
+        guard encoded.count <= SpecialistActivity.fileLimit else { return false }
+        return try folder.publish(encoded, as: Self.specialists, replace: previous != nil)
     }
 
     func receive(id: UUID, hook command: String, data: Data, now: Date) {
         let launch: SpecialistLaunch?
         switch SpecialistEvent.classify(data, command: command, now: now) {
         case .specialist(let event):
-            receiveSpecialist(id: id, event: event)
+            receiveSpecialist(id: id, event: event, hook: command, data: data)
             return
         case .ignore: return
         case .root(let request): launch = request
@@ -217,8 +253,25 @@ struct AgentActivityStore: Sendable {
                 var state = try read(folder, id: id)
                 let previous = state
                 state.receive(data, hook: hook, now: now)
-                if state != previous {
-                    _ = try folder.publish(WorkflowText.encode(state), as: Self.record, replace: true)
+                let changed = state != previous
+                let published: Bool
+                if changed {
+                    let bytes = try WorkflowText.encode(state)
+                    guard bytes.count <= Self.recordLimit else { throw LaunchError.observation }
+                    published = try folder.publish(bytes, as: Self.record, replace: true)
+                } else {
+                    published = true
+                }
+                if published, changed || state.mayHaveUntrackedToolReturn,
+                    let event = state.locationEvent(data, hook: hook, previous: previous) {
+                    let date = event.milliseconds.map { Date(timeIntervalSince1970: Double($0) / 1000) } ?? now
+                    let earliest = state.created.addingTimeInterval(state.program == .copilot ? -0.001 : 0)
+                    let token = event.tool ?? String(event.milliseconds ?? 0)
+                    let sample = WorkflowText.hash(Data(((event.turn ?? event.session) + token).utf8))
+                    if date >= earliest,
+                        let location = HookLocation.tool(data, program: state.program, hook: hook, date: date, sample: sample) {
+                        try? updateLocations(folder, root: state, entry: location)
+                    }
                 }
                 // A parallel tool can finish after the parent's next call. Its own
                 // matching return still clears the request in the specialist panel.
@@ -226,7 +279,7 @@ struct AgentActivityStore: Sendable {
                     launch.date >= state.created, launch.returned || (
                         state != previous && state.last?.turn == launch.turn && state.problem == nil
                     ) {
-                    try? updateSpecialists(folder, root: state) { $0.receive(launch) }
+                    _ = try? updateSpecialists(folder, root: state) { $0.receive(launch) }
                 }
             }
         } catch {
@@ -254,6 +307,9 @@ struct AgentActivityStore: Sendable {
                     for (name, expected) in plugin { try folder.remove(name, matching: expected) }
                     break
                 }
+            }
+            if let locations = try? readLocations(folder, root: state) {
+                try? folder.remove(Self.locations, matching: WorkflowText.encode(locations))
             }
             if let specialists = try? readSpecialists(folder, root: state, retiring: true) {
                 try? folder.remove(Self.specialists, matching: WorkflowText.encode(specialists))
