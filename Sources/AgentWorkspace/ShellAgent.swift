@@ -95,7 +95,7 @@ struct ShellAgent: Equatable, Sendable {
         guard let name = command.first, let program = Program.allCases.first(where: { $0.executable == name }),
             let executable = TerminalLaunch.find(name, in: environment["PATH"] ?? "")
         else {
-            FileHandle.standardError.write(Data("Agent Workspace could not locate the CLI on PATH.\n".utf8))
+            FileHandle.standardError.write(Data("supermega3000 could not locate the CLI on PATH.\n".utf8))
             return 127
         }
         let arguments = Array(command.dropFirst())

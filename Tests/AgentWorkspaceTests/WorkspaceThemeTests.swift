@@ -39,6 +39,33 @@ struct WorkspaceThemeTests {
         }
     }
 
+    @Test(arguments: WorkspaceTheme.allCases)
+    func emptyPaneArtworkKeepsTheWordmarkInsideTheCompactPane(theme: WorkspaceTheme) throws {
+        _ = NSApplication.shared
+        func bitmap<Content: View>(of content: Content) throws -> NSBitmapImageRep {
+            let view = content.frame(width: 200, height: 79)
+                .environment(\.workspaceTheme, theme)
+            return NSBitmapImageRep(cgImage: try #require(ImageRenderer(content: view).cgImage))
+        }
+        let background = try bitmap(of: WorkspaceCanvas(surface: .launch))
+        let pane = try bitmap(of: EmptyTerminalArtwork(content: .sessionControl) {
+            Button("New Session", systemImage: "plus") {}
+        })
+        let inkedColumns = (0..<pane.pixelsWide).filter { x in
+            (0..<45).contains { y in
+                guard let base = background.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
+                    let ink = pane.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB)
+                else { return false }
+                return max(abs(ink.redComponent - base.redComponent),
+                    abs(ink.greenComponent - base.greenComponent),
+                    abs(ink.blueComponent - base.blueComponent)) > 0.28
+            }
+        }
+        #expect(inkedColumns.count > 115)
+        #expect((inkedColumns.first ?? 0) >= 14)
+        #expect((inkedColumns.last ?? pane.pixelsWide) < pane.pixelsWide - 14)
+    }
+
     @Test func workingBarStaysInTheTerminalInsetWithMotionPaused() throws {
         _ = NSApplication.shared
         for working in [false, true] {

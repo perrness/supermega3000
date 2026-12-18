@@ -1,4 +1,4 @@
-# Agent Workspace
+# supermega3000
 
 Open a native, Ghostty-powered terminal for a repository or issue. Type
 `codex`, `copilot` or any other command at the shell prompt. Add tabs for
@@ -29,7 +29,7 @@ make test
 make run
 ```
 
-`make run` builds and opens `.build/Agent Workspace.app`. `make app` only
+`make run` builds and opens `.build/supermega3000.app`. `make app` only
 builds it. Both use a local ad hoc signature and require no signing
 certificate. Quit the previous instance before rebuilding.
 `swift run AgentWorkspace` is also available for development without an app bundle.
@@ -52,6 +52,10 @@ Use **Themes** in the menu bar or the palette button in the toolbar to pick
 **Light**, **Dark**, **Christmas** or **GTA 6 Vibes**. **System** (the default)
 follows macOS. The workspace and terminal update without restarting the
 session, and the app remembers your choice across launches.
+
+The startup intro and empty terminal panes display the supermega3000 wordmark
+in your chosen theme. Click the intro or press Escape to skip it. With
+**Reduce Motion** enabled, the app shows a brief still intro.
 
 **Christmas** brings a winter cabin to the launch screen, a small Santa
 by the launch controls or session status and light snowfall across the
@@ -326,7 +330,7 @@ away you can still attach to a running session with tmux. Detached processes
 use resources until they exit or are stopped. Sessions do not survive reboot.
 
 Local tmux sessions don't need **Local Network** access. macOS can show
-the prompt under Agent Workspace's name if a shell script, CLI or one of
+the prompt under the supermega3000 name if a shell script, CLI or one of
 its tools contacts a device on your network. You can deny it for local work.
 
 Scroll with the wheel or trackpad. Press `q` to leave tmux copy mode.
@@ -359,7 +363,7 @@ terminal is narrow. Drag a divider to resize panes or double-click to reset it.
 Type `codex` or `copilot` in a new terminal. **Terminal → Track Codex and
 Copilot in New Sessions** is on by default. For Codex, open
 [`/hooks`](https://learn.chatgpt.com/docs/hooks) to review the local commands
-and decide whether to trust them. Agent Workspace never grants trust.
+and decide whether to trust them. supermega3000 never grants trust.
 
 The integration loads temporary functions in zsh, bash, macOS sh and fish.
 It leaves startup files and existing functions alone. If a profile replaces
@@ -539,7 +543,7 @@ header to collapse it. Use the arrows in a file header for full context,
 
 Review remembers checkmarks for the same session and checkout until you
 quit. If either side of a diff changes, it reappears unchecked on refresh.
-These marks stay local to Agent Workspace.
+These marks stay local to supermega3000.
 
 ### Ask about a selection
 

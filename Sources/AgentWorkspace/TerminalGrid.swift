@@ -257,30 +257,46 @@ private struct PanePlaceholder: View {
     let pane: TerminalPane
 
     var body: some View {
-        VStack(spacing: 8) {
+        Group {
             if pane.needsReload {
-                Text("Terminal display unavailable")
-                Button("Reload Terminal") { terminal.reload(pane) }
+                terminalStatus {
+                    Text("Terminal display unavailable")
+                    Button("Reload Terminal") { terminal.reload(pane) }
+                }
             } else if let operation = terminal.operation(in: pane) {
-                ProgressView().controlSize(.small)
-                Text("\(operation.rawValue)…")
+                terminalStatus {
+                    ProgressView().controlSize(.small)
+                    Text("\(operation.rawValue)…")
+                }
             } else if pane.phase == .connecting {
-                ProgressView().controlSize(.small)
-                Text("Connecting…")
+                terminalStatus {
+                    ProgressView().controlSize(.small)
+                    Text("Connecting…")
+                }
             } else if let session = terminal.session(in: pane) {
-                Text(pane.failure ?? "\(session.nameAndProgram) · Detached").foregroundStyle(.secondary)
-                Button("Resume") { terminal.resume(session) }
-            } else if terminal.sessions.contains(where: { terminal.pane(showing: $0) == nil }) {
-                Menu("Choose Session") { PaneChoices(terminal: terminal, pane: pane) }
-                    .fixedSize()
+                terminalStatus {
+                    Text(pane.failure ?? "\(session.nameAndProgram) · Detached").foregroundStyle(.secondary)
+                    Button("Resume") { terminal.resume(session) }
+                }
             } else {
-                Button("New Session", systemImage: "plus") { Task { await terminal.startRepository(in: pane) } }
+                EmptyTerminalArtwork(content: .sessionControl) {
+                    if terminal.sessions.contains(where: { terminal.pane(showing: $0) == nil }) {
+                        Menu("Choose Session") { PaneChoices(terminal: terminal, pane: pane) }
+                            .fixedSize()
+                    } else {
+                        Button("New Session", systemImage: "plus") { Task { await terminal.startRepository(in: pane) } }
+                    }
+                }
             }
         }
-        .multilineTextAlignment(.center)
-        .padding(.horizontal, 8)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background { WorkspaceCanvas() }
         .disabled(terminal.operation != nil)
+    }
+
+    private func terminalStatus<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        VStack(spacing: 8, content: content)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background { WorkspaceCanvas() }
     }
 }

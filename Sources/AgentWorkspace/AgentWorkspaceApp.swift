@@ -18,34 +18,51 @@ enum WorkspaceMain {
 struct AgentWorkspaceApp: App {
     @NSApplicationDelegateAdaptor(WorkspaceDelegate.self) private var delegate
     @AppStorage("workspaceTheme") private var theme = WorkspaceTheme.system
+    @ViewState private var intro = LaunchIntro()
 
     var body: some Scene {
-        Window("Agent Workspace", id: "workspace") {
-            WorkspaceView(
-                terminal: delegate.terminal, jira: delegate.jira, workflows: delegate.workflows,
-                reviews: delegate.reviews, keepAwake: delegate.keepAwake, theme: $theme,
-                keyboardCommands: delegate.keyboardCommands)
+        Window("supermega3000", id: "workspace") {
+            ZStack {
+                WorkspaceView(
+                    terminal: delegate.terminal, jira: delegate.jira, workflows: delegate.workflows,
+                    reviews: delegate.reviews, keepAwake: delegate.keepAwake, theme: $theme,
+                    keyboardCommands: delegate.keyboardCommands, acceptsInput: !intro.isVisible)
+                    .disabled(intro.isVisible)
+                    .allowsHitTesting(!intro.isVisible)
+                    .accessibilityHidden(intro.isVisible)
+                if intro.isVisible {
+                    LaunchIntroView(intro: intro)
+                }
+            }
+            .environment(\.workspaceTheme, theme)
+            .preferredColorScheme(theme.colorScheme)
         }
         .defaultSize(width: 1120, height: 720)
         .windowResizability(.contentMinSize)
         .commands {
-            SidebarCommands()
+            if !intro.isVisible { SidebarCommands() }
             CommandGroup(replacing: .help) {
                 Button(WorkspaceCommand.guide.title) { delegate.keyboardCommands.perform(.guide) }
                     .workspaceShortcut(WorkspaceCommand.guide.shortcuts.first)
+                    .disabled(intro.isVisible)
             }
             CommandMenu("Themes") {
                 ThemePicker(selection: $theme)
+                    .disabled(intro.isVisible)
             }
             CommandGroup(replacing: .pasteboard) {
                 Button("Cut") { delegate.edit(#selector(NSText.cut(_:)), in: NSApp.keyWindow) }
                     .workspaceShortcut(ContextShortcut.cut)
+                    .disabled(intro.isVisible)
                 Button("Copy") { delegate.edit(#selector(NSText.copy(_:)), in: NSApp.keyWindow) }
                     .workspaceShortcut(ContextShortcut.copy)
+                    .disabled(intro.isVisible)
                 Button("Paste") { delegate.edit(#selector(NSText.paste(_:)), in: NSApp.keyWindow) }
                     .workspaceShortcut(ContextShortcut.paste)
+                    .disabled(intro.isVisible)
                 Button("Select All") { delegate.edit(#selector(NSText.selectAll(_:)), in: NSApp.keyWindow) }
                     .workspaceShortcut(ContextShortcut.selectAll)
+                    .disabled(intro.isVisible)
             }
         }
     }
@@ -93,7 +110,7 @@ final class WorkspaceDelegate: NSObject, NSApplicationDelegate {
             } else {
                 let alert = NSAlert()
                 alert.messageText = "Some local edits haven't been saved."
-                alert.informativeText = workflows.saveProblem ?? "Keep Agent Workspace open to preserve your changes."
+                alert.informativeText = workflows.saveProblem ?? "Keep supermega3000 open to preserve your changes."
                 alert.addButton(withTitle: "Keep Editing")
                 alert.addButton(withTitle: "Quit Without Saving")
                 sender.reply(toApplicationShouldTerminate: alert.runModal() == .alertSecondButtonReturn)

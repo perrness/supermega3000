@@ -1,6 +1,6 @@
-# Agent Workspace
+# supermega3000
 
-Agent Workspace is a local-first macOS workspace for developers who already use
+supermega3000 is a local-first macOS workspace for developers who already use
 coding agents. It brings task context, a real terminal, plans and code review
 together without becoming another agent, LLM client or cloud service.
 
