@@ -605,7 +605,7 @@ shell command → foreground helper → installed CLI → provider hook stdin
 SwiftUI app or restoring Jira. The helper rejects TTY input and invalid
 routes, bounds stdin to 64 KiB and 250 ms, and returns silently without
 waiting for a GUI. `AgentEvent` validates discriminators and identities,
-excludes subagents and compaction, hashes provider IDs and discards raw
+excludes child events and compaction from the root reading, hashes provider IDs and discards raw
 content. Hook payloads can include sensitive conversation fragments; process
 them only in memory. Never open a supplied path or read provider logs,
 terminal bytes or credentials to determine activity.
@@ -651,6 +651,35 @@ does not receive Review actions. For the sidebar, attention takes
 precedence over working, then done, then a neutral reading. Check request and session identity again when returning to
 the UI. Require a new report after an observation gap or relaunch. Keep
 earlier reports in Activity Details and reject future-dated signals.
+
+The specialist route classifies dedicated lifecycle commands and marked
+child samples before the root decoder or lock error handling. It updates
+an optional canonical `specialists.json` under the same invocation and
+lock after the root pins the matching provider session. Codex workers
+correlate by hashed child and turn, and Copilot workers by hashed child
+when supplied. Child-local Copilot tool reports require the pinned parent
+session. Codex launch requests use hashed session, turn and tool
+call identities and expire after 30 seconds. A matching return clears the
+request independently of other calls. Copilot starts without an ID produce
+a short notice outside the worker counts. Missing or corrupt specialist
+records leave the root reading available.
+
+The snapshot retains up to 24 workers and five recent action summaries per
+worker. Outstanding calls remain separate from history, so a returned tool
+cannot obscure a newer running tool or waiting specialist. Bounded eviction
+prefers stopped and quiet records and retains tombstones. The app uses
+recognized tool and input shapes for action labels and carefully filtered
+file basenames. It discards raw paths, commands, prompts, arguments and
+results, and never verifies success by examining output.
+
+The disclosure belongs to the visible tab or tracked direct CLI session.
+It opens on fresh evidence, remembers manual collapse during the invocation
+and does not replay earlier activity after a gap or app relaunch. Working
+and Waiting distinguish activity from reported waits. Done reflects a CLI
+stop. Quiet reflects limited or silent evidence, and Recent briefly marks a
+result without a known start. Elapsed time requires a known start and
+freezes at a stop or at the most recent report after 60 seconds of silence.
+The terminal stays mounted as the disclosure moves from beside to below it.
 
 `AgentReading.indicator` drives the badge, card outline, section count,
 split-pane icon and terminal activity bar. During continuous observation,

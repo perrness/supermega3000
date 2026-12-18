@@ -34,8 +34,8 @@ extension AgentReading.Indicator {
 
 struct AgentActivityView: View {
     static let privacy =
-        "Hooks may receive prompts, replies, tool inputs and outputs. Only status, times and IDs are kept on this Mac. "
-        + "Provider IDs are hashed. No terminal input or workflow decisions."
+        "The app keeps statuses, timestamps, hashed identifiers, specialist roles, tool names and file basenames "
+        + "from recognized actions on this Mac. It discards prompts, commands, paths, arguments and results."
 
     let session: WorkspaceSession
     let reading: AgentReading

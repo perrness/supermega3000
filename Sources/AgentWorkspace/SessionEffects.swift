@@ -73,6 +73,7 @@ struct WorkingBar: View {
 struct TerminalFrame: View {
     let selected: Bool
     let working: Bool
+    var showsWorkingBar = true
     @Environment(\.workspaceTheme) private var theme
     @Environment(\.workspacePalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -94,7 +95,7 @@ struct TerminalFrame: View {
             if selected {
                 Rectangle().strokeBorder(palette.accent, lineWidth: 2)
             }
-            if working {
+            if working && showsWorkingBar {
                 WorkingBar().transition(.opacity)
             }
         }

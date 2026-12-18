@@ -251,11 +251,11 @@ actor SessionManager {
         activityStore.retire(session)
     }
 
-    func activity(_ session: WorkspaceSession) throws -> AgentActivity? {
+    func activity(_ session: WorkspaceSession) throws -> AgentActivitySnapshot? {
         guard session.observation == .hooks, let live = try lookup(session.socket), live.matches(session),
             live.observation == .hooks
         else { return nil }
-        return try activityStore.read(live)
+        return try activityStore.snapshot(id: live.id, program: live.program)
     }
 
     // Get the session identity and its windows in a single tmux client round trip.
@@ -273,7 +273,10 @@ actor SessionManager {
         guard let current = try tabs(session) else { return nil }
         var snapshot = TerminalSnapshot(tabs: current)
         for agent in snapshot.tabs.compactMap(\.agent) where agent.observation == .hooks {
-            snapshot.signals[agent.id] = try? activityStore.read(id: agent.id, program: agent.program)
+            if let signal = try? activityStore.snapshot(id: agent.id, program: agent.program) {
+                snapshot.signals[agent.id] = signal.root
+                snapshot.specialists[agent.id] = signal.specialistSnapshot
+            }
         }
         return snapshot
     }

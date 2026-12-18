@@ -386,6 +386,26 @@ running. Exiting the command clears that tab’s status.
 - **Done** means the CLI reported the end of the turn. Check the result
   before relying on it. Other hooks can continue the turn.
 
+**Specialists** opens when a tracked Codex or Copilot command in the
+selected tab reports fresh specialist activity. It sits below the terminal
+in narrow panes. Click the heading to collapse it for that command. In a
+short pane, click the compact **Specialists** button to open the cards in a
+popover. The panel keeps up to 24 specialist records and five recent actions per
+specialist. Open a card to see recent actions and timestamps. Recognized
+file actions can show a safe basename such as `TerminalGrid.swift`.
+
+- **Working** shows fresh start or in-progress evidence. **Waiting** shows a
+  reported wait, input request or permission check.
+- **Done** means the CLI sent a stop event. Check the terminal for the
+  outcome. A tool return alone does not establish success.
+- **Quiet** means the app has limited evidence or a minute has passed
+  since the last report. **Recent** acknowledges a tool result when the
+  app missed the worker’s start. An elapsed timer requires a known start.
+- **Launch pending** shows a Codex launch request for up to 30 seconds
+  while its tool call is outstanding. Launch requests are counted
+  separately from workers. A Copilot start without a worker ID briefly
+  appears as a notice outside the worker count.
+
 A gray icon means the app can't confirm a turn status. Hover over it for
 details. A queued prompt or a live terminal alone won't trigger **Working**.
 
@@ -410,11 +430,13 @@ can still be attached or restarted. Start a new terminal session to use tabs
 and shell commands.
 
 Hooks can receive sensitive prompts, replies, tool inputs and tool outputs.
-The helper discards the content and keeps only status, times, app identity and
-hashed provider identifiers with limited ordering data under
-`~/Library/Application Support/Agent Workspace/Activity-v1/`. Copilot's
-generated plugin also lives there. The app doesn't edit your CLI or project
-configuration, grant trust, inspect the terminal or send prompts.
+The helper keeps statuses, timestamps, app identity, hashed provider IDs,
+roles, tool names, bounded action summaries and recognized file basenames
+under `~/Library/Application Support/Agent Workspace/Activity-v1/`. It
+discards raw prompts, commands, paths, arguments and results, and never
+reads transcripts or terminal output for activity. Copilot’s generated
+plugin also lives there. The app leaves CLI and project settings and hook
+trust under your control.
 
 ## Track your pull requests
 

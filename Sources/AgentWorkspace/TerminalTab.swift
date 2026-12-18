@@ -42,6 +42,7 @@ struct TerminalTab: Equatable, Identifiable, Sendable {
 struct TerminalSnapshot: Sendable {
     let tabs: [TerminalTab]
     var signals: [UUID: AgentActivity] = [:]
+    var specialists: [UUID: SpecialistSnapshot] = [:]
 }
 
 enum TabAction: Sendable {

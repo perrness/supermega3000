@@ -26,6 +26,41 @@ import Testing
     }
 }
 
+@Test func specialistPanelAdaptsAndReservesNoSpaceWithoutEvidence() {
+    for width: CGFloat in [180, 539, 540, 1200] {
+        for height: CGFloat in [40, 88, 620] {
+            let size = CGSize(width: width, height: height)
+            let absent = SpecialistTerminalLayout(showsPanel: false, collapsed: false).frames(in: size)
+            #expect(absent.terminal.size == size && absent.panel.isEmpty)
+            let open = SpecialistTerminalLayout(showsPanel: true, collapsed: false).frames(in: size)
+            #expect(!open.terminal.intersects(open.panel))
+            #expect(CGRect(origin: .zero, size: size).contains(open.panel))
+            if width < 540 || height < 120 {
+                #expect(open.terminal.height > height / 2 && open.panel.minY == open.terminal.maxY)
+            } else {
+                #expect(open.terminal.height == height && open.panel.minX == open.terminal.maxX)
+            }
+            let closed = SpecialistTerminalLayout(showsPanel: true, collapsed: true).frames(in: size)
+            #expect(closed.terminal.width == width && closed.panel.height <= 28)
+        }
+    }
+}
+
+@Test func shortestSpecialistPanesUseCompactDisclosure() {
+    let size = CGSize(width: 224, height: 42)
+    for collapsed in [false, true] {
+        let layout = SpecialistTerminalLayout(showsPanel: true, collapsed: collapsed).frames(in: size)
+        #expect(layout.panel.height >= 18)
+        #expect(layout.terminal.height > 0)
+        #expect(SpecialistTerminalLayout.compactDisclosure(height: layout.panel.height, collapsed: collapsed))
+    }
+    let wideShort = SpecialistTerminalLayout(showsPanel: true, collapsed: false)
+        .frames(in: CGSize(width: 650, height: 110))
+    #expect(wideShort.terminal.width == 650 && wideShort.panel.height == 28)
+    #expect(!SpecialistTerminalLayout.compactDisclosure(height: 28, collapsed: true))
+    #expect(!SpecialistTerminalLayout.compactDisclosure(height: 120, collapsed: false))
+}
+
 @MainActor
 @Suite(.serialized, .enabled(if: PrivateTmux.available, "Requires tmux on PATH"))
 struct TerminalGridTests {

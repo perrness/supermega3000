@@ -50,6 +50,9 @@ final class TerminalController {
     private(set) var sessionBranches: [UUID: String] = [:]
     @ObservationIgnored private var branchRead: Task<Void, Never>?
     private var activity: [UUID: AgentReading] = [:]
+    private var specialists: [UUID: SpecialistObservation] = [:]
+    @ObservationIgnored private var specialistTabs: [UUID: [UInt32: UUID]] = [:]
+    @ObservationIgnored private var specialistGaps: [UUID: Date] = [:]
     private(set) var panes = [TerminalPane()]
     private(set) var activeIndex = 0
     private(set) var isSplit = false
@@ -388,7 +391,7 @@ final class TerminalController {
                 }
             }
             for old in sessions where !live.contains(where: { old.matches($0) && old.observation == $0.observation }) {
-                forgetActivity(old)
+                forgetActivity(old, mayReturn: true)
                 // A timed-out server can reappear. Don't treat its old report as new.
                 if old.observation == .hooks || old.observation == .terminal { observedSince[old.id] = Date() }
             }
@@ -473,7 +476,44 @@ final class TerminalController {
         if activity[id] != reading { activity[id] = reading }
     }
 
-    private func forgetActivity(_ session: WorkspaceSession) {
+    private func specialistInvocation(in session: WorkspaceSession) -> UUID? {
+        switch session.observation {
+        case .hooks: return session.id
+        case .terminal:
+            guard let agent = activeTab(in: session)?.agent, agent.observation == .hooks else { return nil }
+            return agent.id
+        default: return nil
+        }
+    }
+
+    func specialistActivity(in session: WorkspaceSession) -> SpecialistObservation? {
+        specialistInvocation(in: session).flatMap { specialists[$0] }
+    }
+
+    func toggleSpecialists(in session: WorkspaceSession) {
+        guard let id = specialistInvocation(in: session) else { return }
+        specialists[id]?.collapsed.toggle()
+    }
+
+    private func updateSpecialists(_ id: UUID, snapshot: SpecialistSnapshot, session: WorkspaceSession) {
+        let now = Date()
+        let since = specialistGaps[session.id] ?? opened
+        var observation = specialists[id] ?? SpecialistObservation(since: since)
+        switch snapshot {
+        case .available(let value): observation.update(value, sinceSession: since, now: now)
+        case .unavailable: observation.lose(at: now)
+        }
+        if observation != specialists[id] { specialists[id] = observation }
+    }
+
+    private func forgetActivity(_ session: WorkspaceSession, mayReturn: Bool = false) {
+        if mayReturn {
+            loseSpecialists(session)
+        } else {
+            specialists[session.id] = nil
+            for id in (specialistTabs.removeValue(forKey: session.id) ?? [:]).values { specialists[id] = nil }
+            specialistGaps[session.id] = nil
+        }
         for id in [session.id] + (tabs[session.id] ?? []).compactMap({ $0.agent?.id }) {
             activity[id] = nil
             observedSince[id] = nil
@@ -481,7 +521,15 @@ final class TerminalController {
         tabs[session.id] = nil
     }
 
+    private func loseSpecialists(_ session: WorkspaceSession) {
+        let now = Date()
+        specialistGaps[session.id] = now
+        specialists[session.id]?.lose(at: now)
+        for id in (specialistTabs[session.id] ?? [:]).values { specialists[id]?.lose(at: now) }
+    }
+
     private func lostActivity(_ session: WorkspaceSession) {
+        loseSpecialists(session)
         for agent in (tabs[session.id] ?? []).compactMap(\.agent) {
             updateActivity(agent.id, state: nil)
         }
@@ -497,12 +545,28 @@ final class TerminalController {
             activity[old.id] = nil
             observedSince[old.id] = nil
         }
+        var tracked = specialistTabs[session.id] ?? [:]
+        for (tabID, id) in tracked {
+            let tab = snapshot.tabs.first { $0.id == tabID }
+            if tab == nil || (tab?.agent.map { $0.id != id } ?? false) {
+                specialists[id] = nil
+                tracked[tabID] = nil
+            } else if tab?.agent == nil, previous.contains(where: { $0.agent?.id == id }) {
+                specialists[id]?.lose(at: Date())
+            }
+        }
+        for tab in snapshot.tabs {
+            if let agent = tab.agent, agent.observation == .hooks { tracked[tab.id] = agent.id }
+        }
+        specialistTabs[session.id] = tracked
         if previous != snapshot.tabs { tabs[session.id] = snapshot.tabs }
         if activity[session.id] != nil { activity[session.id] = nil }
         for agent in agents {
             switch agent.observation {
             case .hooks:
                 updateActivity(agent.id, state: snapshot.signals[agent.id], sinceSession: observedSince[session.id])
+                updateSpecialists(
+                    agent.id, snapshot: snapshot.specialists[agent.id] ?? .unavailable, session: session)
             case .unsupported: activity[agent.id] = AgentReading(.unsupported)
             default: activity[agent.id] = AgentReading(.unavailable)
             }
@@ -530,7 +594,8 @@ final class TerminalController {
                     let state = try await manager.activity(session)
                     guard current() else { return }
                     if let state {
-                        updateActivity(session.id, state: state)
+                        updateActivity(session.id, state: state.root)
+                        updateSpecialists(session.id, snapshot: state.specialistSnapshot, session: session)
                         continue
                     }
                 }

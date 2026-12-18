@@ -229,6 +229,10 @@ struct AgentActivity: Codable, Equatable, Sendable {
 
     private var closed: Bool { problem == .conflict || problem == .ended || problem == .limit }
 
+    var specialistSession: String? {
+        closed ? nil : last?.session
+    }
+
     mutating func receive(_ data: Data, hook: String, now: Date) {
         guard !closed, program != .shell, (program == .codex) == (hook == "codex") else { return }
         do {
@@ -406,5 +410,15 @@ struct AgentReading: Equatable, Sendable {
         self.state = state
         self.observed = observed
         self.history = history
+    }
+}
+
+struct AgentActivitySnapshot: Sendable {
+    let root: AgentActivity
+    let specialistSnapshot: SpecialistSnapshot
+
+    var specialists: SpecialistActivity? {
+        guard case .available(let activity) = specialistSnapshot else { return nil }
+        return activity
     }
 }

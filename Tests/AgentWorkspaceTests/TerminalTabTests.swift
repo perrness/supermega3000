@@ -298,6 +298,33 @@ struct ShellCommandTests {
         let chat = try #require(terminal.reviewChat)
         let tab = try #require(terminal.activeTab(in: session))
         let agent = try #require(tab.agent)
+        let display = try #require(terminal.display)
+        terminal.focus(terminal.activePane)
+        let width = display.frame.width
+        let activity = AgentActivityStore(support: await terminal.manager.store)
+        let child = try JSONSerialization.data(withJSONObject: [
+            "cwd": "/", "session_id": "thread", "turn_id": "specialist-turn", "agent_id": "worker",
+            "agent_type": "implementation-specialist-with-long-name", "hook_event_name": "SubagentStart",
+        ])
+        activity.receive(id: agent.id, hook: "codex-specialist", data: child, now: Date())
+        await terminal.refreshActivity()
+        try await waitUntil {
+            host.layoutSubtreeIfNeeded()
+            return display.frame.width < width
+        }
+        #expect(terminal.display === display && display.hasKeyboardFocus)
+        terminal.toggleSpecialists(in: session)
+        try await waitUntil {
+            host.layoutSubtreeIfNeeded()
+            return display.frame.width == width
+        }
+        #expect(terminal.display === display && display.hasKeyboardFocus)
+        terminal.toggleSpecialists(in: session)
+        try await waitUntil {
+            host.layoutSubtreeIfNeeded()
+            return display.frame.width < width
+        }
+        #expect(terminal.display === display && display.hasKeyboardFocus)
         let reference = "Source.swift:12"
         #expect(try await chat.insert(reference))
         try await waitUntil {
@@ -308,6 +335,12 @@ struct ShellCommandTests {
         #expect(try await waitFor("entered", in: tmux, session: session) == "[\(reference)] ")
         _ = try await terminal.manager.changeTab(.create, in: session)
         #expect(try await !chat.insert(reference))
+        await terminal.refreshActivity()
+        try await waitUntil {
+            host.layoutSubtreeIfNeeded()
+            return display.frame.width == width
+        }
+        #expect(terminal.display === display && display.hasKeyboardFocus)
         _ = try await terminal.manager.changeTab(.select(tab.id), in: session)
         try tmux.command(session.socket, ["send-keys", "C-z"])
         try await waitUntil { !agent.isForeground }
@@ -349,12 +382,22 @@ struct ShellCommandTests {
         #expect(codex.id.uuidString == firstID && codex.program == .codex)
         #expect(firstID != session.id.uuidString && codex.observation == .hooks)
         #expect(terminal.reading(session).indicator == .working)
+        let child = try JSONSerialization.data(withJSONObject: [
+            "cwd": "/", "session_id": "thread", "turn_id": "child-turn", "agent_id": "child",
+            "agent_type": "reviewer", "hook_event_name": "SubagentStart",
+        ])
+        store.receive(id: codex.id, hook: "codex-specialist", data: child, now: Date())
+        await terminal.refreshActivity()
+        #expect(terminal.specialistActivity(in: session)?.visible == true)
+        #expect(terminal.specialistActivity(in: session)?.collapsed == false)
+        terminal.toggleSpecialists(in: session)
         let other = try await manager.changeTab(.create, in: session)
         let second = try #require(other.tabs.first { $0.active })
         await terminal.refreshActivity()
         #expect(terminal.reading(session).indicator == .working)
         #expect(terminal.paneActivity(session).tab?.id == second.id)
         #expect(terminal.paneActivity(session).reading.indicator == .quiet)
+        #expect(terminal.specialistActivity(in: session) == nil)
         try send("copilot", to: session, via: tmux)
         let secondID = try await waitFor("copilot-ready", in: tmux, session: session)
         await terminal.refreshActivity()
@@ -379,6 +422,9 @@ struct ShellCommandTests {
         #expect(terminal.reading(session).indicator == .attention)
         #expect(terminal.reading(first).indicator == .working)
         #expect(terminal.paneActivity(session).reading.indicator == .working)
+        let resumed = try #require(terminal.specialistActivity(in: session))
+        #expect(resumed.visible && resumed.collapsed)
+        #expect(resumed.reading(at: Date())?.rows.first?.role == "reviewer")
         try send("done", to: session, via: tmux)
         _ = try await waitFor("stopped", in: tmux, session: session)
         await terminal.refreshActivity()
@@ -397,6 +443,7 @@ struct ShellCommandTests {
         #expect(try await waitFor("exit", in: tmux, session: session) == "19-yes")
         await terminal.refreshActivity()
         #expect(terminal.reading(session).state == .off)
+        #expect(terminal.specialistActivity(in: session) == nil)
         #expect(try tmux.pid(session) == shellPID)
         try FileManager.default.removeItem(at: tmux.folder.appendingPathComponent("codex-ready"))
         try send("codex", to: session, via: tmux)
