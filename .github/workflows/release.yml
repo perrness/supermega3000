@@ -1,0 +1,124 @@
+name: Release Agent Workspace
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version increment (the first release is always v0.1.0)
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+        default: patch
+
+concurrency:
+  group: agent-workspace-macos-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main' && github.repository == 'perrness/supermega3000'
+    runs-on: macos-26
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Plan release
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUMP: ${{ inputs.bump }}
+        run: python3 Support/plan-release.py --bump "$BUMP" --sha "$GITHUB_SHA" --notes "$RUNNER_TEMP/release-notes.md"
+      - name: Install tmux
+        run: command -v tmux >/dev/null || brew install tmux
+      - name: Test
+        run: |
+          make test TEST_OPTIONS='--no-parallel --force-resolved-versions'
+          python3 Support/test-release-plan.py
+      - name: Build universal macOS app
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          make release VERSION="$VERSION"
+          mkdir "$RUNNER_TEMP/release-inputs"
+          cp ".build/macos-release/dist/AgentWorkspace-$VERSION-macOS.zip" "$RUNNER_TEMP/release-inputs/"
+          cp "$RUNNER_TEMP/release-notes.md" "$RUNNER_TEMP/release-inputs/"
+      - name: Stage release inputs
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-workspace-release-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-inputs
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  publish:
+    needs: build
+    runs-on: macos-26
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Get tested release inputs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          path: ${{ runner.temp }}/release-inputs
+      - name: Recheck release plan
+        id: recheck
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUMP: ${{ inputs.bump }}
+        run: |
+          if ! main_sha=$(gh api --hostname github.com repos/perrness/supermega3000/git/ref/heads/main --jq .object.sha) ||
+             [[ "$main_sha" != "$GITHUB_SHA" ]]; then
+            printf 'Could not confirm the dispatch commit is still main. Dispatch a new release on main.\n' >&2
+            exit 1
+          fi
+          python3 Support/plan-release.py --bump "$BUMP" --sha "$GITHUB_SHA" --notes "$RUNNER_TEMP/release-notes.md"
+          cmp "$RUNNER_TEMP/release-notes.md" "$RUNNER_TEMP/release-inputs/release-notes.md"
+      - name: Compile signer
+        run: |
+          swiftc -O -package-name AgentWorkspace Support/sign-update.swift \
+            Sources/AgentWorkspaceUpdate/*.swift -o "$RUNNER_TEMP/sign-update"
+      - name: Sign update
+        env:
+          RECHECKED_VERSION: ${{ steps.recheck.outputs.version }}
+          AGENT_WORKSPACE_UPDATE_PRIVATE_KEY: ${{ secrets.AGENT_WORKSPACE_UPDATE_PRIVATE_KEY }}
+        run: |
+          if [[ -z "$VERSION" || "$VERSION" != "$RECHECKED_VERSION" ]]; then
+            printf 'The release version changed. Dispatch a new release on main.\n' >&2
+            exit 1
+          fi
+          archive="$RUNNER_TEMP/release-inputs/AgentWorkspace-$VERSION-macOS.zip"
+          "$RUNNER_TEMP/sign-update" "$archive"
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! main_sha=$(gh api --hostname github.com repos/perrness/supermega3000/git/ref/heads/main --jq .object.sha) ||
+             [[ "$main_sha" != "$GITHUB_SHA" ]]; then
+            printf 'Could not confirm the dispatch commit is still main. Dispatch a new release on main.\n' >&2
+            exit 1
+          fi
+          archive="$RUNNER_TEMP/release-inputs/AgentWorkspace-$VERSION-macOS.zip"
+          gh release create "v$VERSION" --repo github.com/perrness/supermega3000 \
+            --target "$GITHUB_SHA" --latest --title "Agent Workspace $VERSION" \
+            --notes-file "$RUNNER_TEMP/release-notes.md" "$archive" "$archive.sig"

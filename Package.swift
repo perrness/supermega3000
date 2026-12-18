@@ -9,10 +9,13 @@ let package = Package(
         .package(url: "https://github.com/Lakr233/libghostty-spm.git", exact: "2.2.2026121401"),
     ],
     targets: [
+        .target(name: "AgentWorkspaceUpdate"),
+        .executableTarget(name: "AgentWorkspaceUpdateInstaller", dependencies: ["AgentWorkspaceUpdate"]),
         .executableTarget(
             name: "AgentWorkspace",
             dependencies: [
                 "Yams",
+                "AgentWorkspaceUpdate",
                 .product(name: "GhosttyTerminal", package: "libghostty-spm"),
             ],
             resources: [
@@ -23,5 +26,6 @@ let package = Package(
             ]
         ),
         .testTarget(name: "AgentWorkspaceTests", dependencies: ["AgentWorkspace"]),
+        .testTarget(name: "AgentWorkspaceUpdateTests", dependencies: ["AgentWorkspaceUpdate"]),
     ]
 )
