@@ -8,6 +8,16 @@ struct WorkspaceView: View {
         case task(WorkspaceTask)
         case session(UUID)
     }
+    private enum ToolbarWidth {
+        case narrow, regular, wide
+
+        init(_ width: CGFloat) {
+            if width < 770 { self = .narrow }
+            else if width < 930 { self = .regular }
+            else { self = .wide }
+        }
+    }
+
     private struct Confirmation {
         let session: WorkspaceSession
         let restart: Bool
@@ -18,6 +28,7 @@ struct WorkspaceView: View {
     let jira: JiraController
     let workflows: WorkflowController
     let reviews: ReviewController
+    let keepAwake: KeepAwakeController
     @Binding var theme: WorkspaceTheme
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var appearance
@@ -25,7 +36,7 @@ struct WorkspaceView: View {
     private var palette: WorkspaceTheme.Palette { theme.palette(for: appearance) }
     @ViewState private var confirmation: Confirmation?
     @ViewState private var showIssue = false
-    @ViewState private var narrowToolbar = false
+    @ViewState private var toolbarWidth = ToolbarWidth.regular
     @ViewState private var showLibrary = false
     @ViewState private var librarySelections: [Selection: LibrarySelection] = [:]
     @ViewState private var reviewing = false
@@ -111,10 +122,10 @@ struct WorkspaceView: View {
                 libraryInspector(context)
             }
             .navigationTitle(navigationTitle)
-            .onGeometryChange(for: Bool.self) { space in
-                space.size.width < 770
-            } action: { narrow in
-                narrowToolbar = narrow
+            .onGeometryChange(for: ToolbarWidth.self) { space in
+                ToolbarWidth(space.size.width)
+            } action: { width in
+                toolbarWidth = width
             }
             .toolbar {
                 ToolbarItemGroup {
@@ -586,8 +597,9 @@ struct WorkspaceView: View {
     }
 
     private var toolbarLabel: ToolbarLabel {
-        // Leave room for the pane count or Resume before macOS moves actions into overflow.
-        ToolbarLabel(compact: narrowToolbar && (terminal.isSplit || showsResume))
+        // Leave room for the workspace menus before macOS moves actions into overflow.
+        ToolbarLabel(
+            compact: toolbarWidth == .narrow || (toolbarWidth == .regular && (terminal.isSplit || showsResume)))
     }
 
     @ViewBuilder private var workspaceControls: some View {
@@ -609,7 +621,7 @@ struct WorkspaceView: View {
                 terminal.toggleSplit()
             }
             .keyboardShortcut("d")
-            .labelStyle(.titleAndIcon)
+            .labelStyle(ToolbarLabel(compact: terminal.isSplit && toolbarWidth == .narrow))
             .help(terminal.isSplit ? "Show only the selected terminal (⌘D)" : "Show up to four sessions (⌘D)")
             .disabled(terminal.operation != nil)
             if terminal.isSplit {
@@ -620,6 +632,7 @@ struct WorkspaceView: View {
                     }
                 }
                 .labelsHidden().pickerStyle(.segmented).fixedSize()
+                .controlSize(toolbarWidth == .narrow ? .small : .regular)
                 .help("Number of terminal panes")
                 .disabled(terminal.operation != nil)
             }
@@ -631,6 +644,7 @@ struct WorkspaceView: View {
             }
             .labelStyle(toolbarLabel).help("Review uncommitted work in the current checkout")
         }
+        KeepAwakeMenu(controller: keepAwake, compact: toolbarLabel.compact)
         Menu {
             ThemePicker(selection: $theme)
         } label: {
@@ -656,8 +670,9 @@ struct WorkspaceView: View {
         }
         if showsResume {
             Button("Resume", systemImage: "play.fill") { terminal.resume(session) }
-                .labelStyle(.titleAndIcon)
+                .labelStyle(ToolbarLabel(compact: toolbarWidth == .narrow))
                 .keyboardShortcut(.return, modifiers: .command)
+                .help("Resume the selected terminal (⌘Return)")
                 .disabled(terminal.operation != nil)
         }
         Button("Stop", systemImage: "stop.fill", role: .destructive) {

@@ -23,7 +23,7 @@ struct AgentWorkspaceApp: App {
         Window("Agent Workspace", id: "workspace") {
             WorkspaceView(
                 terminal: delegate.terminal, jira: delegate.jira, workflows: delegate.workflows,
-                reviews: delegate.reviews, theme: $theme)
+                reviews: delegate.reviews, keepAwake: delegate.keepAwake, theme: $theme)
         }
         .defaultSize(width: 1120, height: 720)
         .windowResizability(.contentMinSize)
@@ -53,6 +53,7 @@ final class WorkspaceDelegate: NSObject, NSApplicationDelegate {
     let jira = JiraController()
     let workflows = WorkflowController()
     let reviews = ReviewController()
+    let keepAwake = KeepAwakeController()
 
     func edit(_ action: Selector, in window: NSWindow?) {
         guard let window, window.attachedSheet == nil, let responder = window.firstResponder else { return }
@@ -97,6 +98,7 @@ final class WorkspaceDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        keepAwake.select(.off)
         terminal.detachAll()
     }
 }

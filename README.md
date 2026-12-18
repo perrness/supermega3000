@@ -59,6 +59,18 @@ reflections and a bright cyan cursor. With **Reduce Motion** enabled
 in macOS, snow and moving highlights disappear. The artwork and activity
 indicators stay visible.
 
+## Keep your Mac awake
+
+Open **Keep Awake** (the cup in the toolbar) and choose **15 min**,
+**30 min**, **1 hr**, **2 hr**, **4 hr** or **Until Quit**. The filled cup
+shows the remaining time or **Until Quit**. Choose a duration again to
+restart its countdown, or choose **Off** to stop early. Keep Awake applies
+across the app and starts off each time you launch it.
+
+Keep Awake prevents idle system sleep while active. Your display can
+still sleep, the Mac can lock, and closing the lid or choosing Sleep
+still works as usual.
+
 ## Choose a repository
 
 Press **Command-O** or use the folder button at the top of the sidebar.

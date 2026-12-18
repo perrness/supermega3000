@@ -105,9 +105,14 @@ struct JiraTests {
         let tree = try await fixture.create(issue.id)
         let agent = try await manager.start(task: tree.task, program: .codex, plan: .saved(tree), size: tmux.size)
         let support = WorkspaceStore(location: fixture.support)
+        var now = ContinuousClock.now
+        let keepAwake = KeepAwakeController(acquire: { _ in 1 }, release: { _ in true }, now: { now })
+        defer { keepAwake.select(.off) }
+        keepAwake.select(.fourHours)
+        now = now.advanced(by: .seconds(61))
         let workspace = WorkspaceView(
             terminal: terminal, jira: jira, workflows: WorkflowController(store: WorkflowStore(support: support)),
-            reviews: ReviewController(git: ReviewGit(store: support)), theme: .constant(.system))
+            reviews: ReviewController(git: ReviewGit(store: support)), keepAwake: keepAwake, theme: .constant(.system))
         let host = NSHostingController(rootView: workspace)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1120, height: 720),
@@ -127,16 +132,49 @@ struct JiraTests {
             layout()
             return terminal.phase == .attached && jira.issue?.id == issue.id
         }
+        func checkToolbar(width: CGFloat, control: String, extra: [String] = []) async throws {
+            window.setContentSize(NSSize(width: width, height: 620))
+            let expected = ["Issue Details", "Manage Worktree…", "Stop", control, "Library", "Review",
+                            "Keep Awake", "Themes"] + extra
+            func visibleLabels() -> [String] {
+                layout()
+                return window.toolbar?.visibleItems?.map(\.label) ?? []
+            }
+            var labels = visibleLabels()
+            for _ in 0..<100 {
+                if expected.allSatisfy(labels.contains) { break }
+                try await Task.sleep(for: .milliseconds(10))
+                labels = visibleLabels()
+            }
+            let missing = expected.filter { !labels.contains($0) }
+            #expect(missing.isEmpty, "\(Int(width)) pt with \(control) \(extra): missing \(missing); visible \(labels)")
+            let allLabels = try #require(window.toolbar?.items.map(\.label))
+            #expect(!allLabels.contains("Restart") && !allLabels.contains("Detach"))
+            #expect(window.title == agent.directory.lastPathComponent)
+        }
+
         let display = try #require(terminal.display)
         for width: CGFloat in [1120, 918] {
-            window.setContentSize(NSSize(width: width, height: 620))
-            layout()
-            #expect(window.title == agent.directory.lastPathComponent)
-            let labels = try #require(window.toolbar?.items.map(\.label))
-            #expect(labels.contains("Issue Details") && labels.contains("Stop"))
-            #expect(!labels.contains("Restart") && !labels.contains("Detach"))
+            try await checkToolbar(width: width, control: "Split")
             #expect(display.convert(display.bounds, to: nil).maxY == window.contentLayoutRect.maxY)
         }
+        terminal.toggleSplit()
+        for width: CGFloat in [1120, 918] {
+            try await checkToolbar(width: width, control: "Single")
+        }
+        terminal.detach()
+        for width: CGFloat in [1120, 918] {
+            try await checkToolbar(width: width, control: "Single", extra: ["Resume"])
+        }
+        let menu = try #require(window.toolbar?.items.first(where: {
+            $0.label == "Keep Awake"
+        })?.menuFormRepresentation?.submenu)
+        let off = try #require(menu.items.firstIndex(where: { $0.title == "Off" }))
+        menu.performActionForItem(at: off)
+        try await waitUntil { keepAwake.choice == .off }
+        try await checkToolbar(width: 918, control: "Single", extra: ["Resume"])
+        terminal.toggleSplit()
+        try await checkToolbar(width: 1120, control: "Split", extra: ["Resume"])
     }
 
     @MainActor @Test func hidingIsLocalAndDeletingTheSavedTaskKeepsTheAssignment() async throws {
