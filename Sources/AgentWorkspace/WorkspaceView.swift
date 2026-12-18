@@ -51,6 +51,7 @@ struct WorkspaceView: View {
     let keepAwake: KeepAwakeController
     @Binding var theme: WorkspaceTheme
     let keyboardCommands: WorkspaceCommandRouter
+    var updates = UpdateController()
     var acceptsInput = true
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var appearance
@@ -406,6 +407,29 @@ struct WorkspaceView: View {
                 Divider()
                 HiddenTasksButton(rows: queue.hidden, restore: restore)
                     .disabled(terminal.operation != nil)
+            }
+            if let offer = updates.offer {
+                Divider()
+                Button {
+                    updates.presentsDetails = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.down.circle")
+                            .foregroundStyle(palette.accent)
+                            .accessibilityHidden(true)
+                        Text("Update Available")
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Text(offer.version.description)
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.callout)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .help("Review the notes for supermega3000 \(offer.version.description)")
             }
         }
         .confirmationDialog(

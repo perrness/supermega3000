@@ -26,13 +26,19 @@ struct AgentWorkspaceApp: App {
                 WorkspaceView(
                     terminal: delegate.terminal, jira: delegate.jira, workflows: delegate.workflows,
                     reviews: delegate.reviews, keepAwake: delegate.keepAwake, theme: $theme,
-                    keyboardCommands: delegate.keyboardCommands, acceptsInput: !intro.isVisible)
+                    keyboardCommands: delegate.keyboardCommands, updates: delegate.updates, acceptsInput: !intro.isVisible)
                     .disabled(intro.isVisible)
                     .allowsHitTesting(!intro.isVisible)
                     .accessibilityHidden(intro.isVisible)
                 if intro.isVisible {
                     LaunchIntroView(intro: intro)
                 }
+            }
+            .sheet(isPresented: Binding(
+                get: { !intro.isVisible && delegate.updates.presentsDetails },
+                set: { delegate.updates.presentsDetails = $0 }
+            )) {
+                UpdateDetailsSheet(updates: delegate.updates)
             }
             .environment(\.workspaceTheme, theme)
             .preferredColorScheme(theme.colorScheme)
@@ -41,6 +47,12 @@ struct AgentWorkspaceApp: App {
         .windowResizability(.contentMinSize)
         .commands {
             if !intro.isVisible { SidebarCommands() }
+            CommandGroup(after: .appInfo) {
+                if delegate.updates.enabled {
+                    Button("Check for Updates…") { delegate.updates.check(manual: true) }
+                        .disabled(intro.isVisible)
+                }
+            }
             CommandGroup(replacing: .help) {
                 Button(WorkspaceCommand.guide.title) { delegate.keyboardCommands.perform(.guide) }
                     .workspaceShortcut(WorkspaceCommand.guide.shortcuts.first)
@@ -76,6 +88,8 @@ final class WorkspaceDelegate: NSObject, NSApplicationDelegate {
     let workflows = WorkflowController()
     let reviews = ReviewController()
     let keepAwake = KeepAwakeController()
+    let updates = UpdateController()
+    private var terminationPending = false
 
     func edit(_ action: Selector, in window: NSWindow?) {
         guard let window, window.attachedSheet == nil, let responder = window.firstResponder else { return }
@@ -97,24 +111,30 @@ final class WorkspaceDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
+        updates.start(arguments: CommandLine.arguments)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard workflows.pending else { return .terminateNow }
+        if terminationPending { return .terminateLater }
+        guard workflows.pending else { return updates.finishQuit(approved: true) ? .terminateNow : .terminateCancel }
+        terminationPending = true
         Task {
             let savedWorkflow = await workflows.flush()
+            let approved: Bool
             if savedWorkflow && !workflows.pending {
-                sender.reply(toApplicationShouldTerminate: true)
+                approved = true
             } else {
                 let alert = NSAlert()
                 alert.messageText = "Some local edits haven't been saved."
                 alert.informativeText = workflows.saveProblem ?? "Keep supermega3000 open to preserve your changes."
                 alert.addButton(withTitle: "Keep Editing")
                 alert.addButton(withTitle: "Quit Without Saving")
-                sender.reply(toApplicationShouldTerminate: alert.runModal() == .alertSecondButtonReturn)
+                approved = alert.runModal() == .alertSecondButtonReturn
             }
+            terminationPending = false
+            sender.reply(toApplicationShouldTerminate: updates.finishQuit(approved: approved))
         }
         return .terminateLater
     }

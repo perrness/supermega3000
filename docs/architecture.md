@@ -19,6 +19,39 @@ SwiftUI workspace → TerminalController → 1–4 TerminalPane attachments
                                             └─ window 3 → shell → copilot
 ```
 
+## macOS releases and updates
+
+The manual release job runs only on `main`. It checks out the dispatch SHA
+with full history, validates the latest stable release tag and its ancestry,
+tests the pinned SwiftPM graph, and builds optimized arm64 and x86_64
+executables. The package script combines the slices with `lipo`, copies the
+runtime resources and licenses, sets the release plist marker and version,
+then ad hoc signs the helper and app bundle. A separate publish job receives the tested ZIP and notes from the read-only
+build job. It rechecks the release plan and main SHA, signs the ZIP with a
+dedicated Ed25519 key and publishes both assets together. See
+[private releases](../README.md#publish-a-private-release).
+
+`WorkspaceDelegate` owns the update controller and keeps checks quiet until
+a release is available or the user asks for a result. A bounded GitHub CLI
+child uses the stored github.com login at a fixed working directory and
+repository. The controller accepts stable releases with strictly numeric
+versions and the exact ZIP and signature names. After the user requests
+installation, it downloads those two assets for the selected tag, verifies
+the signature over the ZIP bytes using the pinned public key, then verifies
+the extracted bundle identity, release version and macOS code signature.
+
+Only normal termination approval hands the download and destination identity
+to the embedded helper. Keeping the editor open clears that request. The
+helper derives the app path from its executable, waits for the original
+process to exit, then repeats the signature and bundle checks while staging
+on the destination volume. It exchanges the app bundles atomically and
+reopens the destination through Launch Services. The helper retains the old
+app until the new process acknowledges startup. A failed restart rolls back
+after the helper confirms the replacement process exited and verifies both
+bundle identities. If the replacement is still running without an
+acknowledgement, the helper keeps it open, retains the old app and shows
+where to recover it. Local debug builds omit the release marker.
+
 ## Library
 
 `LibraryInspector` takes an optional checkout identity from `ReviewContext`

@@ -14,6 +14,67 @@ Jira assignments and open GitHub issues share the sidebar. You can
 [local code review](#review-local-changes)
 are optional. You can work without an issue tracker or remote.
 
+## Install a private release
+
+Use macOS 14 or later on Apple silicon or Intel. Install tmux and the GitHub
+CLI with `brew install tmux gh`, then sign in with
+`gh auth login --hostname github.com` using an account with access to
+`perrness/supermega3000`. The app uses that stored login for update checks.
+
+Choose a version from the [private GitHub Releases page](https://github.com/perrness/supermega3000/releases)
+and set `version` below to its numeric version. The commands download the ZIP
+and matching signature into a new folder and verify them before opening the
+folder in Finder. Run `xcode-select --install` first if `swift` is unavailable.
+
+```sh
+(
+  set -eu
+  version=0.1.0
+  download=$(mktemp -d "${TMPDIR:-/tmp}/agent-workspace-install.XXXXXX")
+  asset="supermega3000-$version-macOS.zip"
+  gh release download "v$version" --repo github.com/perrness/supermega3000 \
+    --pattern "$asset" --pattern "$asset.sig" --dir "$download"
+  swift - "$download/$asset" <<'SWIFT'
+import CryptoKit
+import Foundation
+
+do {
+    let archive = URL(fileURLWithPath: CommandLine.arguments[1])
+    let zip = try Data(contentsOf: archive)
+    let detached = try String(contentsOf: archive.appendingPathExtension("sig"), encoding: .ascii)
+        .trimmingCharacters(in: .newlines)
+    let key = try Curve25519.Signing.PublicKey(
+        rawRepresentation: Data(base64Encoded: "OWjdpQp2CAO6MmFtzM4H05nBLjdoUL7g2t28I2IsYqI=")!)
+    guard let signature = Data(base64Encoded: detached), key.isValidSignature(signature, for: zip) else {
+        print("Signature verification failed. Discard this download.")
+        exit(1)
+    }
+    print("Update archive signature is valid.")
+} catch {
+    print("Could not verify the downloaded archive.")
+    exit(1)
+}
+SWIFT
+  open "$download"
+)
+```
+
+After verification succeeds, unpack the ZIP and move **supermega3000.app**
+to `~/Applications`. Keep the bundle name so the updater can find it.
+The releases use ad hoc macOS signatures. If macOS blocks the first launch,
+open **System Settings → Privacy & Security** and use **Open Anyway** for the
+verified app.
+
+Release builds quietly check for updates on launch and every six hours.
+**Update Available** opens the notes from the bottom of the session sidebar.
+You can also use **supermega3000 → Check for Updates…**. Choose **Later** to
+keep working or **Install and Restart** to verify the update and restart
+through the normal quit flow. Terminal shells continue running in tmux.
+If a restart fails, the updater attempts to restore the previous app. Follow
+its recovery message if it shows a previous copy in Finder. You can also repeat
+the first-install steps with the previous release and replace the app while
+it is closed.
+
 ## Build and run
 
 Use macOS 14 or later, Swift 6.2 or later with Apple’s Command Line Tools or
@@ -45,6 +106,22 @@ Both are optional. Check `codex --version` or `copilot --version` in a
 workspace tab. Your login shell sets up the path for agent commands.
 For tmux, the app searches its inherited PATH, `~/.local/bin`,
 `/opt/homebrew/bin` and `/usr/local/bin`.
+
+### Publish a private release
+
+From the repository’s **Actions** tab, run **Release supermega3000** on
+`main` and pick patch, minor or major. The first release is `v0.1.0`.
+The workflow tests and packages the dispatch commit, writes notes from
+changes since the previous release, and publishes the ZIP and detached
+signature after both are complete.
+
+To build the same universal package locally, run `make release VERSION=0.1.0`.
+The ZIP is in `.build/macos-release/dist`. The workflow signs it using the
+`AGENT_WORKSPACE_UPDATE_PRIVATE_KEY` repository secret. The maintainer’s
+backup is in the login Keychain under service
+`local.agentworkspace.app.update-signing` and account
+`perrness/supermega3000`. Keep that backup available so existing builds can
+verify future updates.
 
 ## Choose a theme
 
