@@ -54,6 +54,17 @@ struct LibrarySelection {
             ?? LibraryGroup.allCases.lazy.compactMap { group in visible.first(where: { $0.group == group }) }.first
     }
 
+    mutating func open(_ entry: LibraryEntry) {
+        file?.expanded = false
+        self.entry = entry.id
+        showingEntry = true
+    }
+
+    mutating func backToResults() {
+        file?.expanded = false
+        showingEntry = false
+    }
+
     mutating func changeCheckout(to checkout: LibraryCheckout?) {
         if let entry, case .checkout(let previous) = entry.scope, previous != checkout {
             self.entry = nil
@@ -274,7 +285,8 @@ struct LibraryInspector: View {
     }
 
     private func groups(_ entries: [LibraryEntry]) -> some View {
-        LazyVStack(spacing: 10) {
+        // Lay out all group headers so scrollTo can reach a selection in any group.
+        VStack(spacing: 10) {
             ForEach(LibraryGroup.allCases, id: \.self) { group in
                 let files = entries.filter { $0.group == group }
                 if !files.isEmpty {
@@ -428,15 +440,12 @@ struct LibraryInspector: View {
 
     private func open(_ entry: LibraryEntry) {
         searchFocused = false
-        selection.file?.expanded = false
-        selection.entry = entry.id
-        selection.showingEntry = true
+        selection.open(entry)
         focusBack = true
     }
 
     private func back() {
-        selection.file?.expanded = false
-        selection.showingEntry = false
+        selection.backToResults()
         revealSelection = UUID()
     }
 
@@ -526,42 +535,10 @@ private struct LibraryReader: View {
             }
             .controlSize(.small).padding(.horizontal, 12).padding(.vertical, 9)
             Divider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 11) {
-                    Text(verbatim: document.title).font(.title2.weight(.semibold))
-                        .textSelection(.enabled).accessibilityAddTraits(.isHeader)
-                    Text(document.source).font(.caption.weight(.medium)).foregroundStyle(.tint)
-                    Text(verbatim: (document.path as NSString).abbreviatingWithTildeInPath)
-                        .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                    Divider()
-                    if let (loaded, result) = state, loaded == request {
-                        switch result {
-                        case .success(let content):
-                            if showSource || document.isTOML {
-                                monospace(content.raw)
-                            } else {
-                                if let metadata = content.metadata {
-                                    monospace(metadata)
-                                        .padding(9).frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
-                                        .accessibilityLabel("Front matter")
-                                }
-                                IssueBody(blocks: content.blocks, placeholder: "No visible Markdown content.")
-                            }
-                        case .failure(let error):
-                            Label(error.localizedDescription, systemImage: "exclamationmark.triangle")
-                                .textSelection(.enabled)
-                            Button("Retry") { reloadDocument() }
-                        }
-                    } else {
-                        ProgressView("Opening document…").controlSize(.small)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading).padding(14)
-            }
-            .frame(maxHeight: .infinity)
-            .background { WorkspaceCanvas() }
-            .defaultScrollAnchor(.top)
+            readerContent
+                .frame(maxHeight: .infinity)
+                .background { WorkspaceCanvas() }
+                .defaultScrollAnchor(.top)
         }
         .task(id: visible ? request : nil) {
             guard visible else { return }
@@ -577,21 +554,120 @@ private struct LibraryReader: View {
         }
     }
 
+    @ViewBuilder private var readerContent: some View {
+        let result = state.flatMap { $0.0 == request ? $0.1 : nil }
+        let formatted = !showSource && !document.isTOML
+        if case .success(let content) = result, formatted, !content.blocks.isEmpty {
+            LibraryMarkdownList(blocks: content.blocks) {
+                header
+                frontMatter(content.metadata)
+            }
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 11) {
+                    header
+                    switch result {
+                    case .success(let content):
+                        if formatted {
+                            frontMatter(content.metadata)
+                            Text("No visible Markdown content.")
+                                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            monospace(content.raw)
+                        }
+                    case .failure(let error):
+                        Label(error.localizedDescription, systemImage: "exclamationmark.triangle")
+                            .textSelection(.enabled)
+                        Button("Retry") { reloadDocument() }
+                    case nil:
+                        ProgressView("Opening document…").controlSize(.small)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading).padding(14)
+            }
+        }
+    }
+
+    @ViewBuilder private var header: some View {
+        Text(verbatim: document.title).font(.title2.weight(.semibold))
+            .textSelection(.enabled).accessibilityAddTraits(.isHeader)
+        Text(document.source).font(.caption.weight(.medium)).foregroundStyle(.tint)
+        Text(verbatim: (document.path as NSString).abbreviatingWithTildeInPath)
+            .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+        Divider()
+    }
+
+    @ViewBuilder private func frontMatter(_ metadata: String?) -> some View {
+        if let metadata {
+            monospace(metadata)
+                .padding(9).frame(maxWidth: .infinity, alignment: .leading)
+                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+                .accessibilityLabel("Front matter")
+        }
+    }
+
     private func reloadDocument() {
         if case .manual = document { reloadManual() }
         reload = UUID()
     }
 
-    private func monospace(_ text: String) -> some View {
-        Text(verbatim: text).font(.system(.callout, design: .monospaced))
-            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+    @ViewBuilder private func monospace(_ text: String) -> some View {
+        if LibraryTextView.prefersNativeText(text) {
+            LibraryTextView(content: .wrapped(text))
+        } else {
+            Text(verbatim: text).font(.system(.callout, design: .monospaced))
+                .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+        }
     }
 }
 
-private struct LibraryContent: Sendable {
+private struct LibraryMarkdownList<Header: View>: View {
+    let blocks: [IssueBlock]
+    @ViewBuilder let header: () -> Header
+    @ViewState private var showsBlocks = false
+
+    var body: some View {
+        let issueBody = IssueBody(blocks: blocks)
+        List {
+            row {
+                VStack(alignment: .leading, spacing: 11, content: header)
+                    .padding(.top, 14).padding(.bottom, 11)
+            }
+            if showsBlocks {
+                ForEach(blocks.indices, id: \.self) { index in
+                    row {
+                        issueBody.row(at: index, replacingContent: LibraryTextView.replacement)
+                            .textSelection(.enabled)
+                            .padding(.bottom, index == blocks.count - 1 ? 14 : 0)
+                    }
+                }
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        // Mount the header first to avoid reentrant AppKit table layout when the rows are added.
+        .onAppear { showsBlocks = true }
+    }
+
+    private func row<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        content()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // Together with the native list gutter, this matches the reader's 14-point margin.
+            .listRowInsets(EdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 6))
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+    }
+}
+
+private struct LibraryContent: Equatable, Sendable {
     let raw: String
     let metadata: String?
     let blocks: [IssueBlock]
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        // A normalization-only edit still needs to refresh the mounted Source view.
+        lhs.raw.utf8.elementsEqual(rhs.raw.utf8) && lhs.metadata == rhs.metadata && lhs.blocks == rhs.blocks
+    }
 
     init(document: LibraryDocument, reader: any LibraryReading) throws {
         switch document {

@@ -1,11 +1,18 @@
 import AppKit
 import Darwin
 import Foundation
+import Observation
 import os
 import SwiftUI
 import Testing
 
 @testable import AgentWorkspace
+
+@MainActor
+@Observable
+private final class HostedLibrarySelection {
+    var selection = LibrarySelection()
+}
 
 private struct HostedLibraryReader: LibraryReading {
     let catalog: LibraryCatalog
@@ -553,6 +560,114 @@ struct WorkflowControllerTests {
         host.rootView = inspector(LibrarySelection(file: WorkflowMarkdown(url: plan.url)))
         try await waitUntil { flows.recentMarkdown.isEmpty }
         #expect(try fixture.store.savedTasks().isEmpty)
+    }
+
+    @Test(arguments: [10, 37])
+    func hostedLibraryScrollsMarkdownAndReopensAtTop(sectionCount: Int) async throws {
+        _ = NSApplication.shared
+        let fixture = try WorkflowFixture()
+        let defaults = try #require(UserDefaults(suiteName: fixture.root.lastPathComponent))
+        defer { defaults.removePersistentDomain(forName: fixture.root.lastPathComponent) }
+        let flows = WorkflowController(store: fixture.store, defaults: defaults)
+        let file = fixture.root.appendingPathComponent(".agents/subagents/long.md")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let markdown = (1...sectionCount).map { index in
+            """
+            ## Step \(index)
+
+            \(String(repeating: "Review the **workspace** and record the [results](https://example.com). ", count: index % 5 + 1))
+
+            > Captured during the previous run.
+
+            - [ ] Verify the fix
+            - [x] Reproduce the issue
+
+            ```swift
+            print("Step \(index)")
+            ```
+            """
+        }.joined(separator: "\n\n")
+        try Data(("---\nowner: Workspace\n---\n\n" + markdown).utf8).write(to: file)
+        for index in 1...30 {
+            let skill = fixture.root.appendingPathComponent(".agents/skills/skill-\(index)/SKILL.md")
+            try FileManager.default.createDirectory(at: skill.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("# Skill \(index)".utf8).write(to: skill)
+        }
+        try FileManager.default.createDirectory(at: fixture.root.appendingPathComponent(".git"), withIntermediateDirectories: false)
+        let repository = try LocalRepository(path: fixture.root.path)
+        let checkout = LibraryCheckout(ReviewCheckout(task: .explore, repository: repository, managed: nil))
+        let reader = HostedLibraryReader(catalog: LibraryCatalog(home: fixture.root.path, environment: [:]))
+        let entries = reader.scan(checkout: checkout).entries
+        let ordered = LibraryGroup.allCases.flatMap { group in entries.filter { $0.group == group } }
+        let entry = try #require(ordered.last)
+        try #require(entry.id.path == file.path)
+        try #require(ordered.dropLast().count == 30 && ordered.dropLast().allSatisfy { $0.group == .skills })
+        let blockCount = IssueBlock.markdown(markdown).count
+        try #require(sectionCount == 10 ? (1...64).contains(blockCount) : blockCount >= 220)
+        let rows = blockCount + 1
+
+        @Bindable var state = HostedLibrarySelection()
+        let host = NSHostingView(rootView:
+            LibraryInspector(controller: flows, checkout: checkout, initialFolder: fixture.root,
+                reader: reader, selection: $state.selection)
+                .environment(\.scenePhase, .active)
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 360, height: 420),
+            styleMask: [.resizable, .titled], backing: .buffered, defer: true)
+        window.contentView = host
+        defer { window.contentView = nil }
+
+        func descendant<View: NSView>(_ type: View.Type, in view: NSView) -> View? {
+            (view as? View) ?? view.subviews.lazy.compactMap { descendant(type, in: $0) }.first
+        }
+
+        func layout() {
+            window.layoutIfNeeded()
+            host.layoutSubtreeIfNeeded()
+        }
+
+        func waitForLayout(_ description: String, _ condition: () -> Bool) async throws {
+            for _ in 0..<500 {
+                layout()
+                if condition() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(condition(), Comment(rawValue: description))
+        }
+
+        try await waitForLayout("Load the Library results before opening the final entry") {
+            guard let scroll = descendant(NSScrollView.self, in: host), let document = scroll.documentView else {
+                return false
+            }
+            return document.bounds.height > scroll.documentVisibleRect.height
+        }
+        for cycle in 1...2 {
+            state.selection.open(entry)
+            try await waitForLayout("Read discovered Markdown on open \(cycle)") { reader.reads.withLock { $0.count == cycle } }
+            try await waitForLayout("Show \(rows) rows on open \(cycle)") {
+                descendant(NSTableView.self, in: host)?.numberOfRows == rows
+            }
+            let readerTable = try #require(descendant(NSTableView.self, in: host))
+            #expect(readerTable.visibleRect.intersects(readerTable.rect(ofRow: 0)))
+            #expect(!readerTable.visibleRect.intersects(readerTable.rect(ofRow: rows - 1)))
+            try await waitForLayout("Reach last row on open \(cycle)") {
+                if readerTable.visibleRect.intersects(readerTable.rect(ofRow: rows - 1)) { return true }
+                readerTable.scrollRowToVisible(rows - 1)
+                return false
+            }
+
+            state.selection.backToResults()
+            try await waitForLayout("Reveal the final result after open \(cycle)") {
+                guard descendant(NSTableView.self, in: host) == nil,
+                    let scroll = descendant(NSScrollView.self, in: host), let document = scroll.documentView else {
+                    return false
+                }
+                let visible = scroll.documentVisibleRect
+                return scroll.contentView.bounds.minY > 0 && abs(visible.maxY - document.bounds.maxY) <= 2
+            }
+        }
+        #expect(flows.recentMarkdown.isEmpty)
     }
 
     @Test func recentMarkdownKeepsDistinctPlansAcrossRepositoriesAndRelaunch() throws {
