@@ -256,6 +256,16 @@ worktree ID and task. The read runs outside the tmux actor and a later
 refresh supersedes earlier results. Missing labels never block attachment.
 Resuming resolves the saved checkout identity from the catalog when possible.
 Attachment is independent of Git, provider access and checkout availability.
+
+**⌘O** seeds the picker from the catalog's recent repositories and scans
+configured parent folders off the main actor using filesystem metadata.
+It retains the saved checkout identity when a scanned path matches a recent
+entry. After a pick, the session manager validates the checkout and probes
+the relevant tmux sockets. It reuses the latest live terminal for the exact
+repository task and directory, using in-app focus and tmux timestamps, or
+starts a shell in the main checkout. An inconclusive probe prevents a new
+launch. **Browse…** selects a checkout through the native folder picker.
+
 **⌘K** lists loaded provider issues, worktrees and saved workflows for the
 current checkout, deduplicated by task. **No Repository** also exposes
 legacy runs without guessing their checkout.

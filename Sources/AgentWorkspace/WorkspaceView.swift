@@ -35,8 +35,11 @@ struct WorkspaceView: View {
     }
 
     private enum KeyboardSheet: String, Identifiable {
-        case commands, guide
+        case commands, guide, repositories
         var id: Self { self }
+    }
+    private enum RepositoryPick {
+        case quickOpen(LocalRepository), browse
     }
     private struct TabConfirmation {
         let session: WorkspaceSession
@@ -61,6 +64,8 @@ struct WorkspaceView: View {
     @ViewState private var renamingSession: WorkspaceSession?
     @ViewState private var keyboardSheet: KeyboardSheet?
     @ViewState private var queuedCommand: WorkspaceCommandEntry?
+    @ViewState private var repositoryWindow: NSWindow?
+    @ViewState private var repositoryPick: RepositoryPick?
     @ViewState private var showIssue = false
     @ViewState private var toolbarWidth = ToolbarWidth.regular
     @ViewState private var inspector: Inspector?
@@ -158,10 +163,15 @@ struct WorkspaceView: View {
                     reviewing: reviewing, showSession: showReviewSession && terminal.selected != nil,
                     terminal: terminalPane
                 ) {
-                    ReviewView(
-                        controller: reviews, context: terminal.reviewContext,
-                        chat: showReviewSession ? terminal.reviewChat : nil,
-                        sessionActivity: terminal.selected.flatMap { terminal.sessionActivity[$0.id] })
+                    VStack(spacing: 0) {
+                        if (!showReviewSession || terminal.selected == nil), let error = terminal.errorMessage {
+                            errorBar(error)
+                        }
+                        ReviewView(
+                            controller: reviews, context: terminal.reviewContext,
+                            chat: showReviewSession ? terminal.reviewChat : nil,
+                            sessionActivity: terminal.selected.flatMap { terminal.sessionActivity[$0.id] })
+                    }
                 }
             } inspector: { context in
                 if inspector == .pullRequests {
@@ -276,7 +286,7 @@ struct WorkspaceView: View {
                 renamingSession = nil
             }
         }
-        .sheet(item: $keyboardSheet, onDismiss: dispatchQueuedCommand) { sheet in
+        .sheet(item: $keyboardSheet, onDismiss: dispatchKeyboardSheet) { sheet in
             switch sheet {
             case .commands:
                 WorkspaceCommandSheet(entries: commandEntries) { entry in
@@ -287,6 +297,16 @@ struct WorkspaceView: View {
                 }
             case .guide:
                 WorkspaceShortcutGuide { keyboardSheet = nil }
+            case .repositories:
+                RepositoryQuickOpenSheet(recent: terminal.catalog.recentRepositories ?? []) { repository in
+                    repositoryPick = .quickOpen(repository)
+                    keyboardSheet = nil
+                } browse: {
+                    repositoryPick = .browse
+                    keyboardSheet = nil
+                } dismiss: {
+                    keyboardSheet = nil
+                }
             }
         }
     }
@@ -387,7 +407,7 @@ struct WorkspaceView: View {
         let queue = sidebarTasks
         return VStack(spacing: 0) {
             RepositorySelector(terminal: terminal, project: issue?.project) {
-                RepositorySelector.choose(for: terminal)
+                if let intent = resolve(.openRepository) { perform(intent) }
             }
             Divider()
             ScrollViewReader { sidebar in
@@ -1171,7 +1191,33 @@ extension WorkspaceView {
         }
     }
 
-    private func dispatchQueuedCommand() {
+    private func dispatchKeyboardSheet() {
+        let pick = repositoryPick
+        let window = repositoryWindow
+        repositoryPick = nil
+        repositoryWindow = nil
+        if let pick, let window {
+            keyboardCommands.runAfterSheet { [weak window] in
+                guard let window, NSApp.keyWindow === window, window.attachedSheet == nil,
+                    confirmation == nil, closingTab == nil, deletion == nil, renamingSession == nil,
+                    keyboardSheet == nil, terminal.operation == nil
+                else { return }
+                switch pick {
+                case .browse:
+                    RepositorySelector.choose(for: terminal)
+                case .quickOpen(let repository):
+                    Task {
+                        guard NSApp.keyWindow === window, window.attachedSheet == nil else { return }
+                        if await terminal.quickOpen(repository, in: window) {
+                            reviewing = false
+                            terminal.requestKeyboardFocus(in: window)
+                        }
+                    }
+                }
+            }
+            return
+        }
+
         guard let entry = queuedCommand else { return }
         queuedCommand = nil
         keyboardCommands.runAfterSheet {
@@ -1200,7 +1246,8 @@ extension WorkspaceView {
     private func performWorkspaceIntent(_ intent: WorkspaceIntent, in window: NSWindow) {
         switch intent {
         case .command(.openRepository):
-            RepositorySelector.choose(for: terminal)
+            repositoryWindow = window
+            keyboardSheet = .repositories
         case .command(.refresh):
             Task { if !terminal.refreshing { await terminal.refresh() } }
         case .command(.review):
