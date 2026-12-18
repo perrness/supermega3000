@@ -396,6 +396,26 @@ struct LibraryTests {
         #expect(selection.file?.url.path == plan.id.path)
     }
 
+    @Test func keyboardReopenKeepsSearchWhenDiscoveredDocumentArrives() throws {
+        let fixture = LibraryFixture()
+        defer { fixture.cleanup() }
+        let url = try fixture.write("project/plans/plan.md")
+        let checkout = try fixture.recordedCheckout()
+        let entries = fixture.catalog.scan(checkout: checkout).entries
+        let plan = try #require(entries.first { $0.group == .notes })
+        var selection = LibrarySelection(entry: plan.id, showingEntry: true, query: "plan", category: .notes)
+        #expect(selection.openedEntry(in: []) == nil)
+        let searchesDiscoveredEntries = selection.prepareKeyboardOpen()
+        #expect(searchesDiscoveredEntries)
+        #expect(selection.openedEntry(in: entries) == nil)
+        #expect(selection.entry == plan.id && selection.query == "plan" && selection.category == .notes)
+        #expect(selection.firstResult(in: entries)?.id == plan.id)
+
+        selection.file = WorkflowMarkdown(url: url)
+        let searchesWhenManualFileIsOpen = selection.prepareKeyboardOpen()
+        #expect(!searchesWhenManualFileIsOpen, "An already opened manual Markdown file keeps document focus")
+    }
+
     @Test @MainActor func refreshHidesPreviousCheckoutAndDiscardsAnOutOfOrderScan() async throws {
         let fixture = LibraryFixture()
         defer { fixture.cleanup() }

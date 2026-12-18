@@ -4,7 +4,7 @@ struct TerminalTabBar: View {
     let terminal: TerminalController
     let session: WorkspaceSession
     @Environment(\.workspacePalette) private var palette
-    @ViewState private var closing: TerminalTab?
+    let requestClose: (WorkspaceSession, TerminalTab) -> Void
 
     private var tabs: [TerminalTab] { terminal.tabs[session.id] ?? [] }
 
@@ -16,8 +16,8 @@ struct TerminalTabBar: View {
                         if tabs.isEmpty {
                             Label("Terminal", systemImage: "terminal").padding(.horizontal, 9)
                         }
-                        ForEach(tabs) { tab in
-                            item(tab).id(tab.id)
+                        ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
+                            item(tab, index: index).id(tab.id)
                         }
                     }
                     .padding(.leading, 6)
@@ -39,20 +39,9 @@ struct TerminalTabBar: View {
         .disabled(terminal.operation != nil)
         .background { WorkspaceBanner().opacity(0.72) }
         .background(palette.base)
-        .confirmationDialog(
-            "Close \(closing?.title ?? "this tab")?",
-            isPresented: Binding(get: { closing != nil }, set: { if !$0 { closing = nil } }),
-            titleVisibility: .visible, presenting: closing
-        ) { tab in
-            Button("Close Tab", role: .destructive) {
-                Task { await terminal.changeTab(.close(tab.id), in: session) }
-            }
-        } message: { _ in
-            Text("This ends the shell and its running commands for all clients. Other tabs stay open.")
-        }
     }
 
-    private func item(_ tab: TerminalTab) -> some View {
+    private func item(_ tab: TerminalTab, index: Int) -> some View {
         let reading = terminal.reading(tab)
         let badge = reading.indicator.badge
         let label = badge.map { "\(tab.title) · \($0.title)" } ?? tab.title
@@ -72,9 +61,10 @@ struct TerminalTabBar: View {
             }
             .accessibilityAddTraits(tab.active ? .isSelected : [])
             .accessibilityLabel(label)
-            .help(label)
+            .help(index < 9 && terminal.selectedID == session.id
+                ? "\(label) (\(WorkspaceCommand.numbered(.tab, index + 1).hint))" : label)
             if tabs.count > 1 {
-                Button("Close Tab", systemImage: "xmark") { closing = tab }
+                Button("Close Tab", systemImage: "xmark") { requestClose(session, tab) }
                     .font(.caption2.weight(.medium)).labelStyle(.iconOnly)
                     .foregroundStyle(.secondary).padding(.trailing, 8)
                     .help("Close \(tab.title)…")
@@ -92,42 +82,6 @@ struct TerminalTabBar: View {
                     shape.strokeBorder(palette.accent.opacity(0.8), lineWidth: 1)
                 }
             }
-        }
-    }
-}
-
-struct TerminalCommands: Commands {
-    let terminal: TerminalController
-    @AppStorage("observeAgentCommands") private var observeAgentCommands = true
-
-    private var session: WorkspaceSession? {
-        guard let session = terminal.selected, session.program == .shell, terminal.phase == .attached,
-            terminal.operation == nil, terminal.display?.isHidden != true
-        else { return nil }
-        return session
-    }
-
-    private func cycle(_ offset: Int) {
-        guard let session, let tabs = terminal.tabs[session.id], tabs.count > 1,
-            let current = tabs.firstIndex(where: \.active)
-        else { return }
-        let next = tabs[(current + offset + tabs.count) % tabs.count]
-        Task { await terminal.changeTab(.select(next.id), in: session) }
-    }
-
-    var body: some Commands {
-        CommandMenu("Terminal") {
-            Button("New Tab") {
-                if let session { Task { await terminal.changeTab(.create, in: session) } }
-            }
-            .keyboardShortcut("t")
-            Button("Show Previous Tab") { cycle(-1) }
-                .keyboardShortcut("[", modifiers: [.command, .shift])
-            Button("Show Next Tab") { cycle(1) }
-                .keyboardShortcut("]", modifiers: [.command, .shift])
-            Divider()
-            Toggle("Track Codex and Copilot in New Sessions", isOn: $observeAgentCommands)
-                .help(AgentActivityView.privacy)
         }
     }
 }

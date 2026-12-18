@@ -3,6 +3,7 @@ import SwiftUI
 struct RepositorySelector: View {
     let terminal: TerminalController
     let project: JiraProject?
+    let choose: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -13,7 +14,7 @@ struct RepositorySelector: View {
                     Button("New Session", systemImage: "plus") {
                         Task { await terminal.startRepository() }
                     }
-                    .controlSize(.small).buttonStyle(.borderless).keyboardShortcut("n")
+                    .controlSize(.small).buttonStyle(.borderless)
                     .disabled(terminal.refreshing)
                     .help("Open a new terminal in the main checkout (⌘N)")
                 }
@@ -21,7 +22,6 @@ struct RepositorySelector: View {
             HStack {
                 if terminal.repository == nil && terminal.catalog.repositories.isEmpty {
                     Button("Choose Repository...", systemImage: "folder") { choose() }
-                        .keyboardShortcut("o")
                 } else {
                     Menu {
                         Button("Open Repository...") { choose() }
@@ -51,7 +51,7 @@ struct RepositorySelector: View {
                     Spacer(minLength: 0)
                     Button("Open Repository...", systemImage: "folder.badge.plus") { choose() }
                         .labelStyle(.iconOnly).buttonStyle(.borderless)
-                        .keyboardShortcut("o").help("Open repository (⌘O)")
+                        .help("Open repository (⌘O)")
                 }
             }
             if let repository = terminal.repository {
@@ -67,8 +67,10 @@ struct RepositorySelector: View {
         Task { await terminal.selectRepository(at: repository.url, expecting: repository) }
     }
 
-    private func choose() {
-        guard let window = NSApp.keyWindow else { return }
+    static func choose(for terminal: TerminalController) {
+        guard terminal.operation == nil, terminal.catalogLoaded,
+            let window = NSApp.keyWindow, window.attachedSheet == nil
+        else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true

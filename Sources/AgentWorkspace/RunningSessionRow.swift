@@ -1,10 +1,22 @@
 import SwiftUI
 
+struct RunningSessionLabel {
+    let session: WorkspaceSession
+    let reportingTab: TerminalTab?
+    let issueKey: String?
+
+    var program: Program { reportingTab?.agent?.program ?? session.program }
+    var name: String { session.customName ?? program.title }
+    var nameAndProgram: String { session.customName.map { "\($0) (\(program.title))" } ?? program.title }
+    var task: String? { session.task.isRepository ? nil : (issueKey ?? session.task.shortLabel) }
+}
+
 struct RunningSessionRow<Actions: View>: View {
     let session: WorkspaceSession
     let reading: AgentReading
     let reportingTab: TerminalTab?
-    private var program: Program { reportingTab?.agent?.program ?? session.program }
+    private var labels: RunningSessionLabel { RunningSessionLabel(session: session, reportingTab: reportingTab, issueKey: issueKey) }
+    private var program: Program { labels.program }
     let folder: String
     let issueKey: String?
     let branch: String?
@@ -17,8 +29,6 @@ struct RunningSessionRow<Actions: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ViewState private var hovering = false
     @ViewState private var renaming = false
-    @ViewState private var draft = ""
-    @FocusState private var naming: Bool
 
     private var symbol: String {
         switch program {
@@ -40,8 +50,8 @@ struct RunningSessionRow<Actions: View>: View {
                 if icon { Label(name, systemImage: symbol) } else { Text(verbatim: name) }
             }
             .truncationMode(.middle)
-            .accessibilityLabel(session.customName.map { "\($0) (\(program.title))" } ?? program.title)
-            .help(session.customName.map { "\($0) (\(program.title))" } ?? program.title)
+            .accessibilityLabel(labels.nameAndProgram)
+            .help(labels.nameAndProgram)
             Button("Rename Session", systemImage: "pencil", action: editName)
                 .labelStyle(.iconOnly).buttonStyle(.borderless).help("Rename Session")
                 .opacity(hovering || prominence == .increased ? 1 : 0)
@@ -57,7 +67,7 @@ struct RunningSessionRow<Actions: View>: View {
     }
 
     private var heading: some View {
-        let name = session.customName ?? program.title
+        let name = labels.name
         let short = session.customName == nil && program == .copilot ? "Copilot" : name
         return ViewThatFits(in: .horizontal) {
             heading(name)
@@ -72,40 +82,7 @@ struct RunningSessionRow<Actions: View>: View {
         .font(.callout.weight(.semibold))
     }
 
-    private func editName() {
-        draft = session.customName ?? ""
-        renaming = true
-    }
-
-    private func saveName(_ name: String) {
-        renaming = false
-        if name != (session.customName ?? "") { rename(name) }
-    }
-
-    private var nameEditor: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Session name").font(.headline)
-                Spacer()
-                Text("\(session.program.title) · \(session.id.uuidString.prefix(6))")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            TextField("Session name", text: $draft, prompt: Text(session.program.title))
-                .textFieldStyle(.roundedBorder).disableAutocorrection(true)
-                .focused($naming).onAppear { naming = true }
-                .onSubmit { saveName(draft) }
-                .onExitCommand { renaming = false }
-            HStack {
-                if session.customName != nil {
-                    Button("Use Default") { saveName("") }.buttonStyle(.borderless)
-                }
-                Spacer()
-                Button("Cancel") { renaming = false }.keyboardShortcut(.cancelAction)
-                Button("Save") { saveName(draft) }.buttonStyle(.borderedProminent)
-            }
-        }
-        .padding(14).frame(width: 300)
-    }
+    private func editName() { renaming = true }
 
     private func branchLabel(_ name: String) -> some View {
         HStack(spacing: 4) {
@@ -119,8 +96,8 @@ struct RunningSessionRow<Actions: View>: View {
 
     private func location(inlineBranch: String? = nil) -> some View {
         HStack(spacing: 5) {
-            if !session.task.isRepository {
-                Text(verbatim: issueKey ?? session.task.shortLabel)
+            if let task = labels.task {
+                Text(verbatim: task)
                     .fontWeight(.semibold).monospacedDigit()
                     .layoutPriority(2)
                 Text("·").foregroundStyle(.secondary)
@@ -212,7 +189,51 @@ struct RunningSessionRow<Actions: View>: View {
             Button("Rename Session...", systemImage: "pencil", action: editName)
             actions()
         }
-        .popover(isPresented: $renaming, arrowEdge: .trailing) { nameEditor }
+        .popover(isPresented: $renaming, arrowEdge: .trailing) {
+            SessionNameEditor(session: session, rename: rename) { renaming = false }
+        }
         .padding(.vertical, 2)
+    }
+}
+
+
+struct SessionNameEditor: View {
+    let session: WorkspaceSession
+    let rename: (String) -> Void
+    let dismiss: () -> Void
+    @ViewState private var draft = ""
+    @FocusState private var naming: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Session name").font(.headline)
+                Spacer()
+                Text("\(session.program.title) · \(session.id.uuidString.prefix(6))")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            TextField("Session name", text: $draft, prompt: Text(session.program.title))
+                .textFieldStyle(.roundedBorder).disableAutocorrection(true)
+                .focused($naming).onAppear {
+                    draft = session.customName ?? ""
+                    naming = true
+                }
+                .onSubmit { saveName(draft) }
+                .onExitCommand(perform: dismiss)
+            HStack {
+                if session.customName != nil {
+                    Button("Use Default") { saveName("") }.buttonStyle(.borderless)
+                }
+                Spacer()
+                Button("Cancel", action: dismiss).keyboardShortcut(.cancelAction)
+                Button("Save") { saveName(draft) }.buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(14).frame(width: 300)
+    }
+
+    private func saveName(_ name: String) {
+        dismiss()
+        if name != (session.customName ?? "") { rename(name) }
     }
 }

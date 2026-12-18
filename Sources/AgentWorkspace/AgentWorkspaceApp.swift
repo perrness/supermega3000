@@ -23,25 +23,29 @@ struct AgentWorkspaceApp: App {
         Window("Agent Workspace", id: "workspace") {
             WorkspaceView(
                 terminal: delegate.terminal, jira: delegate.jira, workflows: delegate.workflows,
-                reviews: delegate.reviews, keepAwake: delegate.keepAwake, theme: $theme)
+                reviews: delegate.reviews, keepAwake: delegate.keepAwake, theme: $theme,
+                keyboardCommands: delegate.keyboardCommands)
         }
         .defaultSize(width: 1120, height: 720)
         .windowResizability(.contentMinSize)
         .commands {
             SidebarCommands()
-            TerminalCommands(terminal: delegate.terminal)
+            CommandGroup(replacing: .help) {
+                Button(WorkspaceCommand.guide.title) { delegate.keyboardCommands.perform(.guide) }
+                    .workspaceShortcut(WorkspaceCommand.guide.shortcuts.first)
+            }
             CommandMenu("Themes") {
                 ThemePicker(selection: $theme)
             }
             CommandGroup(replacing: .pasteboard) {
                 Button("Cut") { delegate.edit(#selector(NSText.cut(_:)), in: NSApp.keyWindow) }
-                    .keyboardShortcut("x")
+                    .workspaceShortcut(ContextShortcut.cut)
                 Button("Copy") { delegate.edit(#selector(NSText.copy(_:)), in: NSApp.keyWindow) }
-                    .keyboardShortcut("c")
+                    .workspaceShortcut(ContextShortcut.copy)
                 Button("Paste") { delegate.edit(#selector(NSText.paste(_:)), in: NSApp.keyWindow) }
-                    .keyboardShortcut("v")
+                    .workspaceShortcut(ContextShortcut.paste)
                 Button("Select All") { delegate.edit(#selector(NSText.selectAll(_:)), in: NSApp.keyWindow) }
-                    .keyboardShortcut("a")
+                    .workspaceShortcut(ContextShortcut.selectAll)
             }
         }
     }
@@ -50,6 +54,7 @@ struct AgentWorkspaceApp: App {
 @MainActor
 final class WorkspaceDelegate: NSObject, NSApplicationDelegate {
     let terminal = TerminalController()
+    let keyboardCommands = WorkspaceCommandRouter()
     let jira = JiraController()
     let workflows = WorkflowController()
     let reviews = ReviewController()

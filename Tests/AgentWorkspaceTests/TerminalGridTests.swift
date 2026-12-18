@@ -141,6 +141,116 @@ struct TerminalGridTests {
         #expect(terminal.panes[1].phase == .attached)
     }
 
+    @Test func tabChangesKeepLaterEditorFocusAndClosingABackgroundTabKeepsTheActivePane() async throws {
+        _ = NSApplication.shared
+        let tmux = try PrivateTmux()
+        defer { tmux.cleanup() }
+        _ = try await tmux.startLegacy(.explore)
+        _ = try await tmux.startLegacy(.change)
+        let terminal = TerminalController(manager: tmux.manager)
+        defer { terminal.detachAll() }
+        await terminal.refresh()
+        terminal.resume(try #require(terminal.sessions.first))
+        terminal.setPaneCount(2)
+        let host = NSHostingView(rootView: TerminalGrid(terminal: terminal, reviewing: false, hidden: false) {
+            EmptyView()
+        })
+        let window = KeyTestWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 500),
+            styleMask: [.titled], backing: .buffered, defer: true)
+        let container = NSView(frame: window.contentLayoutRect)
+        host.frame = container.bounds
+        container.addSubview(host)
+        let editor = NSTextField(frame: CGRect(x: 10, y: 10, width: 100, height: 30))
+        let otherEditor = NSTextField(frame: CGRect(x: 120, y: 10, width: 100, height: 30))
+        container.addSubview(editor)
+        container.addSubview(otherEditor)
+        window.contentView = container
+        defer { window.contentView = nil }
+        try await waitUntil {
+            window.layoutIfNeeded()
+            host.layoutSubtreeIfNeeded()
+            return terminal.panes.allSatisfy { $0.phase == .attached }
+        }
+        await terminal.refreshActivity()
+        let firstPane = terminal.activePane
+        let session = try #require(terminal.selected)
+        let firstTab = try #require(terminal.activeTab(in: session))
+        let display = try #require(firstPane.display)
+        let other = try #require(terminal.panes.last)
+        editor.selectText(nil)
+        let fieldEditor = try #require(editor.currentEditor())
+        #expect(window.firstResponder === fieldEditor)
+
+        func changeWhileManagerIsBlocked(_ action: TabAction, during: () async throws -> Void) async throws {
+            let ready = DispatchSemaphore(value: 0)
+            let release = DispatchSemaphore(value: 0)
+            let held = Task { await tmux.manager.holdTabCommand(ready: ready, release: release) }
+            defer { release.signal() }
+            try await waitUntil { ready.wait(timeout: .now()) == .success }
+            let change = Task { await terminal.changeTab(action, in: session) }
+            do {
+                defer { release.signal() }
+                try await waitUntil { terminal.operation == .tab }
+                try await during()
+            } catch {
+                await held.value
+                await change.value
+                throw error
+            }
+            await held.value
+            await change.value
+        }
+
+        try await changeWhileManagerIsBlocked(.create) {
+            #expect(window.firstResponder === fieldEditor)
+            #expect(editor.currentEditor() === fieldEditor)
+            #expect(!terminal.allowsInteractiveInput(in: firstPane.id))
+            #expect(terminal.allowsInteractiveInput(in: other.id))
+            otherEditor.selectText(nil)
+            // AppKit reuses the same field editor for a different owner.
+            #expect(otherEditor.currentEditor() === fieldEditor)
+        }
+        #expect(otherEditor.currentEditor() === window.firstResponder)
+        let secondTab = try #require(terminal.activeTab(in: session))
+        try #require(secondTab.id != firstTab.id)
+
+        // A verified change transfers focus when the original editor still owns it.
+        await terminal.changeTab(.select(secondTab.id), in: session)
+        #expect(display.hasKeyboardFocus)
+
+        let oldInput = tmux.folder.appendingPathComponent("tab-input")
+        try tmux.command(session.socket, [
+            "send-keys", "-t", "@\(secondTab.id)", "stty raw -echo; exec /bin/cat > '\(oldInput.path)'", "Enter",
+        ])
+        try await waitUntil { FileManager.default.fileExists(atPath: oldInput.path) }
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.setString("old tab paste", forType: .string)
+        let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, characters: "a", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0))
+        try await changeWhileManagerIsBlocked(.select(firstTab.id)) {
+            #expect(display.hasKeyboardFocus)
+            display.keyDown(with: key)
+            display.pasteText(from: pasteboard)
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(try Data(contentsOf: oldInput).isEmpty)
+        }
+        #expect(try Data(contentsOf: oldInput).isEmpty)
+        #expect(terminal.activeTab(in: session)?.id == firstTab.id)
+        otherEditor.selectText(nil)
+        terminal.focus(other, keyboard: false)
+        await terminal.changeTab(.close(secondTab.id), in: session)
+        #expect(terminal.activePane === other && otherEditor.currentEditor() === window.firstResponder)
+        #expect(terminal.tabs[session.id]?.map(\.id) == [firstTab.id])
+        await terminal.changeTab(.close(firstTab.id), in: session)
+        #expect(terminal.tabs[session.id]?.map(\.id) == [firstTab.id])
+    }
+
+    private final class KeyTestWindow: NSWindow {
+        override var isKeyWindow: Bool { true }
+    }
+
     @Test func fourIndependentClientsCanMoveAndBeReplacedWithoutBroadcastingInput() async throws {
         let tmux = try PrivateTmux()
         defer { tmux.cleanup() }
@@ -292,5 +402,12 @@ struct TerminalGridTests {
         await duringStop.value
         #expect(terminal.activePane === original && terminal.phase == .attached)
         #expect(terminal.panes[1].sessionID == nil && terminal.sessions.map(\.id) == [first.id])
+    }
+}
+
+private extension SessionManager {
+    func holdTabCommand(ready: DispatchSemaphore, release: DispatchSemaphore) {
+        ready.signal()
+        _ = release.wait(timeout: .now() + .seconds(5))
     }
 }

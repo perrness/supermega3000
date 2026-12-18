@@ -54,6 +54,19 @@ struct LibrarySelection {
             ?? LibraryGroup.allCases.lazy.compactMap { group in visible.first(where: { $0.group == group }) }.first
     }
 
+    func openedEntry(in entries: [LibraryEntry]) -> LibraryEntry? {
+        guard showingEntry, let entry else { return nil }
+        return entries.first { $0.id == entry }
+    }
+
+    mutating func prepareKeyboardOpen() -> Bool {
+        // A discovered document needs a fresh scan after the inspector is recreated.
+        // Keep its selection for Return while leaving search in place as results arrive.
+        guard file?.expanded != true else { return false }
+        showingEntry = false
+        return true
+    }
+
     mutating func changeCheckout(to checkout: LibraryCheckout?) {
         if let entry, case .checkout(let previous) = entry.scope, previous != checkout {
             self.entry = nil
@@ -69,6 +82,7 @@ struct LibraryInspector: View {
     var visible = true
     var reader: any LibraryReading = LibraryCatalog()
     @Binding var selection: LibrarySelection
+    var keyboardFocusRequest: Binding<Bool> = .constant(false)
     var canChooseMarkdown: () -> Bool = { true }
 
     @Environment(\.scenePhase) private var phase
@@ -85,13 +99,9 @@ struct LibraryInspector: View {
     }
 
     private var snapshot: LibrarySnapshot? { browser.results(for: checkout) }
-    private var discovered: LibraryEntry? {
-        guard selection.showingEntry, let selected = selection.entry else { return nil }
-        return snapshot?.entries.first { $0.id == selected }
-    }
     private var document: LibraryDocument? {
         if let file = selection.file, file.expanded { return .manual(file.url, file.id) }
-        return discovered.map(LibraryDocument.entry)
+        return selection.openedEntry(in: snapshot?.entries ?? []).map(LibraryDocument.entry)
     }
     private var filtered: [LibraryEntry] { snapshot?.entries.filter { selection.matches($0) } ?? [] }
     private var searching: Bool { selection.searching }
@@ -123,6 +133,15 @@ struct LibraryInspector: View {
             while !Task.isCancelled {
                 await browser.refresh(checkout: checkout, reader: reader)
                 do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            }
+        }
+        .task(id: visible && keyboardFocusRequest.wrappedValue) {
+            guard visible, keyboardFocusRequest.wrappedValue else { return }
+            keyboardFocusRequest.wrappedValue = false
+            if selection.prepareKeyboardOpen() {
+                searchFocused = true
+            } else {
+                focusBack = true
             }
         }
         .onChange(of: checkout, initial: true) { selection.changeCheckout(to: checkout) }

@@ -78,27 +78,27 @@ struct ReviewView: View {
                 let action = viewed ? "Next unviewed change" : "Mark viewed and go to next unviewed change"
                 HStack(spacing: compact ? 4 : 6) {
                     Button("Previous file", systemImage: "chevron.left") { controller.browser.step(-1) }
-                        .keyboardShortcut(.upArrow, modifiers: [.option, .command])
+                        .workspaceShortcut(ContextShortcut.previousFile)
                         .disabled(index == 0).help("Previous file (⌥⌘↑)")
                     Text("\(index + 1) / \(browser.matches.count)").font(.caption.monospacedDigit()).fixedSize()
                     Button("Next file", systemImage: "chevron.right") { controller.browser.step(1) }
-                        .keyboardShortcut(.downArrow, modifiers: [.option, .command])
+                        .workspaceShortcut(ContextShortcut.nextFile)
                         .disabled(index + 1 == browser.matches.count).help("Next file (⌥⌘↓)")
                     Button(action, systemImage: viewed ? "arrow.right.circle" : "checkmark.circle") {
                         controller.browser.markViewedAndAdvance()
                     }
-                    .keyboardShortcut(.return, modifiers: [.shift, .command])
+                    .workspaceShortcut(ContextShortcut.markViewed)
                     .disabled(browser.viewedCount == browser.changeCount)
                     .help("\(action) (⇧⌘↩)")
                 }
                 Divider().frame(height: 16)
                 Button("Wrap lines", systemImage: "return") { wrap.toggle() }
                     .foregroundStyle(wrap ? palette.accent : Color.secondary)
-                    .keyboardShortcut("z", modifiers: .option)
+                    .workspaceShortcut(ContextShortcut.wrap)
                     .help(wrap ? "Turn off line wrapping (⌥Z)" : "Wrap long lines (⌥Z)")
                     .accessibilityValue(wrap ? "On" : "Off")
                 Button("Find in diff", systemImage: "magnifyingglass") { finding.toggle() }
-                    .keyboardShortcut("f").help("Find in displayed lines (⌘F)")
+                    .workspaceShortcut(ContextShortcut.find).help("Find in displayed lines (⌘F)")
             }
             if controller.busy {
                 ProgressView().controlSize(.small)
@@ -109,7 +109,7 @@ struct ReviewView: View {
                         await controller.refresh(visit: visit)
                     }
                 }
-                .keyboardShortcut("r").help("Refresh uncommitted changes (⌘R)")
+                .workspaceShortcut(ContextShortcut.refreshReview).help("Refresh uncommitted changes (⌘R)")
                 .disabled(context.checkout == nil)
             }
             if let totals = controller.selectedLineTotals {

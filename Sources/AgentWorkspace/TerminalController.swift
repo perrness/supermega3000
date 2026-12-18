@@ -64,6 +64,42 @@ final class TerminalController {
         }
     }
     var errorMessage: String?
+    @ObservationIgnored private var pendingFocus: TerminalFocusRequest?
+    @ObservationIgnored private var switchingTabIn: UUID?
+
+    private struct TerminalFocusRequest {
+        let paneID: UUID
+        weak var window: NSWindow?
+        weak var responder: NSResponder?
+        private weak var fieldEditorOwner: AnyObject?
+        private let hadResponder: Bool
+        private let hadFieldEditorOwner: Bool
+
+        @MainActor init(paneID: UUID, window: NSWindow) {
+            self.paneID = paneID
+            self.window = window
+            let responder = window.firstResponder
+            let owner = Self.fieldEditorOwner(of: responder)
+            self.responder = responder
+            fieldEditorOwner = owner
+            hadResponder = responder != nil
+            hadFieldEditorOwner = owner != nil
+        }
+
+        @MainActor private static func fieldEditorOwner(of responder: NSResponder?) -> AnyObject? {
+            guard let editor = responder as? NSTextView, editor.isFieldEditor else { return nil }
+            return editor.delegate
+        }
+
+        @MainActor func permitsFocus(in window: NSWindow?) -> Bool {
+            guard let window, window === self.window, window.isKeyWindow, window.attachedSheet == nil else {
+                return false
+            }
+            return (!hadResponder || responder != nil) && window.firstResponder === responder
+                && (!hadFieldEditorOwner || fieldEditorOwner != nil)
+                && Self.fieldEditorOwner(of: window.firstResponder) === fieldEditorOwner
+        }
+    }
 
     let manager: SessionManager
     private var refreshID: UUID?
@@ -508,22 +544,57 @@ final class TerminalController {
         if missingSession && !refreshing { await refresh() }
     }
 
+    func allowsInteractiveInput(in connectionID: UUID) -> Bool {
+        switchingTabIn != connectionID
+    }
+
     func changeTab(_ action: TabAction, in session: WorkspaceSession) async {
         guard operation == nil, session.program == .shell, let pane = pane(showing: session),
             pane.phase == .attached, sessions.contains(where: session.matches)
         else { return }
-        focus(pane, keyboard: false)
+        switch action {
+        case .create:
+            switchingTabIn = pane.id
+        case .select(let id):
+            guard tabs[session.id]?.contains(where: { $0.id == id }) == true else { return }
+            switchingTabIn = pane.id
+        case .close(let id):
+            guard let tabs = tabs[session.id], tabs.count > 1, tabs.contains(where: { $0.id == id })
+            else { return }
+        }
+        let display = pane.display
+        let focusRequest: TerminalFocusRequest?
+        if switchingTabIn != nil {
+            focus(pane, keyboard: false)
+            if let window = display?.window, window.attachedSheet == nil {
+                focusRequest = TerminalFocusRequest(paneID: pane.id, window: window)
+            } else {
+                focusRequest = nil
+            }
+        } else {
+            focusRequest = nil
+        }
         operation = .tab
         refreshID = nil
         activityRequest = nil
         errorMessage = nil
-        defer { operation = nil }
+        defer {
+            switchingTabIn = nil
+            operation = nil
+        }
         do {
             let snapshot = try await manager.changeTab(action, in: session)
-            guard pane.sessionID == session.id && sessions.contains(where: session.matches) else { return }
+            guard self.pane(for: pane.id) === pane, pane.phase == .attached, pane.sessionID == session.id,
+                sessions.contains(where: session.matches)
+            else { return }
             activityRequest = nil
             apply(snapshot, to: session)
-            if pane === activePane { pane.display?.focusTerminal() }
+            switchingTabIn = nil
+            if pane === activePane, pane.display === display,
+                focusRequest?.permitsFocus(in: display?.window) == true
+            {
+                display?.focusTerminal()
+            }
         } catch {
             errorMessage = error.localizedDescription
             refreshPending = true
@@ -581,7 +652,32 @@ final class TerminalController {
         if keyboard && phase == .attached { display?.focusTerminal() }
     }
 
+    func requestKeyboardFocus(in window: NSWindow?) {
+        guard let window, window.attachedSheet == nil, activePane.sessionID != nil else { return }
+        if phase == .attached, let display, !display.isHidden, display.window === window {
+            display.focusTerminal()
+        } else {
+            // Resign the preceding editor once. A later responder change cancels
+            // the pending handoff even when AppKit reuses the same field editor.
+            if window.firstResponder is NSText, !window.makeFirstResponder(nil) { return }
+            pendingFocus = TerminalFocusRequest(paneID: connectionID, window: window)
+        }
+    }
+
+    func focusWhenReady(_ display: TerminalDisplay, in pane: TerminalPane) {
+        guard pane === activePane, pane.display === display, pane.phase == .attached,
+            !display.isHidden, display.window != nil
+        else { return }
+        if let request = pendingFocus, request.paneID == pane.id {
+            pendingFocus = nil
+            if request.permitsFocus(in: display.window) { display.focusTerminal() }
+        } else {
+            display.focusTerminal(automatically: true)
+        }
+    }
+
     private func activatePane(at index: Int) {
+        pendingFocus = nil
         activeIndex = index
         // An empty or still-loading pane has no responder of its own yet.
         for pane in panes where pane !== activePane { pane.display?.releaseKeyboard() }
@@ -627,7 +723,7 @@ final class TerminalController {
 
     // Sidebar selections focus an existing pane. An explicit destination swaps
     // the two panes if the requested session is already on screen.
-    func resume(_ session: WorkspaceSession, in target: TerminalPane? = nil) {
+    func resume(_ session: WorkspaceSession, in target: TerminalPane? = nil, keyboard: Bool = true) {
         guard operation == nil, sessions.contains(where: session.matches) else { return }
         let existing = pane(showing: session)
         let destination = target ?? existing ?? openPane
@@ -637,7 +733,7 @@ final class TerminalController {
         }
         activatePane(at: index)
         show(session, at: index)
-        if phase == .attached { display?.focusTerminal() }
+        if keyboard && phase == .attached { display?.focusTerminal() }
     }
 
     private func show(_ session: WorkspaceSession, at index: Int) {

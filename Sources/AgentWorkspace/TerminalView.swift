@@ -83,9 +83,7 @@ final class TerminalDisplay: AppTerminalView {
                 guard let self else { throw LaunchError.resources }
                 try await self.render(data)
             }
-            if pane === terminal.activePane && pane.phase == .attached {
-                focusTerminal(automatically: true)
-            }
+            terminal.focusWhenReady(self, in: pane)
         }
     }
 
@@ -97,10 +95,16 @@ final class TerminalDisplay: AppTerminalView {
         guard parsed else { throw LaunchError.resources }
     }
 
+    // Gate input at the AppKit boundary. The transport must still forward
+    // Ghostty's protocol replies while tmux changes the active window.
+    private var acceptsInteractiveInput: Bool {
+        terminal?.allowsInteractiveInput(in: connectionID) == true
+    }
+
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func mouseDown(with event: NSEvent) {
-        guard !isHidden, window?.attachedSheet == nil, let terminal,
+        guard acceptsInteractiveInput, !isHidden, window?.attachedSheet == nil, let terminal,
             let pane = terminal.pane(for: connectionID), pane.phase == .attached
         else { return }
         terminal.focus(pane)
@@ -108,6 +112,7 @@ final class TerminalDisplay: AppTerminalView {
     }
 
     override func keyDown(with event: NSEvent) {
+        guard acceptsInteractiveInput else { return }
         let modifiers = event.modifierFlags.intersection([.shift, .command, .control, .option])
         if event.keyCode == 36, modifiers == .shift, !hasMarkedText(),
             let terminal, let pane = terminal.pane(for: connectionID),
@@ -118,6 +123,30 @@ final class TerminalDisplay: AppTerminalView {
             return
         }
         super.keyDown(with: event)
+    }
+
+    override func keyUp(with event: NSEvent) {
+        if acceptsInteractiveInput { super.keyUp(with: event) }
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        if acceptsInteractiveInput { super.flagsChanged(with: event) }
+    }
+
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        if acceptsInteractiveInput {
+            super.insertText(string, replacementRange: replacementRange)
+        } else {
+            unmarkText()
+        }
+    }
+
+    override func paste(_ sender: Any?) {
+        if acceptsInteractiveInput { super.paste(sender) }
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        acceptsInteractiveInput && super.performDragOperation(sender)
     }
 
     var hasKeyboardFocus: Bool { window?.firstResponder === self }
@@ -138,19 +167,21 @@ final class TerminalDisplay: AppTerminalView {
     }
 
     func focusTerminal(automatically: Bool = false) {
-        guard !isHidden, let window, window.attachedSheet == nil,
+        guard acceptsInteractiveInput, !isHidden, let window, window.attachedSheet == nil,
             !automatically || !(window.firstResponder is NSText)
         else { return }
         acquireProgrammaticFocus()
     }
 
     func pasteText(from pasteboard: NSPasteboard = .general) {
-        guard let text = pasteboard.string(forType: .string), acquireProgrammaticFocus() else { return }
+        guard acceptsInteractiveInput, let text = pasteboard.string(forType: .string), acquireProgrammaticFocus()
+        else { return }
         pasteWithProtection(text: text)
     }
 
     func insertReviewReference(_ text: String) -> Bool {
-        guard !isHidden, window?.attachedSheet == nil, acquireProgrammaticFocus() else { return false }
+        guard acceptsInteractiveInput, !isHidden, window?.attachedSheet == nil, acquireProgrammaticFocus()
+        else { return false }
         return paste(text: text)
     }
 }
@@ -204,8 +235,8 @@ struct TerminalView: NSViewRepresentable {
         view.theme = theme
         guard view.isHidden != hidden else { return }
         view.show(!hidden)
-        if !hidden, connectionID == terminal.connectionID, terminal.phase == .attached {
-            view.focusTerminal(automatically: true)
+        if !hidden, let pane = terminal.pane(for: connectionID) {
+            terminal.focusWhenReady(view, in: pane)
         }
     }
 

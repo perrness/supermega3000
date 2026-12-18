@@ -65,7 +65,7 @@ struct ReviewDiffView: View {
             if chat != nil {
                 Button("Add to Chat", systemImage: "text.bubble") { insert(selection, in: diff) }
                     .buttonStyle(.borderedProminent).disabled(selection.isEmpty)
-                    .keyboardShortcut("l")
+                    .workspaceShortcut(ContextShortcut.insertReference)
                     .help("Insert the selected paths and line numbers in the current prompt without submitting (⌘L)")
                     .fixedSize()
             }
@@ -119,9 +119,9 @@ private struct ReviewFindBar: View {
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
             Button("Previous match", systemImage: "chevron.up") { select(index - 1) }
-                .keyboardShortcut("g", modifiers: [.command, .shift]).disabled(matches.isEmpty)
+                .workspaceShortcut(ContextShortcut.previousMatch).disabled(matches.isEmpty)
             Button("Next match", systemImage: "chevron.down") { select(index + 1) }
-                .keyboardShortcut("g").disabled(matches.isEmpty)
+                .workspaceShortcut(ContextShortcut.nextMatch).disabled(matches.isEmpty)
             Button("Close find", systemImage: "xmark", action: close).buttonStyle(.borderless)
         }
         .labelStyle(.iconOnly).controlSize(.small).padding(8)

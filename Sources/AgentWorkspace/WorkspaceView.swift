@@ -24,20 +24,36 @@ struct WorkspaceView: View {
         var verb: String { restart ? "Restart" : "Stop" }
     }
 
+    private enum KeyboardSheet: String, Identifiable {
+        case commands, guide
+        var id: Self { self }
+    }
+    private struct TabConfirmation {
+        let session: WorkspaceSession
+        let tab: TerminalTab
+        let paneID: UUID
+    }
+
     @Bindable var terminal: TerminalController
     let jira: JiraController
     let workflows: WorkflowController
     let reviews: ReviewController
     let keepAwake: KeepAwakeController
     @Binding var theme: WorkspaceTheme
+    let keyboardCommands: WorkspaceCommandRouter
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var appearance
     @Environment(\.animateWorkspace) private var animate
     private var palette: WorkspaceTheme.Palette { theme.palette(for: appearance) }
     @ViewState private var confirmation: Confirmation?
+    @ViewState private var closingTab: TabConfirmation?
+    @ViewState private var renamingSession: WorkspaceSession?
+    @ViewState private var keyboardSheet: KeyboardSheet?
+    @ViewState private var queuedCommand: WorkspaceCommandEntry?
     @ViewState private var showIssue = false
     @ViewState private var toolbarWidth = ToolbarWidth.regular
     @ViewState private var showLibrary = false
+    @ViewState private var libraryFocusTarget: Selection?
     @ViewState private var librarySelections: [Selection: LibrarySelection] = [:]
     @ViewState private var reviewing = false
     @ViewState private var showReviewSession = true
@@ -88,6 +104,10 @@ struct WorkspaceView: View {
     }
 
     var body: some View {
+        sessionConfirmation(on: tabConfirmation(on: keyboardPresentation))
+    }
+
+    private var navigationSplit: some View {
         NavigationSplitView(columnVisibility: reviewing ? $reviewColumns : $columns) {
             Group {
                 if reviewing, terminal.reviewContext.checkout != nil {
@@ -104,7 +124,7 @@ struct WorkspaceView: View {
             .toolbar {
                 if !reviewing {
                     Button("Refresh Sessions", systemImage: "arrow.clockwise") { Task { await terminal.refresh() } }
-                        .keyboardShortcut("r")
+                        .workspaceShortcut(WorkspaceCommand.refresh.shortcuts.first)
                         .disabled(terminal.refreshing || terminal.operation != nil)
                 }
             }
@@ -137,6 +157,10 @@ struct WorkspaceView: View {
                 }
             }
         }
+    }
+
+    private var workspace: some View {
+        navigationSplit
         .background { palette.base.ignoresSafeArea() }
         .toolbarBackground(palette.banner, for: .windowToolbar)
         .toolbarBackground(.visible, for: .windowToolbar)
@@ -163,6 +187,7 @@ struct WorkspaceView: View {
             terminal.observeAgentCommands = enabled
         }
         .onChange(of: terminal.selectedID) {
+            if libraryFocusTarget != selection.wrappedValue { libraryFocusTarget = nil }
             showGit = false
             showIssue = false
         }
@@ -177,6 +202,7 @@ struct WorkspaceView: View {
             }
         }
         .onChange(of: terminal.task, initial: true) { _, task in
+            if libraryFocusTarget != selection.wrappedValue { libraryFocusTarget = nil }
             showGit = false
             showIssue = false
             jira.select(task)
@@ -189,7 +215,59 @@ struct WorkspaceView: View {
                 Task { await workflows.refreshTasks() }
             }
         }
-        .confirmationDialog(
+    }
+
+    private var keyboardPresentation: some View {
+        workspace
+        .background {
+            WorkspaceCommandConnection(router: keyboardCommands, commands: commandAvailability) { command in
+                guard let intent = resolve(command) else { return }
+                perform(intent)
+            }
+        }
+        .sheet(item: $renamingSession) { session in
+            SessionNameEditor(session: session) { name in
+                Task { await terminal.rename(session, to: name) }
+            } dismiss: {
+                renamingSession = nil
+            }
+        }
+        .sheet(item: $keyboardSheet, onDismiss: dispatchQueuedCommand) { sheet in
+            switch sheet {
+            case .commands:
+                WorkspaceCommandSheet(entries: commandEntries) { entry in
+                    queuedCommand = entry
+                    keyboardSheet = nil
+                } dismiss: {
+                    keyboardSheet = nil
+                }
+            case .guide:
+                WorkspaceShortcutGuide { keyboardSheet = nil }
+            }
+        }
+    }
+
+    private func tabConfirmation<V: View>(on view: V) -> some View {
+        view.confirmationDialog(
+            "Close \(closingTab?.tab.title ?? "this tab")?",
+            isPresented: Binding(get: { closingTab != nil }, set: { if !$0 { closingTab = nil } }),
+            titleVisibility: .visible, presenting: closingTab
+        ) { target in
+            Button("Close Tab", role: .destructive) {
+                Task {
+                    guard terminal.pane(showing: target.session)?.id == target.paneID else { return }
+                    await terminal.changeTab(.close(target.tab.id), in: target.session)
+                }
+            }
+        } message: { target in
+            let session = target.session
+            let name = "\(session.displayName) · \(session.directory.lastPathComponent) · \(session.id.uuidString.prefix(6))"
+            Text("This ends the shell and its running commands in \(name) for all clients. Other tabs stay open.")
+        }
+    }
+
+    private func sessionConfirmation<V: View>(on view: V) -> some View {
+        view.confirmationDialog(
             "\(confirmation?.verb ?? "End") this session?",
             isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
             titleVisibility: .visible, presenting: confirmation
@@ -236,7 +314,10 @@ struct WorkspaceView: View {
         return LibraryInspector(
             controller: workflows, checkout: terminal.reviewContext.checkout.map(LibraryCheckout.init),
             initialFolder: terminal.selected?.directory ?? terminal.directory, visible: !reviewing,
-            selection: library
+            selection: library,
+            keyboardFocusRequest: Binding(
+                get: { libraryFocusTarget == context && selection.wrappedValue == context },
+                set: { if !$0 && libraryFocusTarget == context { libraryFocusTarget = nil } })
         ) {
             terminal.task == task && terminal.selectedID == sessionID
         }
@@ -252,7 +333,9 @@ struct WorkspaceView: View {
     private var sessionSidebar: some View {
         let queue = sidebarTasks
         return VStack(spacing: 0) {
-            RepositorySelector(terminal: terminal, project: issue?.project)
+            RepositorySelector(terminal: terminal, project: issue?.project) {
+                RepositorySelector.choose(for: terminal)
+            }
             Divider()
             ScrollViewReader { sidebar in
                 tasks(queue)
@@ -309,7 +392,7 @@ struct WorkspaceView: View {
                 launchHeader(width: width)
             }
             if let error = terminal.errorMessage { errorBar(error) }
-            TerminalGrid(terminal: terminal, reviewing: reviewing, hidden: hidden) {
+            TerminalGrid(terminal: terminal, reviewing: reviewing, hidden: hidden, requestCloseTab: requestCloseTab) {
                 if issue != nil || githubIssue != nil, terminal.operation == nil {
                     issueDetails
                 } else {
@@ -335,10 +418,7 @@ struct WorkspaceView: View {
                 Spacer(minLength: 0)
             }
             HStack(spacing: 10) {
-                Button("Git options", systemImage: "arrow.triangle.branch") {
-                    showGit.toggle()
-                    if !showGit && terminal.launchWorkspace == nil { terminal.launchMode = .current }
-                }
+                Button("Git options", systemImage: "arrow.triangle.branch") { toggleGitOptions() }
                 .labelStyle(.iconOnly).buttonStyle(.borderless)
                 .foregroundStyle(showGit ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                 .help(showGit ? "Hide Git options and clear pending branch changes" : "Show Git options")
@@ -346,7 +426,7 @@ struct WorkspaceView: View {
                     Task { await terminal.start(request) }
                 }
                 .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.return, modifiers: .command)
+                .workspaceShortcut(WorkspaceCommand.launch.shortcuts.first)
                 .disabled(!terminal.canStart || request == nil)
             }
             .fixedSize()
@@ -416,6 +496,10 @@ struct WorkspaceView: View {
 
     private func restore(_ task: WorkspaceTask) {
         hiddenTasks.restore(task)
+        reveal(task)
+    }
+
+    private func reveal(_ task: WorkspaceTask) {
         let source = task.source
         if let assignment = jira.assignedIssues.first(where: { $0.id == source }) {
             if let status = jira.status, status != assignment.status { jira.status = nil }
@@ -509,7 +593,7 @@ struct WorkspaceView: View {
         // Searching the task lists should not hide a known issue key on a running session.
         let loadedIssues = github.repository == terminal.repository ? github.page?.issues ?? [] : []
         return Section {
-            ForEach(terminal.sessions) { session in
+            ForEach(Array(terminal.sessions.enumerated()), id: \.element.id) { index, session in
                 let tree = terminal.catalog.workspace(for: session)
                 RunningSessionRow(
                     session: session, reading: terminal.reading(session),
@@ -537,6 +621,7 @@ struct WorkspaceView: View {
                 }
                 .listRowInsets(EdgeInsets(top: 2, leading: 1, bottom: 2, trailing: 1))
                 .tag(Selection.session(session.id))
+                .help(index < 9 ? WorkspaceCommand.numbered(.session, index + 1).hint : "")
             }
         } header: {
             HStack(spacing: 5) {
@@ -611,7 +696,7 @@ struct WorkspaceView: View {
                 }
                 .labelStyle(.titleAndIcon)
             }
-            Button("Back to Terminal", systemImage: "terminal") { reviewing = false }
+            Button("Back to Terminal", systemImage: "terminal") { toggleReview() }
                 .labelStyle(.titleAndIcon)
         } else {
             Button(
@@ -620,7 +705,6 @@ struct WorkspaceView: View {
             ) {
                 terminal.toggleSplit()
             }
-            .keyboardShortcut("d")
             .labelStyle(ToolbarLabel(compact: terminal.isSplit && toolbarWidth == .narrow))
             .help(terminal.isSplit ? "Show only the selected terminal (⌘D)" : "Show up to four sessions (⌘D)")
             .disabled(terminal.operation != nil)
@@ -636,13 +720,13 @@ struct WorkspaceView: View {
                 .help("Number of terminal panes")
                 .disabled(terminal.operation != nil)
             }
-            Button("Library", systemImage: "sidebar.right") { showLibrary.toggle() }
-                .labelStyle(toolbarLabel).help("Browse agent files and project notes, or open Markdown")
-            Button("Review", systemImage: "doc.text.magnifyingglass") {
-                showReviewSession = true
-                reviewing = true
+            Button("Library", systemImage: "sidebar.right") {
+                libraryFocusTarget = nil
+                showLibrary.toggle()
             }
-            .labelStyle(toolbarLabel).help("Review uncommitted work in the current checkout")
+                .labelStyle(toolbarLabel).help("Browse agent files and project notes, or open Markdown (⇧⌘I)")
+            Button("Review", systemImage: "doc.text.magnifyingglass") { toggleReview() }
+                .labelStyle(toolbarLabel).help("Review uncommitted work in the current checkout (⇧⌘R)")
         }
         KeepAwakeMenu(controller: keepAwake, compact: toolbarLabel.compact)
         Menu {
@@ -671,7 +755,7 @@ struct WorkspaceView: View {
         if showsResume {
             Button("Resume", systemImage: "play.fill") { terminal.resume(session) }
                 .labelStyle(ToolbarLabel(compact: toolbarWidth == .narrow))
-                .keyboardShortcut(.return, modifiers: .command)
+                .workspaceShortcut(WorkspaceCommand.resume.shortcuts.first)
                 .help("Resume the selected terminal (⌘Return)")
                 .disabled(terminal.operation != nil)
         }
@@ -791,10 +875,7 @@ struct WorkspaceView: View {
     @ViewBuilder private func sessionActions(_ session: WorkspaceSession) -> some View {
         Button("Open in Ghostty.app") { Task { await terminal.openInGhostty(session) } }
             .disabled(terminal.operation != nil)
-        Button("Copy Attach Command") {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(session.attachCommand, forType: .string)
-        }
+        Button("Copy Attach Command") { copyAttachCommand(session) }
         .help("Use in another terminal while the tmux session exists")
     }
 
@@ -808,4 +889,327 @@ struct WorkspaceView: View {
         .padding(12)
         .background(.orange.opacity(0.12))
     }
+}
+
+extension WorkspaceView {
+    private var commandAvailability: WorkspaceCommandRouter.Availability {
+        let menuCommands = WorkspaceCommand.actions + [.palette]
+            + WorkspaceCommand.Kind.allCases.flatMap(WorkspaceCommand.navigation)
+        let available = keyboardSheet == nil && confirmation == nil && closingTab == nil && deletion == nil && renamingSession == nil
+            ? Set(menuCommands.filter { resolve($0) != nil }) : []
+        return WorkspaceCommandRouter.Availability(
+            commands: available,
+            titles: Dictionary(uniqueKeysWithValues: available.map { ($0, commandTitle($0)) }))
+    }
+
+    private var commandEntries: [WorkspaceCommandEntry] {
+        let actions = WorkspaceCommand.actions + WorkspaceCommand.Kind.allCases.flatMap {
+            [WorkspaceCommand.cycle($0, .previous), .cycle($0, .next)]
+        }
+        var entries = actions.compactMap { command -> WorkspaceCommandEntry? in
+            guard let intent = resolve(command) else { return nil }
+            let detail: String
+            switch intent {
+            case .sessionAction(_, let id, _), .closeTab(let id, _, _):
+                detail = terminal.sessions.first(where: { $0.id == id }).map(sessionDetail) ?? ""
+            case .repositorySession:
+                detail = terminal.repository?.path ?? ""
+            case .paneAction(_, let id), .pane(let id):
+                detail = terminal.pane(for: id).map(paneDetail) ?? ""
+            default:
+                detail = ""
+            }
+            let hint = reviewing && (command == .refresh || command == .resume) ? "" : command.hint
+            return WorkspaceCommandEntry(id: .command(command), intent: intent, title: commandTitle(command),
+                detail: detail, shortcut: hint)
+        }
+        guard terminal.operation == nil else { return entries }
+        if let session = tabSession {
+            for (index, tab) in (terminal.tabs[session.id] ?? []).enumerated() {
+                entries.append(WorkspaceCommandEntry(id: .tab(session.id, tab.id),
+                    intent: .tab(session: session.id, id: tab.id, pane: terminal.connectionID),
+                    title: "Go to Tab · \(tab.title)", detail: sessionDetail(session),
+                    shortcut: index < 9 ? WorkspaceCommand.numbered(.tab, index + 1).hint : ""))
+            }
+        }
+        for (index, session) in terminal.sessions.enumerated() {
+            entries.append(.sessionDestination(sessionLabels(session),
+                branch: terminal.sessionBranches[session.id], position: index + 1))
+        }
+        if terminal.isSplit && !reviewing {
+            for (index, pane) in terminal.panes.enumerated() {
+                entries.append(WorkspaceCommandEntry(id: .pane(pane.id), intent: .pane(pane.id),
+                    title: "Focus Pane \(index + 1)", detail: paneDetail(pane),
+                    shortcut: WorkspaceCommand.numbered(.pane, index + 1).hint))
+            }
+        }
+        let tasks = SidebarTasks(terminal: terminal, jira: jira, github: github, savedTasks: workflows.savedTasks,
+            hiddenTasks: hiddenTasks, fullSource: true)
+        for row in tasks.available {
+            let title = row.task.isIssue ? "\(row.key) · \(row.title)" : row.title
+            let detail = row.task.isIssue ? "\(row.task.issueSource) issue" : "Task · \(row.key)"
+            entries.append(WorkspaceCommandEntry(id: .task(row.task), intent: .task(row.task),
+                title: title, detail: [detail, row.status].compactMap { $0 }.joined(separator: " · ")))
+        }
+        return entries
+    }
+
+    private func sessionLabels(_ session: WorkspaceSession) -> RunningSessionLabel {
+        let loadedIssues = github.repository == terminal.repository ? github.page?.issues ?? [] : []
+        return RunningSessionLabel(session: session, reportingTab: terminal.reportingTab(in: session),
+            issueKey: session.task.issueKey(jira: jira.assignedIssues, github: loadedIssues))
+    }
+
+    private func sessionDetail(_ session: WorkspaceSession) -> String {
+        [sessionLabels(session).task, session.directory.path, terminal.sessionBranches[session.id],
+            String(session.id.uuidString.prefix(6))].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    private func paneDetail(_ pane: TerminalPane) -> String {
+        guard let session = terminal.session(in: pane) else { return "Empty pane" }
+        return "\(session.nameAndProgram) · \(session.directory.lastPathComponent)"
+    }
+
+    private func commandTitle(_ command: WorkspaceCommand) -> String {
+        switch command {
+        case .review: reviewing ? "Back to Terminal" : "Open Review"
+        case .reviewPanel: showReviewSession ? "Hide Review Session Panel" : "Show Review Session Panel"
+        case .library: showLibrary && !reviewing ? "Hide Library" : "Open Library"
+        case .split: terminal.isSplit ? "Show Single Terminal" : "Split Terminals"
+        case .gitOptions: showGit ? "Hide Git Options" : "Show Git Options"
+        case .issueDetails: showIssue ? "Hide Issue Details" : "Show Issue Details"
+        default: command.title
+        }
+    }
+
+    private var tabSession: WorkspaceSession? {
+        guard let session = terminal.selected, session.program == .shell, terminal.phase == .attached,
+            !terminal.needsReload, !reviewing || showReviewSession
+        else { return nil }
+        return session
+    }
+
+    func resolve(_ command: WorkspaceCommand) -> WorkspaceIntent? {
+        switch command {
+        case .palette, .guide, .keepAwake: return .command(command)
+        default: break
+        }
+        guard terminal.operation == nil else { return nil }
+        let paneID = terminal.connectionID
+        let session = terminal.selected
+        switch command {
+        case .palette, .guide, .keepAwake:
+            return nil
+        case .openRepository:
+            return terminal.catalogLoaded ? .command(command) : nil
+        case .newSession:
+            guard let repository = terminal.repositoryTask, terminal.catalogLoaded, !terminal.refreshing else {
+                return nil
+            }
+            return .repositorySession(repository)
+        case .launch:
+            guard !reviewing, terminal.canStart, let request = terminal.launchRequest(suggestedName: suggestedName)
+            else { return nil }
+            return .launch(request)
+        case .refresh:
+            return !terminal.refreshing ? .command(command) : nil
+        case .gitOptions:
+            return !reviewing && session == nil ? .taskAction(command, terminal.task, pane: paneID) : nil
+        case .resume, .detach, .stop, .restart, .newTab, .rename, .copyAttach, .ghostty, .issueDetails:
+            guard let session else { return nil }
+            switch command {
+            case .resume: guard showsResume else { return nil }
+            case .detach: guard terminal.phase == .attached else { return nil }
+            case .stop, .rename, .copyAttach, .ghostty: break
+            case .issueDetails: guard !reviewing && (issue != nil || githubIssue != nil) else { return nil }
+            case .restart: guard terminal.canLaunch else { return nil }
+            case .newTab: guard tabSession != nil else { return nil }
+            default: return nil
+            }
+            return .sessionAction(command, session.id, pane: paneID)
+        case .closeTab:
+            guard let session = tabSession, (terminal.tabs[session.id]?.count ?? 0) > 1,
+                let tab = terminal.activeTab(in: session)
+            else { return nil }
+            return .closeTab(session: session.id, id: tab.id, pane: paneID)
+        case .focus:
+            return terminal.phase == .attached || terminal.phase == .connecting ? .paneAction(command, paneID) : nil
+        case .split:
+            return !reviewing ? .paneAction(command, paneID) : nil
+        case .paneCount(let count):
+            return !reviewing && (!terminal.isSplit || count != terminal.panes.count) ? .paneAction(command, paneID) : nil
+        case .closePane:
+            return !reviewing && terminal.isSplit ? .paneAction(command, paneID) : nil
+        case .review, .library:
+            return .command(command)
+        case .reviewPanel:
+            return reviewing && session != nil ? .paneAction(command, paneID) : nil
+        case .numbered(let kind, let number):
+            return navigation(kind, pick: { items, _ in
+                items.indices.contains(number - 1) ? items[number - 1] : nil
+            })
+        case .cycle(let kind, let direction):
+            return navigation(kind, pick: { items, current in
+                guard items.count > 1 || current == nil else { return nil }
+                return direction.item(in: items, current: current)
+            })
+        }
+    }
+
+    private func navigation(
+        _ kind: WorkspaceCommand.Kind, pick: ([WorkspaceIntent], Int?) -> WorkspaceIntent?
+    ) -> WorkspaceIntent? {
+        switch kind {
+        case .tab:
+            guard let session = tabSession, let tabs = terminal.tabs[session.id] else { return nil }
+            return pick(tabs.map { .tab(session: session.id, id: $0.id, pane: terminal.connectionID) },
+                tabs.firstIndex(where: \.active))
+        case .session:
+            return pick(terminal.sessions.map { .session($0.id) },
+                terminal.sessions.firstIndex { $0.id == terminal.selectedID })
+        case .pane:
+            guard terminal.isSplit, !reviewing else { return nil }
+            return pick(terminal.panes.map { .pane($0.id) }, terminal.activeIndex)
+        }
+    }
+
+    private func dispatchQueuedCommand() {
+        guard let entry = queuedCommand else { return }
+        queuedCommand = nil
+        keyboardCommands.runAfterSheet {
+            guard let current = WorkspaceCommandEntry.current(entry, in: commandEntries) else { return }
+            perform(current.intent)
+        }
+    }
+
+    private func perform(_ intent: WorkspaceIntent) {
+        guard confirmation == nil, closingTab == nil, deletion == nil, renamingSession == nil, keyboardSheet == nil,
+            let window = NSApp.keyWindow, window.sheetParent == nil, window.attachedSheet == nil
+        else { return }
+        switch intent {
+        case .command(.palette):
+            keyboardSheet = .commands
+        case .command(.guide):
+            keyboardSheet = .guide
+        case .command(.keepAwake(let choice)):
+            keepAwake.select(choice)
+        default:
+            guard terminal.operation == nil else { return }
+            performWorkspaceIntent(intent, in: window)
+        }
+    }
+
+    private func performWorkspaceIntent(_ intent: WorkspaceIntent, in window: NSWindow) {
+        switch intent {
+        case .command(.openRepository):
+            RepositorySelector.choose(for: terminal)
+        case .command(.refresh):
+            Task { if !terminal.refreshing { await terminal.refresh() } }
+        case .command(.review):
+            toggleReview()
+        case .command(.library):
+            toggleLibrary(in: window)
+        case .command:
+            break
+        case .repositorySession(let task):
+            reviewing = false
+            Task { if terminal.repositoryTask == task { await terminal.startRepository() } }
+        case .launch(let request):
+            Task { await terminal.start(request) }
+        case .session(let id), .sessionAction(.resume, let id, _):
+            guard let session = terminal.sessions.first(where: { $0.id == id }) else { return }
+            if reviewing { showReviewSession = true }
+            terminal.resume(session, keyboard: false)
+            terminal.requestKeyboardFocus(in: window)
+        case .sessionAction(let command, let id, let paneID):
+            guard terminal.connectionID == paneID, let session = terminal.selected, session.id == id else { return }
+            switch command {
+            case .newTab:
+                Task {
+                    guard terminal.connectionID == paneID, tabSession?.id == id else { return }
+                    await terminal.changeTab(.create, in: session)
+                }
+            case .detach: terminal.detach()
+            case .issueDetails: showIssue.toggle()
+            case .rename: renamingSession = session
+            case .copyAttach: copyAttachCommand(session)
+            case .ghostty: Task { await terminal.openInGhostty(session) }
+            case .stop, .restart: confirmation = Confirmation(session: session, restart: command == .restart)
+            default: break
+            }
+        case .task(let task):
+            reviewing = false
+            terminal.select(task)
+            reveal(task)
+            jira.select(task)
+        case .taskAction(.gitOptions, let task, let paneID):
+            guard terminal.connectionID == paneID, terminal.task == task, terminal.selected == nil else { return }
+            toggleGitOptions()
+        case .taskAction:
+            break
+        case .pane(let id):
+            guard !reviewing, terminal.isSplit, let pane = terminal.pane(for: id) else { return }
+            terminal.focus(pane, keyboard: false)
+            terminal.requestKeyboardFocus(in: window)
+        case .paneAction(let command, let id):
+            guard terminal.connectionID == id else { return }
+            switch command {
+            case .focus:
+                if reviewing { showReviewSession = true }
+                terminal.requestKeyboardFocus(in: window)
+            case .split: terminal.toggleSplit()
+            case .paneCount(let count): terminal.setPaneCount(count)
+            case .closePane: terminal.closePane(terminal.activePane)
+            case .reviewPanel: showReviewSession.toggle()
+            default: break
+            }
+        case .tab(let sessionID, let tabID, let paneID):
+            Task {
+                guard terminal.connectionID == paneID, let session = tabSession, session.id == sessionID else {
+                    return
+                }
+                await terminal.changeTab(.select(tabID), in: session)
+            }
+        case .closeTab(let sessionID, let tabID, let paneID):
+            guard terminal.connectionID == paneID, let session = tabSession, session.id == sessionID,
+                let tab = terminal.tabs[sessionID]?.first(where: { $0.id == tabID })
+            else { return }
+            requestCloseTab(session, tab)
+        }
+    }
+
+    private func requestCloseTab(_ session: WorkspaceSession, _ tab: TerminalTab) {
+        guard terminal.operation == nil, let pane = terminal.pane(showing: session), pane.phase == .attached,
+            let tabs = terminal.tabs[session.id], tabs.count > 1, tabs.contains(where: { $0.id == tab.id })
+        else { return }
+        closingTab = TabConfirmation(session: session, tab: tab, paneID: pane.id)
+    }
+
+    private func toggleReview() {
+        if !reviewing { showReviewSession = true }
+        reviewing.toggle()
+    }
+
+    private func toggleLibrary(in window: NSWindow) {
+        if showLibrary && !reviewing {
+            libraryFocusTarget = nil
+            showLibrary = false
+            terminal.requestKeyboardFocus(in: window)
+        } else {
+            reviewing = false
+            showLibrary = true
+            libraryFocusTarget = selection.wrappedValue
+        }
+    }
+
+    private func toggleGitOptions() {
+        showGit.toggle()
+        if !showGit && terminal.launchWorkspace == nil { terminal.launchMode = .current }
+    }
+
+    private func copyAttachCommand(_ session: WorkspaceSession) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(session.attachCommand, forType: .string)
+    }
+
 }

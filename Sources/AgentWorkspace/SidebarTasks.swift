@@ -91,14 +91,17 @@ struct SidebarTasks {
     let saved: [Row]
     let hidden: [Row]
 
+    var available: [Row] { assignments.rows + issues.rows + local + worktrees + saved }
+
     @MainActor
     init(
         terminal: TerminalController, jira: JiraController, github: GitHubIssues, savedTasks: [WorkspaceTask],
-        hiddenTasks: HiddenTasks, allJira: Bool = false, allGitHub: Bool = false
+        hiddenTasks: HiddenTasks, allJira: Bool = false, allGitHub: Bool = false, fullSource: Bool = false
     ) {
         let repository = terminal.repositoryTask
         let currentGitHub = github.repository == terminal.repository
-        let githubMatches = currentGitHub ? github.visible : []
+        let githubMatches = currentGitHub ? (fullSource ? github.page?.issues ?? [] : github.visible) : []
+        let jiraMatches = fullSource ? jira.assignedIssues : jira.visibleIssues
         func assignment(_ issue: JiraIssue) -> Row {
             Row(task: issue.id.scoped(to: repository), key: issue.key, title: issue.summary, status: issue.status)
         }
@@ -106,11 +109,11 @@ struct SidebarTasks {
             Row(task: issue.id.scoped(to: repository), key: issue.key, title: issue.title, status: "Open")
         }
         assignments = Issues(
-            jira.visibleIssues, hidden: hiddenTasks, selected: terminal.task,
-            expanded: allJira || !jira.query.isEmpty, row: assignment)
+            jiraMatches, hidden: hiddenTasks, selected: terminal.task,
+            expanded: fullSource || allJira || !jira.query.isEmpty, row: assignment)
         issues = Issues(
             githubMatches, hidden: hiddenTasks, selected: terminal.task,
-            expanded: allGitHub || !github.query.isEmpty, row: githubRow)
+            expanded: fullSource || allGitHub || !github.query.isEmpty, row: githubRow)
 
         // Keep Restore available even while search or status filters are active.
         var hiddenRows = jira.assignedIssues.filter { hiddenTasks.contains($0.id) }.map(assignment)
@@ -142,7 +145,7 @@ struct SidebarTasks {
         }
         local = tasks.filter(include)
         func label(_ task: WorkspaceTask) -> String {
-            task.sidebarLabel(jira: jira.visibleIssues, github: githubMatches)
+            task.sidebarLabel(jira: jiraMatches, github: githubMatches)
         }
         worktrees = terminal.catalog.worktrees.compactMap { tree in
             guard tree.repository == terminal.repository else { return nil }

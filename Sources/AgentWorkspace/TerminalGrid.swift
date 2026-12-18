@@ -6,6 +6,7 @@ struct TerminalGrid<Launch: View>: View {
     let terminal: TerminalController
     let reviewing: Bool
     let hidden: Bool
+    var requestCloseTab: (WorkspaceSession, TerminalTab) -> Void = { _, _ in }
     @ViewBuilder let launch: () -> Launch
     @ViewState private var column: CGFloat = 0.5
     @ViewState private var row: CGFloat = 0.5
@@ -26,7 +27,7 @@ struct TerminalGrid<Launch: View>: View {
                             Divider()
                         }
                         if let session, session.program == .shell, pane.phase == .attached {
-                            TerminalTabBar(terminal: terminal, session: session)
+                            TerminalTabBar(terminal: terminal, session: session, requestClose: requestCloseTab)
                             Divider()
                         }
                         ZStack {
@@ -187,7 +188,8 @@ private struct PaneHeader: View {
             }
             .buttonStyle(.plain)
             .disabled(terminal.operation != nil && pane.phase != .attached)
-            .help(session.map { "\($0.nameAndProgram) · \($0.directory.path)" } ?? "Select this pane")
+            .help((session.map { "\($0.nameAndProgram) · \($0.directory.path)" } ?? "Select this pane")
+                + " (\(WorkspaceCommand.numbered(.pane, index + 1).hint))")
             .accessibilityLabel("Pane \(index + 1), \(session?.nameAndProgram ?? "Empty")")
             .accessibilityValue(indicator.badge?.title ?? "")
             .accessibilityAddTraits(active ? .isSelected : [])

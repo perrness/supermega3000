@@ -117,10 +117,10 @@ struct SidebarTasksTests {
         let task = terminal.contextualTask(issues[0].id)
         let other = terminal.contextualTask(issues[1].id)
         let saved = [task, other, terminal.contextualTask(.change)]
-        func queue(all: Bool = false) -> SidebarTasks {
+        func queue(all: Bool = false, fullSource: Bool = false) -> SidebarTasks {
             SidebarTasks(
                 terminal: terminal, jira: jira, github: github, savedTasks: saved, hiddenTasks: hidden,
-                allGitHub: all)
+                allGitHub: all, fullSource: fullSource)
         }
         terminal.select(issues[5].id)
         #expect(queue().issues.rows.map(\.key) == ["#1", "#2", "#3", "#6"])
@@ -137,6 +137,11 @@ struct SidebarTasksTests {
         #expect(queue().worktrees.isEmpty && queue().saved.isEmpty)
         github.query = "#1"
         #expect(queue().issues.rows.isEmpty && github.visible.count == 1)
+        let searchable = queue(fullSource: true)
+        #expect(searchable.issues.rows.map(\.key) == ["#3", "#4", "#5"])
+        #expect(searchable.available.filter { $0.task.isIssue }.count == 3)
+        #expect(searchable.available.allSatisfy { $0.task.repositoryID == terminal.repositoryTask?.id })
+        #expect(github.query == "#1")
         #expect(queue().hidden.map(\.key) == ["#1", "#2", "#6", "LOCAL-03"])
         await github.refresh(terminal.repository, more: true)
         #expect(queue().issues.count == 0 && github.page?.more == false)

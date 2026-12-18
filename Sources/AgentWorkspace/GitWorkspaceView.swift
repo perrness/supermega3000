@@ -173,7 +173,7 @@ struct GitWorkspaceBar: View {
         }
         .fixedSize()
         .accessibilityLabel(title)
-        .keyboardShortcut("n", modifiers: [.command, .shift])
+        .workspaceShortcut(ContextShortcut.latestMain)
         .help("Fetch origin/main when opening the terminal and create a new branch without moving local main (⌘⇧N)")
         .disabled(creating && terminal.selectedBase == checkout.main && terminal.latestFromOrigin)
     }

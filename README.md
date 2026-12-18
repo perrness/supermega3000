@@ -280,18 +280,33 @@ choose another repository or resume an existing session.
    shell and history in tmux. All tabs share the checkout, task, Library
    and Review. Changing directory in one tab leaves the others alone.
    File and branch changes in the shared checkout affect all tabs.
-3. Click a tab or use **Show Previous Tab** and **Show Next Tab** in the
-   **Terminal** menu (Command-Shift-[ and Command-Shift-] on a US keyboard).
+3. Click a tab, press **⌘1–9** to jump by position, or cycle with **⌥⌘← / ⌥⌘→**.
+   **⇧⌘[ / ⇧⌘]** also cycle tabs on a US keyboard.
    Exiting the agent returns to its shell. With multiple tabs, **×** closes
    just that tab after confirmation, including its commands. Exiting the
    last shell ends the session.
-4. Select a row in **Running sessions** to switch sessions. **Issue Details**
-   shows the linked issue. **Manage Worktree** inspects a linked checkout.
+4. Press **⌥⌘1–9** to jump by sidebar order or **⌃⌘↑ / ⌃⌘↓** to cycle all running sessions.
+   **Issue Details** shows the linked issue. **Manage Worktree** inspects a linked checkout.
    A task can have several separate sessions.
 5. Closing the app window or quitting detaches the display. Reopen and
    select a session to return to its tabs. **Refresh Sessions** (Command-R)
    reconciles external changes. The app also checks on activation and
    client exit. It never relaunches an exited shell or agent.
+
+Press **⌘K** to search commands, running sessions, tabs in the active shell,
+local tasks and loaded Jira or GitHub issues. Use **↑ / ↓** to select,
+**Return** to run and **Escape** to cancel. **Close Tab**, **Stop Session** and
+**Restart Session** ask for confirmation. Search for **Keep Awake** to choose
+a duration, **Until Quit**, or **Off**. To see all bindings, open
+**Help → Keyboard Shortcuts** (**⌃⌘K**).
+
+Use **⌘0** to send keyboard input to the active terminal, including from
+Review. In split view, **⌃⌘1–4** focuses the matching numbered pane and
+**⌃⌘← / ⌃⌘→** cycles the visible panes, including empty ones. A jump to a
+session already on screen focuses its pane. **⇧⌘R** toggles Review and
+**⇧⌘I** opens Library and moves keyboard focus into it, or hides Library
+and returns input to the active terminal. In Review it opens Library alongside
+the terminal. Searching for “workflow” in the command menu also finds Library.
 
 To tell sessions on the same task apart, hover over a row in **Running
 sessions** and click the pencil, or right-click and choose **Rename Session...**.

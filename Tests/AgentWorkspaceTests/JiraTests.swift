@@ -112,7 +112,8 @@ struct JiraTests {
         now = now.advanced(by: .seconds(61))
         let workspace = WorkspaceView(
             terminal: terminal, jira: jira, workflows: WorkflowController(store: WorkflowStore(support: support)),
-            reviews: ReviewController(git: ReviewGit(store: support)), keepAwake: keepAwake, theme: .constant(.system))
+            reviews: ReviewController(git: ReviewGit(store: support)), keepAwake: keepAwake, theme: .constant(.system),
+            keyboardCommands: WorkspaceCommandRouter())
         let host = NSHostingController(rootView: workspace)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1120, height: 720),
@@ -574,6 +575,20 @@ struct JiraTests {
         jira.status = "In Progress"
         #expect(jira.hasAssignments && jira.visibleIssues.isEmpty)
         #expect(jira.details == nil && jira.comments.isEmpty && jira.issueLink == nil)
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let hidden = HiddenTasks(defaults: defaults)
+        let terminal = TerminalController()
+        let github = GitHubIssues()
+        func commandTasks() -> [SidebarTasks.Row] {
+            SidebarTasks(terminal: terminal, jira: jira, github: github, savedTasks: [],
+                hiddenTasks: hidden, fullSource: true).available
+        }
+        #expect(commandTasks().map(\.key) == ["DEV-8", "NEW-2"])
+        hidden.hide(selected.id)
+        #expect(commandTasks().map(\.key) == ["NEW-2"])
+        #expect(jira.query == "  dEv-8 " && jira.status == "In Progress")
         jira.query = "SECOND"
         #expect(jira.visibleIssues.map(\.number) == [41])
         await jira.disconnect()
