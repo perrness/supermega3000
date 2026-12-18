@@ -22,7 +22,7 @@ struct UpdateControllerTests {
         #expect(controller.offer?.version == version)
         #expect(!controller.presentsDetails)
         controller.install()
-        try await waitFor { controller.progress == "Waiting for Agent Workspace to quit…" }
+        try await waitFor { controller.progress == "Waiting for supermega3000 to quit…" }
         #expect(!controller.finishQuit(approved: false))
         #expect(!FileManager.default.fileExists(atPath: staged.path))
         #expect(controller.finishQuit(approved: true))
@@ -82,7 +82,7 @@ struct UpdateControllerTests {
 
         controller.check(manual: true)
         try await waitFor { !controller.working }
-        #expect(controller.message == "Agent Workspace is up to date.")
+        #expect(controller.message == "supermega3000 is up to date.")
         controller.presentsDetails = false
         controller.check(manual: false)
         try await waitFor { !controller.working }
@@ -105,7 +105,7 @@ struct UpdateControllerTests {
         #expect(controller.message == UpdateProblem.verification.localizedDescription)
         controller.check(manual: true)
         try await waitFor { !controller.working }
-        #expect(controller.message == "Agent Workspace is up to date.")
+        #expect(controller.message == "supermega3000 is up to date.")
     }
 
     @Test func concurrentManualChecksCoalesceAndAQuietFailureStaysQuiet() async throws {

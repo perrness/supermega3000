@@ -3,7 +3,9 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key>
-    <string>Agent Workspace</string>
+    <string>supermega3000</string>
+    <key>CFBundleDisplayName</key>
+    <string>supermega3000</string>
     <key>CFBundleExecutable</key>
     <string>AgentWorkspace</string>
     <key>CFBundleIdentifier</key>

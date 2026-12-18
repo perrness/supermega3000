@@ -12,7 +12,7 @@ PY
 root=$PWD/.build/macos-release
 dist=$root/dist
 scratch=$PWD/.build/macos-release-swift
-bundle="$root/Agent Workspace.app"
+bundle="$root/supermega3000.app"
 contents="$bundle/Contents"
 rm -rf "$root"
 mkdir -p "$contents/MacOS" "$contents/Resources" "$dist"
@@ -43,7 +43,7 @@ install -m 644 "$scratch/checkouts/Yams/LICENSE" "$contents/Resources/Licenses/Y
 /usr/bin/codesign --force --sign - "$contents/MacOS/AgentWorkspaceUpdateInstaller"
 /usr/bin/codesign --force --sign - "$bundle"
 /usr/bin/codesign --verify --deep --strict "$bundle"
-/usr/bin/ditto -c -k --keepParent "$bundle" "$dist/AgentWorkspace-$version-macOS.zip"
+/usr/bin/ditto -c -k --keepParent "$bundle" "$dist/supermega3000-$version-macOS.zip"
 
 swiftc -O -package-name AgentWorkspace Support/sign-update.swift Sources/AgentWorkspaceUpdate/*.swift \
     -o "$root/sign-update"

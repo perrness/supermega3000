@@ -29,8 +29,8 @@ struct UpdateClientTests {
             test "$*" = 'api --hostname github.com repos/perrness/supermega3000/releases/latest' || exit 14
             cat <<'JSON'
             {"tag_name":"v0.2.0","draft":false,"prerelease":false,"body":"New **features**", "assets":[
-              {"name":"AgentWorkspace-0.2.0-macOS.zip","size":16,"state":"uploaded"},
-              {"name":"AgentWorkspace-0.2.0-macOS.zip.sig","size":88,"state":"uploaded"}
+              {"name":"supermega3000-0.2.0-macOS.zip","size":16,"state":"uploaded"},
+              {"name":"supermega3000-0.2.0-macOS.zip.sig","size":88,"state":"uploaded"}
             ]}
             JSON
             """, in: directory)
@@ -68,14 +68,14 @@ struct UpdateClientTests {
     func rejectsInvalidReleaseMetadata(_ variation: String) async throws {
         let directory = try UpdateBundle.privateDirectory(in: FileManager.default.temporaryDirectory, prefix: "update-test")
         defer { try? FileManager.default.removeItem(at: directory) }
-        let name = variation == "asset-name" ? "Wrong.zip" : "AgentWorkspace-0.2.0-macOS.zip"
+        let name = variation == "asset-name" ? "Wrong.zip" : "supermega3000-0.2.0-macOS.zip"
         let state = variation == "asset-state" ? "new" : "uploaded"
         let size = variation == "asset-size" ? UpdateRelease.archiveLimit + 1 : 16
         let client = try fixture(body: """
             cat <<'JSON'
             {"tag_name":"v0.2.0","draft":\(variation == "draft"),"prerelease":\(variation == "prerelease"),"assets":[
               {"name":"\(name)","size":\(size),"state":"\(state)"},
-              {"name":"AgentWorkspace-0.2.0-macOS.zip.sig","size":88,"state":"uploaded"}
+              {"name":"supermega3000-0.2.0-macOS.zip.sig","size":88,"state":"uploaded"}
             ]}
             JSON
             """, in: directory)
@@ -90,9 +90,9 @@ struct UpdateClientTests {
         try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: false)
         let client = try fixture(body: """
             case "$*" in
-              'release download v0.2.0 --repo github.com/perrness/supermega3000 --pattern AgentWorkspace-0.2.0-macOS.zip --output -')
+              'release download v0.2.0 --repo github.com/perrness/supermega3000 --pattern supermega3000-0.2.0-macOS.zip --output -')
                 printf 'not a ZIP';;
-              'release download v0.2.0 --repo github.com/perrness/supermega3000 --pattern AgentWorkspace-0.2.0-macOS.zip.sig --output -')
+              'release download v0.2.0 --repo github.com/perrness/supermega3000 --pattern supermega3000-0.2.0-macOS.zip.sig --output -')
                 printf 'fake';;
               *) exit 19;;
             esac

@@ -112,7 +112,7 @@ enum WorkspaceTheme: String, CaseIterable {
 }
 
 extension Color {
-    fileprivate init(rgb: UInt32) {
+    init(rgb: UInt32) {
         self.init(.sRGB, red: Double(rgb >> 16) / 255, green: Double(rgb >> 8 & 255) / 255,
             blue: Double(rgb & 255) / 255)
     }

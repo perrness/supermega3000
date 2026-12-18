@@ -25,7 +25,7 @@ package struct ReleaseVersion: Comparable, CustomStringConvertible, Sendable {
 
     package var description: String { "\(major).\(minor).\(patch)" }
     package var tag: String { "v\(self)" }
-    package var archiveName: String { "AgentWorkspace-\(self)-macOS.zip" }
+    package var archiveName: String { "supermega3000-\(self)-macOS.zip" }
     package var signatureName: String { archiveName + ".sig" }
 
     package static func < (lhs: Self, rhs: Self) -> Bool {
@@ -35,7 +35,7 @@ package struct ReleaseVersion: Comparable, CustomStringConvertible, Sendable {
 
 package enum UpdateRelease {
     package static let identifier = "local.agentworkspace.app"
-    package static let bundleName = "Agent Workspace.app"
+    package static let bundleName = "supermega3000.app"
     package static let executableName = "AgentWorkspace"
     package static let installerName = "AgentWorkspaceUpdateInstaller"
     package static let marker = "AgentWorkspaceReleaseBuild"

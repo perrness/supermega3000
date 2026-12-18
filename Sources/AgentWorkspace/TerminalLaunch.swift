@@ -38,7 +38,7 @@ enum LaunchError: LocalizedError, Equatable {
         case .missing(let name):
             "Could not find \(name). Install it on the app's PATH, in ~/.local/bin or with Homebrew."
         case .resources:
-            "Terminal resources are missing. Rebuild Agent Workspace."
+            "Terminal resources are missing. Rebuild supermega3000."
         case .start:
             "Could not start a live tmux session. Check the program and working directory, then refresh."
         case .unavailable:

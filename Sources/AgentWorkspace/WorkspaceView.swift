@@ -52,9 +52,9 @@ struct WorkspaceView: View {
     @Binding var theme: WorkspaceTheme
     let keyboardCommands: WorkspaceCommandRouter
     var updates = UpdateController()
+    var acceptsInput = true
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var appearance
-    @Environment(\.animateWorkspace) private var animate
     private var palette: WorkspaceTheme.Palette { theme.palette(for: appearance) }
     @ViewState private var confirmation: Confirmation?
     @ViewState private var closingTab: TabConfirmation?
@@ -129,9 +129,6 @@ struct WorkspaceView: View {
 
     var body: some View {
         sessionConfirmation(on: tabConfirmation(on: keyboardPresentation))
-            .sheet(isPresented: Binding(get: { updates.presentsDetails }, set: { updates.presentsDetails = $0 })) {
-                UpdateDetailsSheet(updates: updates)
-            }
     }
 
     private var navigationSplit: some View {
@@ -142,7 +139,7 @@ struct WorkspaceView: View {
                         .navigationTitle("Review")
                 } else {
                     sessionSidebar
-                        .navigationTitle("Agent Workspace")
+                        .navigationTitle("supermega3000")
                 }
             }
             .navigationSplitViewColumnWidth(min: 220, ideal: reviewing ? 250 : 280, max: 380)
@@ -152,7 +149,7 @@ struct WorkspaceView: View {
                 if !reviewing {
                     Button("Refresh Sessions", systemImage: "arrow.clockwise") { Task { await terminal.refresh() } }
                         .workspaceShortcut(WorkspaceCommand.refresh.shortcuts.first)
-                        .disabled(terminal.refreshing || terminal.operation != nil)
+                        .disabled(!acceptsInput || terminal.refreshing || terminal.operation != nil)
                 }
             }
         } detail: {
@@ -182,11 +179,13 @@ struct WorkspaceView: View {
             }
             .toolbar {
                 ToolbarItemGroup {
-                    if !reviewing, let session = terminal.selected { sessionControls(session) }
+                    if !reviewing, let session = terminal.selected {
+                        sessionControls(session).disabled(!acceptsInput)
+                    }
                     Spacer()
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
-                    workspaceControls
+                    workspaceControls.disabled(!acceptsInput)
                 }
             }
         }
@@ -195,6 +194,7 @@ struct WorkspaceView: View {
     private var workspace: some View {
         navigationSplit
         .background { palette.base.ignoresSafeArea() }
+        .toolbar(removing: acceptsInput ? nil : .sidebarToggle)
         .toolbarBackground(palette.banner, for: .windowToolbar)
         .toolbarBackground(.visible, for: .windowToolbar)
         .overlay { WorkspaceEffects().ignoresSafeArea() }
@@ -262,9 +262,11 @@ struct WorkspaceView: View {
     private var keyboardPresentation: some View {
         workspace
         .background {
-            WorkspaceCommandConnection(router: keyboardCommands, commands: commandAvailability) { command in
-                guard let intent = resolve(command) else { return }
-                perform(intent)
+            if acceptsInput {
+                WorkspaceCommandConnection(router: keyboardCommands, commands: commandAvailability) { command in
+                    guard let intent = resolve(command) else { return }
+                    perform(intent)
+                }
             }
         }
         .sheet(item: $renamingSession) { session in
@@ -427,7 +429,7 @@ struct WorkspaceView: View {
                 .buttonStyle(.plain)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .help("Review the notes for Agent Workspace \(offer.version.description)")
+                .help("Review the notes for supermega3000 \(offer.version.description)")
             }
         }
         .confirmationDialog(
@@ -554,7 +556,7 @@ struct WorkspaceView: View {
         if terminal.repository == nil, terminal.task == .explore, terminal.selectedID == nil,
             !sidebarTasks.local.contains(where: { $0.id == .explore })
         {
-            return "Agent Workspace"
+            return "supermega3000"
         }
         return terminal.task.title
     }
@@ -861,33 +863,29 @@ struct WorkspaceView: View {
         .disabled(terminal.operation != nil)
     }
 
-    private var emptyTerminal: some View {
-        GeometryReader { pane in
-            let height = pane.size.width * 0.30
-            let space = pane.size.height - height
-            let scene = space >= 135 ? theme.landscape : nil
-            VStack(spacing: 0) {
-                launchMessage
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 12)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(.top, scene == nil ? 0 : min(height * 0.45, max(0, space - 190)))
-                if let scene {
-                    scene.resizable().scaledToFit()
-                        .frame(height: height)
-                        .contentTransition(.opacity)
-                        .animation(animate ? .easeInOut(duration: 0.32) : nil, value: theme)
-                        .allowsHitTesting(false).accessibilityHidden(true)
+    @ViewBuilder private var emptyTerminal: some View {
+        if let operation = terminal.operation {
+            GeometryReader { pane in
+                let height = pane.size.width * 0.30
+                let space = pane.size.height - height
+                let showsLandscape = space >= 135 && theme.landscape != nil
+                VStack(spacing: 0) {
+                    ProgressView("\(operation.rawValue)…").controlSize(.small)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 12)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .padding(.top, showsLandscape ? min(height * 0.45, max(0, space - 190)) : 0)
+                    if showsLandscape { WorkspaceLandscape(width: pane.size.width, height: height) }
                 }
             }
+            .background { WorkspaceCanvas(surface: .launch) }
+        } else {
+            EmptyTerminalArtwork(content: .message) { launchMessage }
         }
-        .background { WorkspaceCanvas(surface: .launch) }
     }
 
     @ViewBuilder private var launchMessage: some View {
-        if let operation = terminal.operation {
-            ProgressView("\(operation.rawValue)…").controlSize(.small)
-        } else if terminal.repository == nil {
+        if terminal.repository == nil {
             LaunchMessage(symbol: "folder.badge.plus", title: "Choose a repository",
                 detail: "Press ⌘O to open a main checkout or resume a session in the sidebar.")
         } else if let tree = terminal.launchWorkspace {

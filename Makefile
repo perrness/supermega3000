@@ -1,4 +1,4 @@
-BUNDLE = .build/Agent Workspace.app
+BUNDLE = .build/supermega3000.app
 APP = $(BUNDLE)/Contents
 DEVELOPER_DIR ?= $(shell xcode-select -p)
 TEST_PLUGINS = $(wildcard $(DEVELOPER_DIR)/usr/lib/swift/host/plugins/testing)

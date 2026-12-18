@@ -13,13 +13,13 @@ enum UpdateProblem: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .missingTool: "Install the GitHub CLI (gh), then sign in to github.com with an account that can access the private Agent Workspace repository."
+        case .missingTool: "Install the GitHub CLI (gh), then sign in to github.com with an account that can access the private supermega3000 repository."
         case .request: "Couldn’t check GitHub. Check your connection and run gh auth status --hostname github.com in Terminal."
-        case .metadata: "GitHub returned an invalid Agent Workspace release. Try checking again later."
+        case .metadata: "GitHub returned an invalid supermega3000 release. Try checking again later."
         case .download: "Couldn’t download the update. Check your connection and your GitHub CLI login, then retry."
         case .verification: "The update could not be verified. Check again later or contact the release maintainer."
-        case .destination: "Move Agent Workspace.app to a writable Applications folder, then reopen it and retry."
-        case .restart: "Agent Workspace couldn’t finish the restart. Try installing again from the app menu."
+        case .destination: "Move supermega3000.app to a writable Applications folder, then reopen it and retry."
+        case .restart: "supermega3000 couldn’t finish the restart. Try installing again from the app menu."
         }
     }
 }

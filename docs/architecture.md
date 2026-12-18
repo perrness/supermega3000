@@ -1,4 +1,4 @@
-# Architecture of Agent Workspace
+# Architecture of supermega3000
 
 ## Decision
 

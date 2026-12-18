@@ -1,4 +1,4 @@
-name: Release Agent Workspace
+name: Release supermega3000
 
 on:
   workflow_dispatch:
@@ -50,7 +50,7 @@ jobs:
         run: |
           make release VERSION="$VERSION"
           mkdir "$RUNNER_TEMP/release-inputs"
-          cp ".build/macos-release/dist/AgentWorkspace-$VERSION-macOS.zip" "$RUNNER_TEMP/release-inputs/"
+          cp ".build/macos-release/dist/supermega3000-$VERSION-macOS.zip" "$RUNNER_TEMP/release-inputs/"
           cp "$RUNNER_TEMP/release-notes.md" "$RUNNER_TEMP/release-inputs/"
       - name: Stage release inputs
         id: upload
@@ -107,7 +107,7 @@ jobs:
             printf 'The release version changed. Dispatch a new release on main.\n' >&2
             exit 1
           fi
-          archive="$RUNNER_TEMP/release-inputs/AgentWorkspace-$VERSION-macOS.zip"
+          archive="$RUNNER_TEMP/release-inputs/supermega3000-$VERSION-macOS.zip"
           "$RUNNER_TEMP/sign-update" "$archive"
       - name: Publish release
         env:
@@ -118,7 +118,7 @@ jobs:
             printf 'Could not confirm the dispatch commit is still main. Dispatch a new release on main.\n' >&2
             exit 1
           fi
-          archive="$RUNNER_TEMP/release-inputs/AgentWorkspace-$VERSION-macOS.zip"
+          archive="$RUNNER_TEMP/release-inputs/supermega3000-$VERSION-macOS.zip"
           gh release create "v$VERSION" --repo github.com/perrness/supermega3000 \
-            --target "$GITHUB_SHA" --latest --title "Agent Workspace $VERSION" \
+            --target "$GITHUB_SHA" --latest --title "supermega3000 $VERSION" \
             --notes-file "$RUNNER_TEMP/release-notes.md" "$archive" "$archive.sig"

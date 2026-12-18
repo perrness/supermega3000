@@ -7,7 +7,7 @@ import Testing
     let early = try #require(ReleaseVersion(tag: "v0.9.10"))
     let later = try #require(ReleaseVersion(tag: "v0.10.0"))
     #expect(early < later)
-    #expect(later.archiveName == "AgentWorkspace-0.10.0-macOS.zip")
+    #expect(later.archiveName == "supermega3000-0.10.0-macOS.zip")
     for tag in ["0.1.0", "v0.1", "v00.1.0", "v0.1.0-beta", "v0.1.0\n", "v0.+1.0", "v0.١.0", "v18446744073709551616.1.0"] {
         #expect(ReleaseVersion(tag: tag) == nil)
     }

@@ -43,7 +43,7 @@ final class UpdateController {
         switch activity {
         case .checking: "Checking for updates…"
         case .preparing: "Downloading and verifying update…"
-        case .quitting: "Waiting for Agent Workspace to quit…"
+        case .quitting: "Waiting for supermega3000 to quit…"
         case nil: nil
         }
     }
@@ -84,7 +84,7 @@ final class UpdateController {
             }
             do {
                 offer = try await latest(installed)
-                checkMessage = reportsCheckResult && offer == nil ? "Agent Workspace is up to date." : nil
+                checkMessage = reportsCheckResult && offer == nil ? "supermega3000 is up to date." : nil
             } catch {
                 if reportsCheckResult { checkMessage = error.localizedDescription }
             }
@@ -155,7 +155,7 @@ struct UpdateDetailsSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text(updates.offer.map { "Agent Workspace \($0.version.description)" } ?? "Agent Workspace Updates")
+            Text(updates.offer.map { "supermega3000 \($0.version.description)" } ?? "supermega3000 Updates")
                 .font(.title2.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
             if let offer = updates.offer {

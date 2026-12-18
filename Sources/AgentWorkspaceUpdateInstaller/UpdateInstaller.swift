@@ -193,10 +193,10 @@ enum UpdateInstaller {
         NSApplication.shared.setActivationPolicy(.accessory)
         NSApplication.shared.activate()
         let alert = NSAlert()
-        alert.messageText = "Agent Workspace could not restart"
+        alert.messageText = "supermega3000 could not restart"
         alert.informativeText = directory.map {
-            "Your previous app is still in \($0.path). Quit Agent Workspace, then restore it with Finder."
-        } ?? "Open Agent Workspace again in Finder. If it still cannot open, reinstall the release you were using."
+            "Your previous app is still in \($0.path). Quit supermega3000, then restore it with Finder."
+        } ?? "Open supermega3000 again in Finder. If it still cannot open, reinstall the release you were using."
         if let directory {
             alert.addButton(withTitle: "Show Previous App")
             alert.addButton(withTitle: "Close")
