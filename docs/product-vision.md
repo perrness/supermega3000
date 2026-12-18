@@ -17,9 +17,9 @@ together without becoming another agent, LLM client or cloud service.
   checkout or open an isolated worktree beside it. Choose a local base or
   explicitly fetch the latest from origin. Preview the path and branch before
   starting. Treat issue text as untrusted and repo mappings as suggestions.
-- Work freely in a terminal. Browse, edit and copy example prompts in any
-  order. Optionally mark the current stage for each session so you can see
-  where you left off without submitting responses or tracking results.
+- Work freely in a terminal. Consult project notes, installed skills,
+  subagent definitions and instructions in the Library. Open your own
+  Markdown beside the session.
 - Review uncommitted work in a continuous diff alongside the same running
   session. Jump to files across repositories without switching sessions.
   Select lines to add their source references to the current agent prompt,
@@ -30,9 +30,9 @@ together without becoming another agent, LLM client or cloud service.
 ## Product shape
 
 Use a native sidebar for the repo selector, issues, tasks and live sessions.
-Give the terminal most of the space. Add status, search, model and workflow
-controls, artifacts and diff views only as they become functional. Keep native
-navigation, typography, keyboard shortcuts and light/dark appearance.
+Give the terminal most of the space. Keep status, search, model controls,
+the Library and diff views within reach. Use native navigation, typography,
+keyboard shortcuts and light/dark appearance.
 
 Prefer deterministic local logic and Apple frameworks. Use Keychain for
 app-owned credentials and system SQLite only when local records are needed.
@@ -41,5 +41,6 @@ not a protocol for agent state.
 
 Review tracks the current checkout as you edit, stage and commit. Keep
 the source of each change visible so a partially staged file can be read
-in context. Preserve the live terminal and open workflow when switching views.
+in context. Preserve the live terminal and open Library document when
+switching views.
 See the [roadmap](roadmap.md).

@@ -26,8 +26,8 @@ struct WorkspaceView: View {
     @ViewState private var confirmation: Confirmation?
     @ViewState private var showIssue = false
     @ViewState private var narrowToolbar = false
-    @ViewState private var showWorkflow = false
-    @ViewState private var workflowFiles: [Selection: WorkflowMarkdown] = [:]
+    @ViewState private var showLibrary = false
+    @ViewState private var librarySelections: [Selection: LibrarySelection] = [:]
     @ViewState private var reviewing = false
     @ViewState private var showReviewSession = true
     @ViewState private var columns = NavigationSplitViewVisibility.automatic
@@ -98,7 +98,7 @@ struct WorkspaceView: View {
                 }
             }
         } detail: {
-            WorkspaceSplitView(selection: showWorkflow ? selection.wrappedValue : nil, hideInspector: reviewing) { _ in
+            WorkspaceSplitView(selection: showLibrary ? selection.wrappedValue : nil, hideInspector: reviewing) { _ in
                 ReviewSplitView(
                     reviewing: reviewing, showSession: showReviewSession && terminal.selected != nil,
                     terminal: terminalPane
@@ -108,15 +108,7 @@ struct WorkspaceView: View {
                         chat: showReviewSession ? terminal.reviewChat : nil)
                 }
             } inspector: { context in
-                WorkflowInspector(
-                    controller: workflows, terminal: terminal, task: terminal.task, sessionID: terminal.selectedID,
-                    file: $workflowFiles[context]
-                ) {
-                    if let githubIssue { return IssueLink(github: githubIssue) }
-                    return issue == nil ? nil : jira.issueLink
-                }
-                .id(context)
-                .background { WorkspaceCanvas(surface: .sidebar) }
+                libraryInspector(context)
             }
             .navigationTitle(navigationTitle)
             .onGeometryChange(for: Bool.self) { space in
@@ -164,12 +156,12 @@ struct WorkspaceView: View {
             showIssue = false
         }
         .onChange(of: terminal.sessions.map(\.id)) { previous, current in
-            for id in previous where !current.contains(id) { workflowFiles[.session(id)] = nil }
+            for id in previous where !current.contains(id) { librarySelections[.session(id)] = nil }
             for session in terminal.sessions
             where !previous.contains(session.id) && terminal.pane(showing: session) != nil
             {
-                if let file = workflowFiles.removeValue(forKey: .task(session.task)) {
-                    workflowFiles[.session(session.id)] = file
+                if let library = librarySelections.removeValue(forKey: .task(session.task)) {
+                    librarySelections[.session(session.id)] = library
                 }
             }
         }
@@ -220,6 +212,24 @@ struct WorkspaceView: View {
                 Text("\(impact) Choose Cancel to leave it running.")
             }
         }
+    }
+
+    private func libraryInspector(_ context: Selection) -> some View {
+        let task = terminal.task
+        let sessionID = terminal.selectedID
+        let library = Binding<LibrarySelection> {
+            librarySelections[context] ?? LibrarySelection()
+        } set: {
+            librarySelections[context] = $0
+        }
+        return LibraryInspector(
+            controller: workflows, checkout: terminal.reviewContext.checkout.map(LibraryCheckout.init),
+            initialFolder: terminal.selected?.directory ?? terminal.directory, visible: !reviewing,
+            selection: library
+        ) {
+            terminal.task == task && terminal.selectedID == sessionID
+        }
+        .id(context)
     }
 
     private var sidebarTasks: SidebarTasks {
@@ -613,8 +623,8 @@ struct WorkspaceView: View {
                 .help("Number of terminal panes")
                 .disabled(terminal.operation != nil)
             }
-            Button("Workflow", systemImage: "sidebar.right") { showWorkflow.toggle() }
-                .labelStyle(toolbarLabel).help("Browse prompts, mark a stage or read Markdown")
+            Button("Library", systemImage: "sidebar.right") { showLibrary.toggle() }
+                .labelStyle(toolbarLabel).help("Browse agent files and project notes, or open Markdown")
             Button("Review", systemImage: "doc.text.magnifyingglass") {
                 showReviewSession = true
                 reviewing = true
@@ -693,7 +703,7 @@ struct WorkspaceView: View {
                 .textSelection(.enabled)
         } else if terminal.task.isIssue {
             LaunchMessage(symbol: "tray", title: "This issue is outside the current list.",
-                detail: "Start in the selected repository, open Workflow or resume an existing session.")
+                detail: "Start in the selected repository, open Library or resume an existing session.")
         } else {
             LaunchMessage(symbol: "terminal", title: "Terminal for \(taskTitle)",
                 detail: "Press ⌘Return to open a shell. Run codex or copilot when you’re ready.")

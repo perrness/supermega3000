@@ -19,56 +19,45 @@ SwiftUI workspace → TerminalController → 1–4 TerminalPane attachments
                                             └─ window 3 → shell → copilot
 ```
 
-## Manual workflows
+## Library
 
-`WorkflowInspector` lists independent `WorkflowStep` prompts beside the
-terminal. The expanded step and edits belong to the open inspector, keyed by
-the selected task or session. Opening another prompt never marks it. Hiding
-the inspector keeps the terminal view attached. See
-[usage](../README.md#use-a-workflow-optional).
+`LibraryInspector` takes an optional checkout identity from `ReviewContext`
+and keeps document selection and search state per task or session.
+Changing checkout hides its previous entries and selection immediately.
+Changing to a newly launched session transfers its task’s Library state.
+See [Library usage](../README.md#browse-the-library).
 
-`WorkflowStore.examples()` reads only the named Markdown templates from
-`Workflows/` under Application Support, falling back to the app bundle per
-file. Local templates must be regular, owned UTF-8 files without links,
-at most 32 KiB. No checkout scan, YAML parsing, run creation, result polling
-or writable library is needed. `WorkflowTextView` uses a plain AppKit editor
-with per-editor undo and no rich paste, link detection or substitutions.
+`LibraryCatalog` scans metadata off the main actor in explicit personal
+and checkout locations. Descriptor-based directory enumeration bounds depth
+and entry counts and reports partial scans. Checkout scans and reads verify
+the saved repository and checkout identities against open directory descriptors,
+then traverse from the checkout descriptor without following links. For managed
+worktrees, these checks also verify the Git administrative directory and its
+pointers. A configured personal location inside the active checkout follows
+checkout rules. Personal skill directories and Copilot agent files can be
+linked at their installation entries. Resolved targets go through the same
+file checks. The scan reads no configuration files and runs no commands.
+The Library scans on opening,
+activation and refresh, and every five seconds while visible in the active
+scene. Stale or cancelled scan results are discarded.
 
-**Copy Prompt** checks the task and copies the edited text without file
-instructions or earlier results. **Add Link to Issue** opts into one previewed
-URL built from the GitHub or Jira issue identity. Recheck it against the
-visible issue and task source before touching the pasteboard. Never pull URLs
-or content from issue bodies. Only the developer pastes into the CLI.
-
-**Open Markdown** keeps the chosen URL and expansion state in memory per
-task or session. `WorkflowMarkdown` reuses the bounded, non-link-following
-Markdown import and `IssueBlock` parser off the main actor. The read-only
-`IssueBody` renders in the panel, with the same link and embedded content
-rules as GitHub issues. Replacing, closing or reloading a file retires the
-old view and its read. Neither the file path nor the content goes to tmux,
-the prompt or a saved run.
+The reader checks each file again on opening, reload and metadata changes.
+`WorkflowDirectory` restricts reads to regular, owned UTF-8 files up to 64 KiB
+with one hard link and supported characters. The reader renders Markdown as
+read-only `IssueBody`, with front matter shown as text. TOML stays selectable
+source text. Changes to selection or the checkout retire previous reads.
 
 **Recent** is shared across repositories and sessions. `WorkflowController`
-keeps the last ten distinct Markdown paths in local preferences, not the
-contents or session associations. Opening a recent path reuses the picker’s
-read checks and only changes the current selection. Failed opens remove
-stale entries. Redisplaying an already open file doesn't reorder the list
+keeps the last ten distinct manually opened paths in local preferences.
+Opening a recent path reuses the picker checks and failed opens remove stale
+entries. Redisplaying a file that was already open does not reorder the list
 or undo a clear.
-
-The optional mark is a session-local `@aw-workflow-v1` tmux option. Its
-only value is a known step ID, never a prompt or issue link. A pre-launch
-mark travels with the exact `LaunchRequest`. For live changes, check the
-selected task and session, revalidate the pane and use `if-shell -F` with
-the ownership marker before setting or clearing the option. Discovery reads
-the mark alongside the existing metadata. A missing or unknown step means
-unmarked. It is not part of session identity or agent activity. Restart
-creates a new, unmarked session.
 
 ### Earlier runs
 
 The sidebar indexes saved workflow task IDs without loading prompts.
-The Markdown reader can display earlier artifacts. No prompt or pin
-changes the stored run records. See the [original run format](../.agent/m5-design.md).
+The Library can display earlier Markdown artifacts. The app still reads
+legacy run records and tmux metadata. See the [original run format](../.agent/m5-design.md).
 
 **Delete Saved Task** verifies the workflow record and captures the task
 folder identity and record revision for confirmation. The store rechecks
@@ -81,8 +70,9 @@ provider, the worktree catalog nor tmux participates in deletion.
 `WorkspaceView` swaps the task sidebar for `ReviewFileSidebar`.
 `ReviewSplitView` puts a continuous diff beside the existing terminal.
 The same Ghostty view, connection ID and PTY survive opening, resizing and
-closing Review. The workflow inspector stays mounted so its unsaved edits
-survive the switch. Without a session, the diff fills the detail column.
+closing Review. The Library stays mounted to preserve its selection and
+pauses scanning during Review. Without a session, the diff fills the detail
+column.
 See [Review usage](../README.md#review-local-changes).
 
 ### Read-only comparison
@@ -453,8 +443,8 @@ transcript. Session IDs last until exit or reboot. The options express an
 ownership convention that other programs running as the same user can change.
 
 An optional display name lives in `@aw-name-v1` on that session only.
-Renaming revalidates the live pane and uses the same ownership check as a
-workflow mark. Only bounded, Base64-encoded text enters the tmux command.
+Renaming revalidates the live pane and checks its ownership marker.
+Only bounded, Base64-encoded text enters the tmux command.
 Missing or invalid names fall back to the program. Names aren't part of
 session identity, attach commands or provider conversations, and a fresh
 launch or restart has no custom name.

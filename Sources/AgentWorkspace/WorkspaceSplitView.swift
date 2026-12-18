@@ -21,7 +21,7 @@ struct WorkspaceSplitView<Selection, Terminal: View, Inspector: View>: View {
                 .frame(minWidth: terminalMinimum)
                 .layoutPriority(1)
                 if let selection {
-                    // Keep unsaved prompt edits alive while Review borrows the inspector's space.
+                    // Keep the Library in place while Review borrows the inspector's space.
                     VStack(spacing: 0) { inspector(selection) }
                         .frame(minWidth: 360)
                         .frame(minWidth: inspectorMinimum, idealWidth: hideInspector ? 0 : 380,

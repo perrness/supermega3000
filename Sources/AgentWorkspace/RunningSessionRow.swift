@@ -130,22 +130,6 @@ struct RunningSessionRow<Actions: View>: View {
                 .help(session.directory.path)
                 .layoutPriority(1)
             if let inlineBranch { branchLabel(inlineBranch).padding(.leading, 3) }
-            if let step = session.workflowStep {
-                Spacer(minLength: 0)
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 3) {
-                        Image(systemName: "pin.fill")
-                        Text(step.title)
-                    }
-                    Image(systemName: "pin.fill")
-                }
-                .font(.caption2.weight(.medium))
-                .padding(.horizontal, 5).padding(.vertical, 2)
-                .background(.quaternary, in: Capsule())
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Workflow: \(step.title)")
-                .help("Workflow: \(step.title)")
-            }
         }
     }
 

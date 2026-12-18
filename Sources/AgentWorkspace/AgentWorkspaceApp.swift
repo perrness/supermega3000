@@ -87,7 +87,7 @@ final class WorkspaceDelegate: NSObject, NSApplicationDelegate {
             } else {
                 let alert = NSAlert()
                 alert.messageText = "Some local edits haven't been saved."
-                alert.informativeText = workflows.saveProblem ?? "Return to Workflow to preserve your changes."
+                alert.informativeText = workflows.saveProblem ?? "Keep Agent Workspace open to preserve your changes."
                 alert.addButton(withTitle: "Keep Editing")
                 alert.addButton(withTitle: "Quit Without Saving")
                 sender.reply(toApplicationShouldTerminate: alert.runModal() == .alertSecondButtonReturn)

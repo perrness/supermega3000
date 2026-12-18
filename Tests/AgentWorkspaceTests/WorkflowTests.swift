@@ -1,10 +1,26 @@
 import AppKit
 import Darwin
 import Foundation
+import os
 import SwiftUI
 import Testing
 
 @testable import AgentWorkspace
+
+private struct HostedLibraryReader: LibraryReading {
+    let catalog: LibraryCatalog
+    let reads = OSAllocatedUnfairLock(initialState: [LibraryEntry.ID]())
+
+    func scan(checkout: LibraryCheckout?) -> LibrarySnapshot { catalog.scan(checkout: checkout) }
+
+    func read(_ entry: LibraryEntry) throws -> String {
+        let content = try catalog.read(entry)
+        reads.withLock { $0.append(entry.id) }
+        return content
+    }
+
+    func readMarkdown(_ url: URL) throws -> String { try catalog.readMarkdown(url) }
+}
 
 private final class WorkflowFixture {
     let root = URL(fileURLWithPath: "/private/tmp/aw-flow-\(UUID())", isDirectory: true)
@@ -498,21 +514,24 @@ struct WorkflowControllerTests {
         #expect(resumed.outputFiles?.path != folder)
     }
 
-    @Test func inspectorOpensTheMarkedPromptAndKeepsEditsWhileReadingMarkdownWithoutARun() async throws {
+    @Test func hostedLibraryReadsDiscoveryAndTracksOnlyManualRecentFiles() async throws {
         _ = NSApplication.shared
         let fixture = try WorkflowFixture()
         let defaults = try #require(UserDefaults(suiteName: fixture.root.lastPathComponent))
         defer { defaults.removePersistentDomain(forName: fixture.root.lastPathComponent) }
         let flows = WorkflowController(store: fixture.store, defaults: defaults)
-        let folder = try #require(try fixture.store.directory("Workflows", create: true))
-        let example = "Review the error handling."
-        try #require(try folder.publish(Data(example.utf8), as: "code-review.md"))
-        let terminal = TerminalController()
-        await terminal.markWorkflowStep(.review, task: terminal.task, sessionID: nil)
-        func inspector(_ file: WorkflowMarkdown? = nil) -> WorkflowInspector {
-            WorkflowInspector(
-                controller: flows, terminal: terminal, task: terminal.task, sessionID: nil, file: .constant(file)
-            ) { nil }
+        let discovered = fixture.root.appendingPathComponent("plans/fix.md")
+        try FileManager.default.createDirectory(at: discovered.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("# Project plan".utf8).write(to: discovered)
+        let reader = HostedLibraryReader(catalog: LibraryCatalog(home: fixture.root.path, environment: [:]))
+        try FileManager.default.createDirectory(at: fixture.root.appendingPathComponent(".git"), withIntermediateDirectories: false)
+        let repository = try LocalRepository(path: fixture.root.path)
+        let checkout = LibraryCheckout(ReviewCheckout(task: .explore, repository: repository, managed: nil))
+        let entry = try #require(reader.scan(checkout: checkout).entries.first)
+        func inspector(_ selection: LibrarySelection = LibrarySelection()) -> some View {
+            LibraryInspector(controller: flows, checkout: checkout, initialFolder: fixture.root,
+                reader: reader, selection: .constant(selection))
+                .environment(\.scenePhase, .active)
         }
         let host = NSHostingView(rootView: inspector())
         let window = NSWindow(
@@ -520,38 +539,19 @@ struct WorkflowControllerTests {
             styleMask: [.resizable, .titled], backing: .buffered, defer: true)
         window.contentView = host
         defer { window.contentView = nil }
-        func editor(_ view: NSView) -> NSTextView? {
-            if let text = view as? NSTextView { return text }
-            for child in view.subviews {
-                if let found = editor(child) { return found }
-            }
-            return nil
-        }
-        func visibleEditor() -> NSTextView? {
-            window.layoutIfNeeded()
-            host.layoutSubtreeIfNeeded()
-            return editor(host)
-        }
-        try await waitUntil { visibleEditor()?.string == example }
-        let prompt = try #require(visibleEditor())
-        try #require(prompt.isEditable)
-        let edit = "Review the error handling and retries."
-        prompt.string = edit
-        prompt.didChangeText()
+        window.layoutIfNeeded()
+        #expect(reader.reads.withLock { $0.isEmpty })
+        host.rootView = inspector(LibrarySelection(entry: entry.id, showingEntry: true))
+        try await waitUntil { reader.reads.withLock { $0 == [entry.id] } }
+        #expect(flows.recentMarkdown.isEmpty)
 
-        var plan = WorkflowMarkdown(url: fixture.root.appendingPathComponent("plan.md"))
-        try Data("# Plan\n\n- Check timeouts".utf8).write(to: plan.url)
-        host.rootView = inspector(plan)
-        try await waitUntil { visibleEditor()?.isEditable != true && flows.recentMarkdown == [plan.url] }
-        plan.expanded = false
-        host.rootView = inspector(plan)
-        try await waitUntil { visibleEditor()?.string == edit }
-
-        let recent = try #require(flows.recentMarkdown.first)
-        try FileManager.default.removeItem(at: recent)
-        host.rootView = inspector(WorkflowMarkdown(url: recent))
-        try await waitUntil { visibleEditor()?.isEditable != true && flows.recentMarkdown.isEmpty }
-        #expect(terminal.workflowStep == .review)
+        let plan = WorkflowMarkdown(url: fixture.root.appendingPathComponent("plan.md"))
+        try Data("# Manual plan\n\n- Check timeouts".utf8).write(to: plan.url)
+        host.rootView = inspector(LibrarySelection(file: plan))
+        try await waitUntil { flows.recentMarkdown == [plan.url] }
+        try FileManager.default.removeItem(at: plan.url)
+        host.rootView = inspector(LibrarySelection(file: WorkflowMarkdown(url: plan.url)))
+        try await waitUntil { flows.recentMarkdown.isEmpty }
         #expect(try fixture.store.savedTasks().isEmpty)
     }
 

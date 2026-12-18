@@ -135,6 +135,18 @@ struct DirectoryID: Hashable, Codable, Sendable {
         guard let info = try fileInfo(path), info.st_mode & S_IFMT == S_IFDIR,
             try physicalPath(path) == path
         else { throw WorkspaceError.stale }
+        self.init(stat: info)
+    }
+
+    init(descriptor: Int32) throws {
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else {
+            throw WorkspaceError.stale
+        }
+        self.init(stat: info)
+    }
+
+    private init(stat info: stat) {
         device = info.st_dev
         inode = info.st_ino
         created = info.st_birthtimespec.tv_sec

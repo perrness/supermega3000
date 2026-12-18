@@ -9,8 +9,8 @@ features of the terminal foundation.
 | **M2 - Persistent agent sessions** | Manage multiple independent tmux sessions, switch and associate them with tasks, discover and reconcile after restart, resume or restart, and open the same session in Ghostty. |
 | **M3 - Jira** | Optional read-only Jira Cloud with scoped tokens in Keychain, assigned issues, local search/filter, native descriptions, criteria and paginated comments. Treat issue content as untrusted; keep sessions usable offline. |
 | **M4 - Git workspaces** | Optional site-scoped project/component mappings, preview and create local worktrees, restore saved associations independently of sessions, and guard explicit removal of clean, integrated trees. Keep branches. No pushes or merge commits. |
-| **M5 - Workflows** | Independent, editable example prompts, optional issue links, a formatted Markdown reader and a manual stage pin for each running session. |
-| **M6 - Agent lifecycle** | Optional Codex and Copilot hook reports for commands started in each tab. Show attention, source, age and unknowns independently of attachment and the manual stage pin. |
+| **M5 - Library** | Read-only browsing of personal and checkout agent files and project notes, plus a formatted Markdown reader. Earlier workflow records and saved task deletion remain available. |
+| **M6 - Agent lifecycle** | Optional Codex and Copilot hook reports for commands started in each tab. Show attention, source, age and unknowns independently of attachment. |
 | **M7 - Code review** | Continuous local diff with changed files on the left and the running session on the right. Refresh as the working tree changes. Add selected file and line references to the agent prompt or copy code. |
 
 The [repository selector](../README.md#choose-a-repository) now connects
@@ -22,11 +22,9 @@ Review. The [optional Git controls](../README.md#choose-how-to-start)
 support explicit origin fetches, fast-forward updates, branch switching
 and new branches from a local or freshly fetched base in either checkout.
 
-[Workflow](../README.md#use-a-workflow-optional) offers investigation,
-design, planning, implementation, verification and review prompts in any order.
-Only an explicit mark changes the stage shown beside a running session.
-The developer decides whether results meet the criteria. Neither a turn
-stop, model text, terminal exit nor a matching file hash proves acceptance.
+The [Library](../README.md#browse-the-library) follows the active checkout
+and keeps plans, investigations, skills, subagents and instructions within
+reach of the terminal.
 See [Review usage](../README.md#review-local-changes),
 [local comparison and handoff](architecture.md#review-and-local-handoff)
 and [M6 verification](../.agent/m6-design.md).

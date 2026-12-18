@@ -9,7 +9,7 @@ Jira assignments and open GitHub issues share the sidebar. You can
 [view up to four sessions together](#split-the-terminal).
 
 [Agent activity](#observe-an-agent-optional),
-[workflows](#use-a-workflow-optional) and
+[Library](#browse-the-library) and
 [local code review](#review-local-changes)
 are optional. You can work without an issue tracker or remote.
 
@@ -84,7 +84,6 @@ never starts an agent or changes a branch.
   it, and the GitHub number or Jira key when the issue is loaded. Hover over
   the repository for the full session path. **Refresh Sessions** (Command-R)
   updates branch names after external changes.
-  A pin shows the [workflow stage](#use-a-workflow-optional) you marked for that session.
   Switching repos opens launch controls in an empty pane or replaces the
   selected display. The previous process keeps running.
 - **No Repository** lets you browse Jira and resume previous sessions. New launches require a repo.
@@ -266,7 +265,7 @@ choose another repository or resume an existing session.
    and press **Command-Return**. Start an agent whenever you’re ready.
    The CLI controls its own prompts and permissions.
 2. Use **+** or **Command-T** to add a terminal tab. Each has a separate
-   shell and history in tmux. All tabs share the checkout, task, workflow
+   shell and history in tmux. All tabs share the checkout, task, Library
    and Review. Changing directory in one tab leaves the others alone.
    File and branch changes in the shared checkout affect all tabs.
 3. Click a tab or use **Show Previous Tab** and **Show Next Tab** in the
@@ -316,7 +315,7 @@ Choose **2**, **3** or **4** beside the toggle. Two panes stack when the
 terminal is narrow. Drag a divider to resize panes or double-click to reset it.
 
 - Click a terminal to type there. The outline marks the selected pane.
-  The sidebar shows the matching pane number. The toolbar, Workflow
+  The sidebar shows the matching pane number. The toolbar, Library
   and Review follow that selection.
 - Use the **⇄** menu in a pane header to pick another session, swap with
   an open pane or choose **New Session**. Selecting a sidebar row focuses
@@ -387,56 +386,49 @@ The helper discards the content and keeps only status, times, app identity and
 hashed provider identifiers with limited ordering data under
 `~/Library/Application Support/Agent Workspace/Activity-v1/`. Copilot's
 generated plugin also lives there. The app doesn't edit your CLI or project
-configuration, grant trust, inspect the terminal or send workflow prompts.
+configuration, grant trust, inspect the terminal or send prompts.
 
-## Use a workflow (optional)
+## Browse the Library
 
-Open **Workflow** beside the terminal. Expand **Investigate**, **Design**,
-**Plan**, **Implement**, **Verify** or **Review** in any order. Each has an
-editable example prompt. You don't have to start a run, submit a response
-or approve anything to use another prompt.
+Open **Library** beside the terminal to read project notes, skills, subagents
+and instructions. The panel labels personal and checkout files and follows
+the selected session or launch checkout. With no checkout, it shows your
+personal files.
 
-- **Copy Prompt** copies the text you see. Paste it into the intended agent,
-  not a shell. Nothing is sent automatically. Edits stay in the open panel
-  until you hide it or switch tasks or sessions.
-- **Add Link to Issue** adds the visible Jira or GitHub issue's URL to
-  this prompt only. It leaves out the title, description and comments.
-  Use the × to remove the link. Filtering the issue out also clears it.
-- **Mark Current** pins the stage to that row in **Running sessions**. You
-  can mark a different stage or clear the pin with ×. Browsing and copying
-  never move it. Two sessions on the same task can have different marks.
-  A mark survives detaching and reopening the app until the session ends.
-  Before starting, **Mark for Next Session** applies to that launch only.
+- **Project notes** discovers Markdown under `.agent`, `.agents`, `docs/plans`,
+  `docs/superpowers`, `plans` and provider planning folders in the checkout.
+- **Skills** includes `SKILL.md` and related Markdown from shared `.agents/skills`,
+  Codex `.codex/skills` and Copilot `.copilot/skills` or `.github/skills` locations.
+- **Subagents** includes Codex TOML, Copilot agent Markdown and shared agent
+  definitions. **Instructions** includes `AGENTS.md`, `AGENTS.override.md` and
+  Copilot instruction Markdown. For personal files, the app uses `~/.agents`,
+  `~/.codex` and `~/.copilot` by default and honors absolute `CODEX_HOME` and
+  `COPILOT_HOME` values in its environment.
 
-**Open Markdown...** shows a local `.md` file in the same panel. For
-example, open a plan your agent wrote and read its headings, lists, tables
-and code blocks beside the terminal. **Back to Prompts** returns to your
-edits. Click the filename to read it again. Use the refresh button to
-reread changes from disk, or the × to close the file. Each session
-remembers its selection until you quit. The app never edits the file
-or adds it to prompts. Choose a regular UTF-8 file you own, up to 64 KiB,
-not a link.
+Search by name, provider, source or path, or use the filter next to Search
+Library. Press Return in the search field to open the selected or first
+visible match. Expand a skill’s related documents using its disclosure button.
+**Back to Library** returns to your results. The refresh button checks for
+new or changed files, and the Library also checks periodically when visible
+in the active window.
 
-For a plan that spans repositories, switch to another repository or
-session and use **Workflow → Recent** to reopen it there. The menu shows
-filenames and folders, newest first. It remembers the last 10 paths across
-app launches, not the file contents. **Clear Recent Markdown** forgets
-the list without closing or deleting any files.
+**Open Markdown…** opens a local UTF-8 Markdown file you own, up to 64 KiB.
+The reader shows formatted Markdown and its source, or selectable TOML text.
+Use the document’s reload button to reread it from disk. Each task or session
+remembers its open documents until you quit. To carry a Markdown file across
+repositories, open it from **Recent**. This menu remembers up to 10 manually
+opened files across app launches. **Clear Recent Markdown** forgets the list
+without closing or deleting files.
 
-To customize examples, put plain UTF-8 files you own (up to 32 KiB each,
-not links) in `~/Library/Application Support/Agent Workspace/Workflows/`:
-`investigate.md`, `architecture.md`, `plan.md`, `implement.md`, `verify.md`
-or `code-review.md`. Reopen **Workflow** to reload. No YAML is needed.
-
-Earlier runs are stored in `Workflow Runs/<task-id>/` under the same support
-directory. Open saved Markdown files with **Open Markdown...**.
+Earlier runs are stored in `Workflow Runs/<task-id>/` under the app’s
+Application Support directory. Open saved Markdown files with **Open Markdown…**.
 
 ## Review local changes
 
 Open **Review** to see files on the left, one continuous diff in the middle
 and your running session on the right. Drag the divider to resize the
 session, double-click it to reset, or hide the pane for more reading space.
-**Back to Terminal** restores the terminal layout and any open Workflow panel.
+**Back to Terminal** restores the terminal layout and the Library if it was open.
 Without a session, Review uses the task’s selected checkout or saved worktree.
 
 Review shows **uncommitted work** in each checkout. It refreshes while
@@ -560,8 +552,8 @@ Remaining manual checks on your Mac:
 - Try Review’s file list, keyboard navigation and VoiceOver on your display.
   In a signed-in agent, select harmless lines and check the inserted
   reference at the prompt before submitting a question.
-- Try different workflow marks on two running sessions for the same task.
-  Check your keyboard layout, dead keys/IME, trackpad,
+- Open Library documents in two running sessions for the same task and
+  switch between them. Check your keyboard layout, dead keys/IME, trackpad,
   Shift-drag and real Command-C/V between native fields and apps, including
   a harmless multiline paste.
 - With authorization, compare plain and observed launches in each signed-in
