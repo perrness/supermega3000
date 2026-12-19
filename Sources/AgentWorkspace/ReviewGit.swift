@@ -227,6 +227,12 @@ struct ReviewGit: Sendable {
             ]
         let indexArgs = ["ls-files", "--stage", "-v", "-z", "--"]
         let index = try git.reviewData(indexArgs, in: path)
+        // This fixed attribute pathspec has no checkout paths or user input.
+        let attributeArgs = [
+            "--no-literal-pathspecs", "ls-files", "-z", "--format=%(eolattr)%x09%(path)", "--",
+            ":(attr:!working-tree-encoding)", ":(attr:-working-tree-encoding)", ":(exclude,attr:ident)",
+        ]
+        let attributes = try git.reviewData(attributeArgs, in: path)
         // With no explicit revision, diff --cached also handles the first commit on an unborn branch.
         let staged = try git.reviewData(["diff", "--cached"] + raw + ["--"], in: path)
         let intent = try git.reviewData(
@@ -235,15 +241,18 @@ struct ReviewGit: Sendable {
         let others = try git.reviewData(["ls-files", "--others", "--exclude-standard", "-z", "--"], in: path)
 
         var files = try ReviewFile.changes(staged, group: .staged)
-        let disk = try ReviewDisk.scan(path: path, index: index, intent: intent, others: others, files: &files)
+        let disk = try ReviewDisk.scan(
+            path: path, index: index, attributes: ReviewLineEndings.attributes(attributes), intent: intent, others: others,
+            files: &files)
         let end = try inspect(current.checkout)
         guard end.head == current.head, end.sameBranch(as: current.branch),
-            try git.reviewData(indexArgs, in: path) == index
+            try git.reviewData(indexArgs, in: path) == index,
+            try git.reviewData(attributeArgs, in: path) == attributes
         else { throw WorkspaceError.changed }
 
         let parts = [
             current.branch ?? "", current.head, WorkflowText.hash(index), WorkflowText.hash(staged),
-            WorkflowText.hash(intent), WorkflowText.hash(others), disk,
+            WorkflowText.hash(attributes), WorkflowText.hash(intent), WorkflowText.hash(others), disk,
         ]
         if let previous, previous.target.checkout == checkout,
             previous.target.sameBranch(as: current.branch), previous.target.head == current.head
@@ -296,7 +305,7 @@ struct ReviewGit: Sendable {
             let disk = try ReviewDisk.read(
                 file.name, under: path, limit: ReviewPatch.limit, hashLength: file.before?.oid.count ?? 64)
             guard disk.version == file.after else { throw WorkspaceError.changed }
-            after = disk.bytes
+            after = before == disk.bytes ? disk.bytes : file.lineEndings.workingBytes(disk.bytes, index: before)
         } else {
             after = try blob(file.after)
         }

@@ -715,7 +715,10 @@ duplicate names. The × next to an added repository removes it from Review.
 These choices stay with the session until you quit.
 
 Review reads local files without fetching or changing Git. It compares
-raw bytes and executable bits, honors repository ignores, and excludes
+file contents and executable bits, honors repository ignores, and uses
+repository text attributes to compare CRLF working files with LF index
+contents. Automatic text rules apply to ordinary text. Files with a
+working-tree encoding or `ident` rule use raw comparison. Review excludes
 global filters and ignores. Conflicts, hidden index flags, submodules,
 links, binary data and size limits can prevent previews. See
 [technical limits](docs/architecture.md#review-and-local-handoff).
