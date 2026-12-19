@@ -50,8 +50,11 @@ final class TerminalController {
     private(set) var sessionBranches: [UUID: String] = [:]
     @ObservationIgnored private var branchRead: Task<Void, Never>?
     @ObservationIgnored private var inventoryDate: ContinuousClock.Instant?
-    @ObservationIgnored private var inventories: [UUID: SessionCheckoutInventory] = [:]
+    private var inventories: [UUID: SessionCheckoutInventory] = [:]
+    @ObservationIgnored private var inventoryRequest = 0
+    @ObservationIgnored private var acceptedInventoryRequests: [UUID: Int] = [:]
     @ObservationIgnored private var locationHistory: [UUID: SessionLocationHistory] = [:]
+    @ObservationIgnored private var activitySampleDates: [UUID: Date] = [:]
     private(set) var sessionActivity: [UUID: SessionActivity] = [:]
     private var activity: [UUID: AgentReading] = [:]
     private var specialists: [UUID: SpecialistObservation] = [:]
@@ -427,20 +430,31 @@ final class TerminalController {
         guard !sessions.isEmpty else {
             sessionBranches = [:]
             inventories = [:]
+            acceptedInventoryRequests = [:]
             inventoryDate = nil
             branchRead = nil
             return
         }
         inventoryDate = .now
+        inventoryRequest += 1
+        let request = inventoryRequest
         branchRead = Task(priority: .utility) { [weak self, manager, sessions, catalog] in
             let result = await manager.sessionBranches(sessions, in: catalog)
             guard !Task.isCancelled, let self,
                 self.sessions.map(\.id) == sessions.map(\.id)
             else { return }
             sessionBranches = result.labels
-            inventories = result.locations
+            for session in sessions {
+                acceptInventory(result.locations[session.id], for: session.id, request: request)
+            }
             branchRead = nil
         }
+    }
+
+    private func acceptInventory(_ inventory: SessionCheckoutInventory?, for sessionID: UUID, request: Int) {
+        guard request > acceptedInventoryRequests[sessionID, default: 0] else { return }
+        acceptedInventoryRequests[sessionID] = request
+        inventories[sessionID] = inventory
     }
 
     var observedSessions: [UUID] {
@@ -544,7 +558,9 @@ final class TerminalController {
     private func forgetActivity(_ session: WorkspaceSession, mayReturn: Bool = false) {
         sessionActivity[session.id] = nil
         inventories[session.id] = nil
+        acceptedInventoryRequests[session.id] = nil
         locationHistory[session.id] = nil
+        activitySampleDates[session.id] = nil
         if mayReturn {
             loseSpecialists(session)
         } else {
@@ -663,22 +679,52 @@ final class TerminalController {
         }
     }
 
+    private struct ActivitySources {
+        let tabs: [TerminalTab]
+        let locations: [UUID: [HookLocation]]
+        var terminal: TerminalSnapshot?
+        var agent: AgentActivitySnapshot?
+    }
+
+    private func activitySources(for session: WorkspaceSession) async throws -> ActivitySources? {
+        if session.program == .shell {
+            guard let snapshot = try await manager.terminalSnapshot(session) else { return nil }
+            return ActivitySources(tabs: snapshot.tabs, locations: snapshot.locations, terminal: snapshot)
+        }
+        guard let panes = try await manager.sessionTabs(session) else { return nil }
+        let state = session.observation == .hooks && !Task.isCancelled ? try? await manager.activity(session) : nil
+        return ActivitySources(tabs: panes, locations: state.map { [session.id: $0.locations] } ?? [:], agent: state)
+    }
+
+    private func scanActivity(_ tabs: [TerminalTab]) async -> [UInt32: TerminalProcessActivity] {
+        let worker = Task.detached(priority: .utility) {
+            var scans: [UInt32: TerminalProcessActivity] = [:]
+            let deadline = ContinuousClock.now + .milliseconds(400)
+            for tab in tabs where !Task.isCancelled && .now < deadline {
+                if let target = tab.processTarget { scans[tab.id] = TerminalProcessScanner.scan(target) }
+            }
+            return scans
+        }
+        return await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+    }
+
     private func updateSessionActivity(
-        _ session: WorkspaceSession, tabs: [TerminalTab], locations: [UUID: [HookLocation]],
+        _ session: WorkspaceSession, sources: ActivitySources,
         scans: [UInt32: TerminalProcessActivity], sampled: Date
     ) {
+        guard sampled >= (activitySampleDates[session.id] ?? .distantPast) else { return }
         let inventory = inventories[session.id]
         let now = Date()
         let since = specialistGaps[session.id] ?? opened
         var history = locationHistory[session.id] ?? SessionLocationHistory()
-        for (invocation, reports) in locations {
-            let title = tabs.first { $0.agent?.id == invocation }?.title
+        for (invocation, reports) in sources.locations {
+            let title = sources.tabs.first { $0.agent?.id == invocation }?.title
             for report in reports where report.date >= since && report.date <= now {
                 _ = history.report(report.prefixes, at: report.date, tabTitle: title, in: inventory)
             }
         }
         var summary = SessionActivity(launch: inventory?.launch)
-        for tab in tabs {
+        for tab in sources.tabs {
             let program = tab.agent?.program ?? session.program
             let invocation = session.program == .shell ? tab.agent?.id : session.id
             var detail = SessionActivity.Tab(
@@ -707,7 +753,47 @@ final class TerminalController {
         summary.last = history.lastUsed(in: inventory, excluding: summary.live)
         summary.lastReport = history.report(for: summary.last)
         locationHistory[session.id] = history
+        activitySampleDates[session.id] = sampled
         if summary != sessionActivity[session.id] { sessionActivity[session.id] = summary }
+    }
+
+    func reviewChoices(for context: ReviewContext) -> SessionReviewChoices {
+        guard let id = context.sessionID else { return SessionReviewChoices(context: context, inventory: nil) }
+        let live = sessionActivity[id]?.live ?? []
+        let inventory = inventories[id]
+        return SessionReviewChoices(
+            context: context, inventory: inventory,
+            live: live, last: locationHistory[id]?.lastUsed(in: inventory, excluding: live))
+    }
+
+    func initialReviewCheckout(for context: ReviewContext, isCurrent: () -> Bool) async -> SessionCheckoutLocation? {
+        guard let session = selected, context.sessionID == session.id, context.checkout != nil,
+            reviewContext == context, isCurrent(), !Task.isCancelled
+        else { return nil }
+        func current() -> Bool {
+            !Task.isCancelled && isCurrent() && reviewContext == context
+                && selected.map({ $0.observation == session.observation && session.matches($0) }) == true
+        }
+        inventoryRequest += 1
+        let request = inventoryRequest
+        let refreshed = await manager.sessionBranches([session], in: catalog)
+        guard current() else { return nil }
+        acceptInventory(refreshed.locations[session.id], for: session.id, request: request)
+        let started = Date()
+        let sources = try? await activitySources(for: session)
+        guard current() else { return nil }
+        let sampled = Date()
+        let scans = await scanActivity(sources?.tabs ?? [])
+        guard current() else { return nil }
+
+        let inventory = inventories[session.id]
+        if let sources, (specialistGaps[session.id] ?? opened) <= started,
+            let checkout = context.checkout, let inventory,
+            inventory.launch.matchesCheckout(checkout)
+        {
+            updateSessionActivity(session, sources: sources, scans: scans, sampled: sampled)
+        }
+        return reviewChoices(for: context).suggestion
     }
 
     func refreshActivity() async {
@@ -723,42 +809,24 @@ final class TerminalController {
                     && sessions.contains(where: { $0.observation == session.observation && session.matches($0) })
             }
             do {
-                let currentTabs: [TerminalTab]
-                var locations: [UUID: [HookLocation]] = [:]
-                if session.program == .shell, let snapshot = try await manager.terminalSnapshot(session) {
-                    guard current() else { return }
-                    apply(snapshot, to: session)
-                    currentTabs = snapshot.tabs
-                    locations = snapshot.locations
-                } else if session.program != .shell, let panes = try await manager.sessionTabs(session) {
-                    guard current() else { return }
-                    currentTabs = panes
-                    if session.observation == .hooks {
-                        let state = try? await manager.activity(session)
-                        guard current() else { return }
-                        updateActivity(session.id, state: state?.root)
-                        updateSpecialists(session.id, snapshot: state?.specialistSnapshot ?? .unavailable,
-                                          scope: specialistScope(in: session), at: Date())
-                        locations[session.id] = state?.locations
-                    }
-                } else {
+                guard let sources = try await activitySources(for: session) else {
                     guard current() else { return }
                     lostActivity(session)
                     missingSession = true
                     continue
                 }
-                let sampled = Date()
-                let workers = Task.detached(priority: .utility) {
-                    var scans: [UInt32: TerminalProcessActivity] = [:]
-                    let deadline = ContinuousClock.now + .milliseconds(400)
-                    for tab in currentTabs where !Task.isCancelled && .now < deadline {
-                        if let target = tab.processTarget { scans[tab.id] = TerminalProcessScanner.scan(target) }
-                    }
-                    return scans
-                }
-                let scans = await withTaskCancellationHandler { await workers.value } onCancel: { workers.cancel() }
                 guard current() else { return }
-                updateSessionActivity(session, tabs: currentTabs, locations: locations, scans: scans, sampled: sampled)
+                if let snapshot = sources.terminal {
+                    apply(snapshot, to: session)
+                } else if session.observation == .hooks {
+                    updateActivity(session.id, state: sources.agent?.root)
+                    updateSpecialists(session.id, snapshot: sources.agent?.specialistSnapshot ?? .unavailable,
+                                      scope: specialistScope(in: session), at: Date())
+                }
+                let sampled = Date()
+                let scans = await scanActivity(sources.tabs)
+                guard current() else { return }
+                updateSessionActivity(session, sources: sources, scans: scans, sampled: sampled)
             } catch {
                 guard current() else { return }
                 lostActivity(session)

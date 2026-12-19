@@ -121,7 +121,7 @@ struct ReviewGit: Sendable {
         } else {
             admin = nil
         }
-        if let admin { try checkStorage(admin) }
+        if let admin { try checkStorage(admin, externalWorktree: checkout.linked?.path) }
         let entries = try git.trees(in: repository).filter { $0.path == checkout.path }
         guard entries.count == 1, let entry = entries.first, !entry.prunable else { throw WorkspaceError.stale }
         if let admin, try git.adminDirectory(at: checkout.path, in: repository) != admin {
@@ -173,7 +173,7 @@ struct ReviewGit: Sendable {
         return text
     }
 
-    private func checkStorage(_ path: String) throws {
+    private func checkStorage(_ path: String, externalWorktree: String? = nil) throws {
         let unsafe = WorkspaceError(
             "Review requires ordinary local Git storage without config includes, redirected paths or external commands."
         )
@@ -188,7 +188,8 @@ struct ReviewGit: Sendable {
         guard try fileInfo(path + "/index.lock") == nil, try fileInfo(path + "/HEAD.lock") == nil else {
             throw WorkspaceError("Git is updating the checkout. Wait for it to finish, then refresh.")
         }
-        for file in [path + "/config", path + "/config.worktree"] {
+        for name in ["config", "config.worktree"] {
+            let file = path + "/" + name
             guard let info = try fileInfo(file) else { continue }
             guard info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1, info.st_size <= 1024 * 1024 else {
                 throw unsafe
@@ -199,9 +200,18 @@ struct ReviewGit: Sendable {
             for key in keys.split(separator: 0) {
                 let key = String(decoding: key, as: UTF8.self).lowercased()
                 if key.hasPrefix("include.") || key.hasPrefix("includeif.") || key.hasPrefix("filter.")
-                    || key.hasPrefix("hook.") || key == "core.worktree" || key == "core.alternaterefscommand"
+                    || key.hasPrefix("hook.") || key == "core.alternaterefscommand"
                 {
                     throw unsafe
+                }
+                if key == "core.worktree" {
+                    // An external worktree can name its own verified physical root.
+                    guard name == "config.worktree", let externalWorktree,
+                        try physicalPath(externalWorktree).utf8.elementsEqual(externalWorktree.utf8),
+                        try git.reviewData(
+                            ["config", "--file", file, "--no-includes", "-z", "--get-all", "core.worktree"],
+                            in: "/") == Data(externalWorktree.utf8) + Data([0])
+                    else { throw unsafe }
                 }
             }
         }

@@ -64,6 +64,7 @@ extension SessionManager {
                 guard let tree = trees.first(where: { $0.path == path && !$0.prunable }) else { continue }
                 if let saved = catalog.workspace(for: session), (try? DirectoryID(path)) != saved.directory { continue }
                 labels[session.id] = tree.branch ?? "Detached HEAD"
+                let repositoryTask = WorkspaceTask(repository: repo)
                 let candidates = verified.compactMap { entry, identity -> SessionCheckoutLocation? in
                     guard let prefixes = LocationPrefixes(entry.path) else { return nil }
                     let checkout: ReviewCheckout
@@ -71,10 +72,13 @@ extension SessionManager {
                         guard saved.repository == repo, saved.directory == identity?.directory, saved.admin == identity?.admin
                         else { return nil }
                         checkout = ReviewCheckout(task: saved.task, repository: repo, managed: saved)
-                    } else {
-                        guard identity == nil || (try? review.allowsExternalCheckout(at: entry.path)) == true
+                    } else if let identity {
+                        let task = session.task.repositoryID == nil ? session.task.scoped(to: repositoryTask) : session.task
+                        guard task.belongs(to: repo), (try? review.allowsExternalCheckout(at: entry.path)) == true
                         else { return nil }
-                        checkout = ReviewCheckout(task: session.task, repository: repo, managed: nil, linked: identity)
+                        checkout = ReviewCheckout(task: task, repository: repo, managed: nil, linked: identity)
+                    } else {
+                        checkout = ReviewCheckout(task: repositoryTask, repository: repo, managed: nil)
                     }
                     return SessionCheckoutLocation(
                         checkout: checkout, branch: entry.branch ?? "Detached HEAD", prefixes: prefixes)

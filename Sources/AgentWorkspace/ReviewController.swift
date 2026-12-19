@@ -27,6 +27,16 @@ final class ReviewController {
     var stale: String? { comparisons.first?.problem }
     var primaryCheckout: ReviewCheckout? { comparisons.first?.checkout }
     var usingSessionWorktree: Bool { primaryCheckout != nil && primaryCheckout != context?.checkout }
+    var excludedRepositoryPaths: Set<String> {
+        var paths = Set(comparisons.map(\.id))
+        if let launch = context?.checkout { paths.insert(launch.path) }
+        return paths
+    }
+
+    func canRemoveRepository(_ path: String) -> Bool {
+        comparisons.dropFirst().contains { $0.id == path }
+    }
+
     var selectedComparison: ReviewComparison? {
         guard let root = browser.root else { return comparisons.first }
         return comparisons.first { $0.id == root }
@@ -90,13 +100,29 @@ final class ReviewController {
             ? nil : ViewedFiles(target: snapshot.target, files: marked)
     }
 
-    func open(_ context: ReviewContext) async {
+    func open(
+        _ context: ReviewContext,
+        initialCheckout: (@MainActor (_ isCurrent: () -> Bool) async -> SessionCheckoutLocation?)? = nil
+    ) async {
         guard !Task.isCancelled else { return }
         leave()
         self.context = context
         guard let checkout = context.checkout else { return }
         comparisons = ([checkout] + (additions[context] ?? [])).map { ReviewComparison(checkout: $0) }
-        await refresh(visit: visit)
+        let token = visit
+        busy = true
+        defer { if token == visit { busy = false } }
+        if context.sessionID != nil, let initialCheckout {
+            let suggestion = await initialCheckout { token == self.visit }
+            guard token == visit, !Task.isCancelled else { return }
+            if let suggestion {
+                busy = false
+                await chooseSessionCheckout(suggestion, visit: token)
+                guard token == visit, !Task.isCancelled else { return }
+                busy = true
+            }
+        }
+        await readComparisons(visit: token)
     }
 
     func chooseSessionCheckout(_ choice: SessionCheckoutLocation?, visit token: UUID) async {
@@ -134,9 +160,10 @@ final class ReviewController {
             comparisons = [ReviewComparison(checkout: checkout, snapshot: snapshot, checked: snapshot.date)] + retained
             browser = ReviewFileBrowser()
             updateBrowser(restoring: marks)
-            busy = false
+            let selectedVisit = visit
+            defer { if selectedVisit == visit { busy = false } }
             if comparisons.dropFirst().contains(where: { $0.snapshot == nil }) {
-                await readComparisons(visit: visit, startingAt: 1)
+                await readComparisons(visit: selectedVisit, startingAt: 1)
             }
         }
     }
@@ -163,8 +190,7 @@ final class ReviewController {
     func addRepositories(_ urls: [URL], visit: UUID) async {
         guard let context, !urls.isEmpty, begin(visit) else { return }
         defer { if visit == self.visit { busy = false } }
-        var included = Set(comparisons.map(\.id))
-        if let original = context.checkout?.path { included.insert(original) }
+        var included = excludedRepositoryPaths
         var chosen: [ReviewComparison] = []
         var problems: [String] = []
         for url in urls {
@@ -193,7 +219,7 @@ final class ReviewController {
 
     func removeRepository(_ path: String, visit: UUID) {
         guard self.visit == visit, !busy, let context,
-            let index = comparisons.firstIndex(where: { $0.id == path }), index > 0
+            let index = comparisons.indices.dropFirst().first(where: { comparisons[$0].id == path })
         else { return }
         checkRequest = nil
         let removed = comparisons.remove(at: index)
