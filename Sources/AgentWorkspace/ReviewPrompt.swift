@@ -44,7 +44,7 @@ struct ReviewPrompt {
     }
 
     /// The JSON strings are reversible, including indentation, line endings and controls.
-    private static func quote(_ text: String, limit: Int = .max) -> String {
+    static func quote(_ text: String, limit: Int = .max) -> String {
         var quoted = "\""
         var remaining = limit - 2
         for scalar in text.unicodeScalars {

@@ -506,6 +506,38 @@ struct ReviewGit: Sendable {
         return try ReviewSource(file: file, before: bytes.before, after: bytes.after, disk: bytes.disk)
     }
 
+    func guideAnchors(_ anchors: [UUID: [ReviewGuide.Anchor]], in snapshot: ReviewSnapshot)
+        throws -> Set<ReviewGuide.Anchor>
+    {
+        if !anchors.isEmpty { try verify(snapshot.target, branch: snapshot.branch) }
+        var verified = Set<ReviewGuide.Anchor>()
+        for file in snapshot.files {
+            guard let candidates = anchors[file.id], file.problem == nil, file.special == nil else { continue }
+            try Task.checkCancellation()
+            do {
+                let bytes = try fileBytes(file, at: snapshot.target.checkout.path)
+                let before = try ReviewPatch.lines(bytes.before).count
+                let after = try ReviewPatch.lines(bytes.disk ?? bytes.after).count
+                try ReviewPatch.checkLineCount(before + after)
+                verified.formUnion(candidates.filter {
+                    $0.verified(before: file.before == nil ? nil : before,
+                        after: file.after == nil ? nil : after)
+                })
+            } catch let error as WorkspaceError where error == .changed || error == .stale {
+                throw WorkspaceError("Couldn’t verify the requested comparison. Refresh and regenerate the guide.")
+            } catch {
+                try Task.checkCancellation()
+                // Non-text and oversized changes still have a file entry.
+            }
+        }
+        let current = try? read(snapshot.target.checkout, branch: snapshot.branch?.request)
+        try Task.checkCancellation()
+        guard current?.digest == snapshot.digest else {
+            throw WorkspaceError("Couldn’t verify the requested comparison. Refresh and regenerate the guide.")
+        }
+        return verified
+    }
+
     func checkpoint(_ file: ReviewFile, in snapshot: ReviewSnapshot, scope: ReviewCheckpoint.Scope) throws -> ReviewCheckpoint {
         let bytes = try checkedBytes(file, in: snapshot)
         let savedDisk = bytes.disk.flatMap { data -> Data? in

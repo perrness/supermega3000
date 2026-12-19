@@ -55,6 +55,8 @@ final class ReviewController {
     private(set) var marking: UUID?
     private(set) var checkpoints: [UUID: ReviewCheckpoint] = [:]
     private let checkpointStore: ReviewCheckpointStore
+    private(set) var guideRequest: ReviewGuideRequest?
+    private(set) var guide: ReviewGuide?
 
     init(git: ReviewGit = ReviewGit(), pasteboard: NSPasteboard? = nil) {
         self.git = git
@@ -73,6 +75,8 @@ final class ReviewController {
         markRequest = nil
         marking = nil
         checkpoints = [:]
+        guideRequest = nil
+        guide = nil
         context = nil
         busy = false
         comparisons = []
@@ -407,6 +411,96 @@ final class ReviewController {
                 return
             }
         }
+    }
+
+    var guideScope: ReviewGuideRequest.Scope? {
+        guard let context, !busy else { return nil }
+        return ReviewGuideRequest.Scope(task: context.task, comparisons: comparisons)
+    }
+
+    var canRequestGuide: Bool {
+        guideScope != nil && comparisons.contains { $0.snapshot?.files.isEmpty == false }
+    }
+
+    func prepareGuide(task: ReviewPrompt.TaskContext? = nil, chat: ReviewChat? = nil) -> ReviewGuideDraft? {
+        guard canRequestGuide, let scope = guideScope else { return nil }
+        let request = ReviewGuideRequest(scope: scope, comparisons: comparisons, task: task)
+        return ReviewGuideDraft(request: request, visit: visit, chat: chat, previous: guideRequest?.id)
+    }
+
+    func activateGuide(_ draft: ReviewGuideDraft) -> Bool {
+        guard draft.isCurrent(in: self) else { return false }
+        guideRequest = draft.request
+        return true
+    }
+
+    func importGuide(_ text: String) async throws {
+        guard let request = guideRequest, request.scope == guideScope else {
+            throw WorkspaceError("The task or comparison changed. Regenerate the guide.")
+        }
+        let result = try ReviewGuide.decode(text, request: request.id)
+        let token = visit
+        let candidate = ReviewGuide(request: request, result: result, verified: [])
+        var checks: [String: [UUID: [ReviewGuide.Anchor]]] = [:]
+        for entry in candidate.groups {
+            let members = Dictionary(uniqueKeysWithValues: entry.changes.map { ($0.id, $0) })
+            for (id, anchors) in Dictionary(grouping: entry.anchors, by: \.change) {
+                guard let change = members[id], let (_, file) = guideFile(change) else { continue }
+                let valid = anchors.filter { $0.start > 0 && $0.end >= $0.start }
+                if !valid.isEmpty { checks[change.root, default: [:]][file.id] = valid }
+            }
+        }
+        let snapshots = comparisons.compactMap(\.snapshot)
+        let read = Task.detached(priority: .utility) { [git, checks, snapshots] in
+            var verified = Set<ReviewGuide.Anchor>()
+            for snapshot in snapshots {
+                try Task.checkCancellation()
+                let anchors = checks[snapshot.target.checkout.path] ?? [:]
+                verified.formUnion(try git.guideAnchors(anchors, in: snapshot))
+            }
+            return verified
+        }
+        let verified = try await withTaskCancellationHandler {
+            try await read.value
+        } onCancel: {
+            read.cancel()
+        }
+        try Task.checkCancellation()
+        guard token == visit, request.id == guideRequest?.id, request.scope == guideScope else {
+            throw WorkspaceError("The task or comparison changed. Regenerate the guide.")
+        }
+        guide = ReviewGuide(request: request, result: result, verified: verified)
+    }
+
+    private func guideFile(_ change: ReviewGuideRequest.Change) -> (ReviewSnapshot, ReviewFile)? {
+        guard let comparison = comparisons.first(where: { $0.id == change.root }), comparison.problem == nil,
+            let snapshot = comparison.snapshot, let file = snapshot.files.first(where: { $0.key == change.key })
+        else { return nil }
+        return (snapshot, file)
+    }
+
+    func openGuideChange(_ id: String) -> Bool {
+        guard let guide, guide.request.scope == guideScope,
+            let change = guide.request.changes.first(where: { $0.id == id }),
+            let (_, file) = guideFile(change)
+        else { return false }
+        if !browser.matches.contains(where: { $0.file.id == file.id }) { browser.clearFilters() }
+        browser.jump(to: file.id)
+        return browser.selection == file.id
+    }
+
+    struct GuideLanding: Equatable {
+        let navigation: UUID
+        let file: UUID
+        let side: ReviewSource.Side
+        let line: Int
+    }
+
+    func openGuideAnchor(_ anchor: ReviewGuide.Anchor) -> GuideLanding? {
+        guard let guide, guide.groups.contains(where: { $0.anchors.contains(anchor) && guide.isNavigable(anchor, in: $0) }),
+            openGuideChange(anchor.change), let file = browser.selection
+        else { return nil }
+        return GuideLanding(navigation: browser.navigation, file: file, side: anchor.side.source, line: anchor.start)
     }
 
     struct SourceRequest: Equatable {

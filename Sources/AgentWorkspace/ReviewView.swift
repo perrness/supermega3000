@@ -12,6 +12,9 @@ struct ReviewView: View {
     @ViewState private var compactCheckoutPicker = false
     @ViewState private var details = false
     @ViewState private var finding = false
+    @State private var guiding = false
+    @State private var guideLanding: ReviewController.GuideLanding?
+    @State private var guideFileNavigation: UUID?
     @AppStorage("reviewWrapLines") private var wrap = true
 
     var body: some View {
@@ -33,6 +36,18 @@ struct ReviewView: View {
                     ReviewComparisonPicker(controller: controller).id(controller.visit)
                     Divider()
                 }
+                if controller.canRequestGuide || controller.guideRequest != nil || guiding {
+                    HStack {
+                        Picker("Review mode", selection: $guiding) {
+                            Text("All Files").tag(false)
+                            Text("Guide").tag(true)
+                        }
+                        .pickerStyle(.segmented).labelsHidden().fixedSize()
+                        Spacer()
+                    }
+                    .controlSize(.small).padding(.horizontal, 12).padding(.vertical, 5)
+                    Divider()
+                }
                 if let error = controller.error {
                     HStack {
                         ReviewWarning(error)
@@ -42,13 +57,32 @@ struct ReviewView: View {
                     }
                     .padding(10)
                 }
-                content
+                if guiding {
+                    ReviewGuideView(controller: controller,
+                        chat: chat?.sessionID == context.sessionID ? chat : nil, task: task
+                    ) { change in
+                        guard controller.openGuideChange(change) else { return }
+                        guideLanding = nil
+                        guideFileNavigation = controller.browser.navigation
+                        guiding = false
+                    } showAnchor: { anchor in
+                        guard let landing = controller.openGuideAnchor(anchor) else { return }
+                        guideLanding = landing
+                        guideFileNavigation = nil
+                        guiding = false
+                    }
+                } else {
+                    content
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background { WorkspaceCanvas() }
         .task(id: context) {
             finding = false
+            guiding = false
+            guideLanding = nil
+            guideFileNavigation = nil
             await controller.open(context) { isCurrent in
                 await terminal?.initialReviewCheckout(for: context, isCurrent: isCurrent)
             }
@@ -232,7 +266,8 @@ struct ReviewView: View {
         let visit = controller.visit
         if !browser.matches.isEmpty {
             ReviewDiffView(controller: controller, visit: visit,
-                chat: chat?.sessionID == context.sessionID ? chat : nil, task: task, wrap: wrap, finding: $finding)
+                chat: chat?.sessionID == context.sessionID ? chat : nil, task: task, wrap: wrap,
+                finding: $finding, guideLanding: guideLanding, guideFileNavigation: guideFileNavigation)
                 .id(visit)
         } else if controller.busy {
             ProgressView("Reading changes…").controlSize(.small)

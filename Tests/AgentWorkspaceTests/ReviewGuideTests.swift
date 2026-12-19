@@ -1,0 +1,268 @@
+import SwiftUI
+import Testing
+
+@testable import AgentWorkspace
+
+@MainActor
+struct ReviewGuideTests {
+    @Test func validatesResultEnvelopeAndAcceptsPartialOutput() throws {
+        let request = UUID()
+        let envelope = """
+            {"version":1,"request":"\(request)","futureSection":{"optional":true}}
+            """
+        #expect(try ReviewGuide.decode(envelope, request: request).groups == nil)
+        #expect(throws: WorkspaceError.self) { try ReviewGuide.decode(envelope, request: UUID()) }
+        #expect(throws: WorkspaceError.self) {
+            try ReviewGuide.decode(envelope.replacingOccurrences(of: "\"version\":1", with: "\"version\":2"),
+                request: request)
+        }
+        #expect(throws: WorkspaceError.self) { try ReviewGuide.decode("not JSON", request: request) }
+        #expect(throws: WorkspaceError.self) {
+            try ReviewGuide.decode(String(repeating: " ", count: ReviewGuide.byteLimit) + envelope, request: request)
+        }
+    }
+
+    @Test func importsGroupsAndVerifiedAnchorsAcrossCheckoutsAndKeepsViewedMarks() async throws {
+        let fixture = try GitFixture()
+        let extra = try GitFixture()
+        let repo = try LocalRepository(path: fixture.repository.path)
+        let task = WorkspaceTask.change.scoped(to: WorkspaceTask(repository: repo))
+        let localPath = fixture.repository.appendingPathComponent("tracked")
+        try Data("staged first\nstaged second\n".utf8).write(to: localPath)
+        try fixture.git("add", "tracked")
+        try Data("working first\nworking second\n".utf8).write(to: localPath)
+        try Data("other checkout\n".utf8).write(to: extra.repository.appendingPathComponent("tracked"))
+        try Data([0, 1, 2]).write(to: fixture.repository.appendingPathComponent("binary"))
+        let omitted = fixture.repository.appendingPathComponent("oversized")
+        try Data().write(to: omitted)
+        let handle = try FileHandle(forWritingTo: omitted)
+        try handle.truncate(atOffset: 16 * 1024 * 1024 + 1)
+        try handle.close()
+
+        let review = ReviewController(git: ReviewGit(store: WorkspaceStore(location: fixture.support)))
+        await review.open(ReviewContext(task: task, repository: repo))
+        await review.addRepositories([extra.repository], visit: review.visit)
+        let draft = try #require(review.prepareGuide())
+        #expect(review.activateGuide(draft))
+        let request = draft.request
+        let staged = try #require(request.changes.first { $0.key.group == .staged })
+        let working = try #require(request.changes.first { $0.root == repo.path && $0.key.group == .unstaged })
+        let other = try #require(request.changes.first { $0.root != repo.path && $0.name == "tracked" })
+        #expect(Set([staged.id, working.id, other.id]).count == 3)
+        let prompt = request.prompt
+        #expect(ReviewPrompt.accepts(prompt))
+        #expect(prompt.contains(request.id.uuidString))
+        #expect(prompt.contains(task.source.id))
+
+        let text = """
+            {"version":1,"request":"\(request.id)","groups":[
+              {"title":"Main checkout","changes":["\(staged.id)","Cunknown","\(staged.id)"],
+                "anchors":[
+                  {"change":"\(staged.id)","side":"after","start":2,"end":2,"label":"staged line"},
+                  {"change":"\(staged.id)","side":"after","start":2,"end":2,"label":"staged line"},
+                  {"change":"\(staged.id)","side":"after","start":2,"end":3,"label":"out of range"},
+                  {"change":"\(working.id)","side":"after","start":1,"end":1,"label":"unassigned"}]},
+              {"title":"Other checkout","changes":["\(staged.id)","\(other.id)"],
+                "anchors":[{"change":"\(other.id)","side":"after","start":1,"end":1,"label":"other line"}]}
+            ]}
+            """
+        let stagedFile = try #require(review.snapshot?.files.first { $0.key == staged.key })
+        // The incomplete checkout blocks new checkpoints, so use the existing mark from the other checkout.
+        let otherFile = try #require(review.comparisons.last?.snapshot?.files.first { $0.key == other.key })
+        await review.setViewed(true, for: otherFile.id, visit: review.visit)
+        #expect(review.browser.viewed == [otherFile.id])
+        review.browser.hideViewed = true
+        review.browser.query = "binary"
+        try await review.importGuide(text)
+
+        let guide = try #require(review.guide)
+        #expect(guide.groups.map { $0.changes.map(\.id) } == [[staged.id], [other.id]])
+        #expect(guide.ungrouped.map(\.name).sorted() == ["binary", "oversized", "tracked"])
+        #expect(guide.invalidReferences == 1)
+        #expect(guide.duplicateReferences == 3)
+        let first = try #require(guide.groups.first)
+        #expect(first.anchors.map { guide.isNavigable($0, in: first) } == [true, false, false])
+        #expect(review.openGuideAnchor(first.anchors[1]) == nil)
+        let landing = try #require(review.openGuideAnchor(first.anchors[0]))
+        #expect(landing.file == stagedFile.id && landing.line == 2 && landing.side == .after)
+        let source = try await review.source(#require(review.sourceRequest))
+        let version = try #require(source[landing.side])
+        let sourceDiff = ReviewDiff(root: repo.path, file: stagedFile, source: version.display)
+        let row = try #require(sourceDiff.row(for: ReviewDiff.Anchor(file: landing.file, side: landing.side, line: landing.line)))
+        #expect(sourceDiff.section(at: row)?.line(at: row)?.text == "staged second")
+        review.browser.hideViewed = true
+        #expect(review.openGuideChange(other.id))
+        #expect(review.browser.selection == otherFile.id)
+        #expect(review.browser.root == other.root)
+        #expect(!review.browser.filtering)
+        #expect(review.browser.viewed == [otherFile.id])
+
+        let binary = try #require(guide.ungrouped.first { $0.name == "binary" })
+        #expect(review.openGuideChange(binary.id))
+        await review.loadPreviews(visit: review.visit, request: review.browser.loadRequest)
+        let section = try #require(review.browser.diff.sections.first { $0.file.id == review.browser.selection })
+        #expect(section.file.name == "binary")
+        #expect(section.message != nil)
+    }
+
+    @Test func truncationKeepsUnlistedChangesUngrouped() throws {
+        let fixture = try GitFixture()
+        let repo = try LocalRepository(path: fixture.repository.path)
+        let task = WorkspaceTask(repository: repo)
+        let checkout = ReviewCheckout(task: task, repository: repo, managed: nil)
+        let files = (0..<110).map { index in
+            ReviewFile(group: .untracked, change: "Added",
+                name: "file-\(index)-" + String(repeating: "x", count: 180))
+        }
+        let snapshot = ReviewSnapshot(target: ReviewTarget(checkout: checkout, branch: "main", head: "123"),
+            files: files, digest: "test")
+        let comparisons = [ReviewComparison(checkout: checkout, snapshot: snapshot)]
+        let scope = try #require(ReviewGuideRequest.Scope(task: task, comparisons: comparisons))
+        let request = ReviewGuideRequest(scope: scope, comparisons: comparisons, task: nil)
+        let tail = try #require(request.changes.last)
+        #expect(!request.offered.contains(tail.id))
+        #expect(request.prompt.contains("manifest is truncated"))
+        #expect(ReviewPrompt.accepts(request.prompt))
+        let text = """
+            {"version":1,"request":"\(request.id)","groups":[{"title":"Guessed","changes":["\(tail.id)"]}]}
+            """
+        let result = try ReviewGuide.decode(text, request: request.id)
+        let guide = ReviewGuide(request: request, result: result, verified: [])
+        #expect(guide.groups.first?.changes.isEmpty == true)
+        #expect(guide.ungrouped.map(\.id).contains(tail.id))
+    }
+
+    @Test func regenerateKeepsPriorRequestUntilCapturedChatAcceptsPrompt() async throws {
+        let fixture = try GitFixture()
+        let repo = try LocalRepository(path: fixture.repository.path)
+        let task = WorkspaceTask(repository: repo)
+        let session = WorkspaceSession(id: UUID(), task: task, program: .codex,
+            directory: repo.url, worktreeID: nil)
+        try Data("edit\n".utf8).write(to: fixture.repository.appendingPathComponent("tracked"))
+        let review = ReviewController(git: ReviewGit(store: WorkspaceStore(location: fixture.support)))
+        await review.open(ReviewContext(task: task, repository: repo, session: session))
+
+        let prior = try #require(review.prepareGuide())
+        #expect(review.activateGuide(prior))
+        let canceled = try #require(review.prepareGuide())
+        #expect(canceled.request.id != prior.request.id)
+        #expect(review.guideRequest?.id == prior.request.id)
+        try await review.importGuide("""
+            {"version":1,"request":"\(prior.request.id)"}
+            """)
+
+        var original: [String] = []
+        var switched: [String] = []
+        var chat = ReviewChat(sessionID: session.id, isAvailable: { true }) { text, current in
+            guard current() else { return false }
+            original.append(text)
+            return true
+        }
+        let draft = try #require(review.prepareGuide(chat: chat))
+        chat = ReviewChat(sessionID: session.id, isAvailable: { true }) { text, current in
+            guard current() else { return false }
+            switched.append(text)
+            return true
+        }
+        let replacement = try #require(review.prepareGuide(chat: chat))
+        let added = await draft.insert("editable guide prompt", in: review)
+        #expect(added)
+        #expect(original == ["editable guide prompt"])
+        #expect(switched.isEmpty)
+        #expect(review.guideRequest?.id == draft.request.id)
+        #expect(!replacement.isCurrent(in: review))
+    }
+
+    @Test func verifiesCheckoutIdentityBeforeReadingAnchorBlobs() throws {
+        let fixture = try GitFixture()
+        let repo = try LocalRepository(path: fixture.repository.path)
+        let checkout = ReviewCheckout(task: WorkspaceTask(repository: repo), repository: repo, managed: nil)
+        try Data("edit\n".utf8).write(to: fixture.repository.appendingPathComponent("tracked"))
+        try fixture.git("add", "tracked")
+        let store = WorkspaceStore(location: fixture.support)
+        let snapshot = try ReviewGit(store: store).read(checkout)
+        let file = try #require(snapshot.files.first)
+        try FileManager.default.moveItem(at: repo.url, to: fixture.root.appendingPathComponent("old-checkout"))
+        try FileManager.default.createDirectory(at: repo.url, withIntermediateDirectories: true)
+        let executable = fixture.root.appendingPathComponent("git-spy")
+        let log = executable.appendingPathExtension("called")
+        let script = """
+            #!/bin/sh
+            /usr/bin/touch "$0.called"
+            exit 1
+            """
+        try Data(script.utf8).write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        let git = ReviewGit(store: store, git: GitClient(executable: executable))
+        let anchor = ReviewGuide.Anchor(change: "C1", side: .after, start: 1, end: 1, label: "line")
+        #expect(throws: WorkspaceError.self) { try git.guideAnchors([file.id: [anchor]], in: snapshot) }
+        #expect(!FileManager.default.fileExists(atPath: log.path))
+    }
+
+    @Test func fileLandingScrollsNewCodeTableToSecondFile() async throws {
+        _ = NSApplication.shared
+        let review = ReviewController()
+        let first = ReviewFile(group: .untracked, change: "Added", name: "first")
+        let second = ReviewFile(group: .untracked, change: "Added", name: "second")
+        review.browser.load([("project", [first, second])])
+        let bytes = Data(String(repeating: "line\n", count: 200).utf8)
+        review.browser.apply([first.id: try ReviewPatch(Data(), bytes), second.id: try ReviewPatch(Data(), bytes)])
+        review.browser.jump(to: second.id)
+        let secondHeader = try #require(review.browser.diff.sections.last?.header)
+        let host = NSHostingView(rootView: ReviewDiffView(controller: review, visit: review.visit, chat: nil,
+            wrap: false, finding: .constant(false), guideFileNavigation: review.browser.navigation))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 400),
+            styleMask: [.titled], backing: .buffered, defer: true)
+        window.contentView = host
+        defer { window.contentView = nil }
+        window.layoutIfNeeded()
+        host.layoutSubtreeIfNeeded()
+
+        func codeTable(_ view: NSView) -> ReviewCodeTable.Table? {
+            if let table = view as? ReviewCodeTable.Table { return table }
+            return view.subviews.lazy.compactMap(codeTable).first
+        }
+        let table = try #require(codeTable(host))
+        for _ in 0..<30 where table.visibleRect.minY < table.rect(ofRow: secondHeader).minY - 1 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(table.visibleRect.minY >= table.rect(ofRow: secondHeader).minY - 1)
+    }
+
+    @Test func rejectsChangedSnapshotAndKeepsNormalDiffAfterInvalidOrStaleOutput() async throws {
+        let fixture = try GitFixture()
+        let repo = try LocalRepository(path: fixture.repository.path)
+        let task = WorkspaceTask(repository: repo)
+        let review = ReviewController(git: ReviewGit(store: WorkspaceStore(location: fixture.support)))
+        let path = fixture.repository.appendingPathComponent("tracked")
+        try Data("first\n".utf8).write(to: path)
+        await review.open(ReviewContext(task: task, repository: repo))
+        let draft = try #require(review.prepareGuide())
+        #expect(review.activateGuide(draft))
+        let request = draft.request
+        let text = """
+            {"version":1,"request":"\(request.id)","overview":"A partial guide"}
+            """
+        try await review.importGuide(text)
+        await #expect(throws: WorkspaceError.self) { try await review.importGuide("{}") }
+        #expect(review.guide?.result.overview == "A partial guide")
+        try Data("second\n".utf8).write(to: path)
+        await #expect(throws: WorkspaceError.self) { try await review.importGuide(text) }
+        await review.refresh(visit: review.visit)
+        #expect(review.guide?.request.scope != review.guideScope)
+        #expect(!review.openGuideChange(request.changes[0].id))
+        await review.loadPreviews(visit: review.visit, request: review.browser.loadRequest)
+        let diff = try #require(review.browser.diff.sections.first)
+        #expect(diff.display.lines.contains { $0.text == "second" })
+        let regenerated = try #require(review.prepareGuide())
+        #expect(regenerated.request.scope != request.scope)
+        #expect(review.activateGuide(regenerated))
+        await #expect(throws: WorkspaceError.self) { try await review.importGuide(text) }
+
+        let differentTask = WorkspaceTask.investigate.scoped(to: task)
+        await review.open(ReviewContext(task: differentTask, repository: repo))
+        #expect(review.guide == nil && review.guideRequest == nil)
+        #expect(review.guideScope?.task == differentTask)
+        await #expect(throws: WorkspaceError.self) { try await review.importGuide(text) }
+    }
+}
