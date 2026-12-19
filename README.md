@@ -128,7 +128,7 @@ verify future updates.
 
 ## Choose a theme
 
-Use **Themes** in the menu bar or the palette button in the toolbar to pick
+Use **Themes** in the menu bar to pick
 **Light**, **Dark**, **Christmas** or **GTA 6 Vibes**. **System** (the default)
 follows macOS. The workspace and terminal update without restarting the
 session, and the app remembers your choice across launches.
@@ -420,8 +420,9 @@ Right-click the selected row in **Running sessions** to **Detach** or
 Restart checks the original folder and tools, ends all tabs and starts
 a fresh session with a new ID. It does not resume agent conversations.
 
-**Stop** ends all tabs in just the selected session for every connected
-client. Stop and Restart require confirmation. If a folder or CLI has gone
+**Stop Session** in the command palette (Command-K) ends all tabs in just
+the selected session for every connected client. Stop and Restart require
+confirmation. If a folder or CLI has gone
 away you can still attach to a running session with tmux. Detached processes
 use resources until they exit or are stopped. Sessions do not survive reboot.
 
@@ -442,8 +443,9 @@ it twice to send it through.
 
 Click **Split** in the toolbar or press **Command-D**. The first split keeps
 the current session and fills up to four panes from **Running sessions**.
-Choose **2**, **3** or **4** beside the toggle. Two panes stack when the
-terminal is narrow. Drag a divider to resize panes or double-click to reset it.
+Use the **Single | 2 | 3 | 4** control to change the layout. Two panes
+stack when the terminal is narrow. Drag a divider to resize panes or
+double-click to reset it.
 
 - Click a terminal to type there. The outline marks the selected pane.
   The sidebar shows the matching pane number. The toolbar, Library
@@ -722,8 +724,8 @@ Earlier review notes and drafts stay untouched under
 
 ## Use the same pane in another terminal
 
-When the terminal is narrow, open the **…** menu in its status bar to find
-both actions.
+Open **Session activity** using the waveform button at the bottom right of
+the terminal.
 
 **Open in Ghostty.app** opens a separate window in the optional macOS app. Use
 **Copy Attach Command** and paste it in a shell with tmux on PATH. Both

@@ -20,7 +20,7 @@ struct RunningSessionRow<Actions: View>: View {
     let folder: String
     let issueKey: String?
     let branch: String?
-    let connection: String
+    let connection: String?
     let attachedHere: Bool
     var sessionActivity: SessionActivity? = nil
     let rename: (String) -> Void
@@ -124,17 +124,10 @@ struct RunningSessionRow<Actions: View>: View {
 
     private var metadata: some View {
         HStack(spacing: 5) {
-            Image(systemName: attachedHere ? "circle.fill" : "circle")
-                .font(.system(size: 6)).accessibilityHidden(true)
-            ViewThatFits(in: .horizontal) {
-                Text(connection)
-                if attachedHere {
-                    Text(session.clients > 1 ? "Here + \(session.clients - 1)" : "Here")
-                }
+            if let connection {
+                Text(connection).layoutPriority(1)
+                Divider().frame(height: 9)
             }
-            .accessibilityLabel(connection)
-            .layoutPriority(1)
-            Divider().frame(height: 9)
             Text(verbatim: String(session.id.uuidString.prefix(6)))
                 .font(.system(.caption2, design: .monospaced)).fixedSize()
             Spacer(minLength: 0)
@@ -160,6 +153,7 @@ struct RunningSessionRow<Actions: View>: View {
                 metadata
             }
             .accessibilityElement(children: .combine)
+            .accessibilityValue(attachedHere ? "Attached here" : (connection == nil ? "Detached" : ""))
             if let sessionActivity, !sessionActivity.specialists.isEmpty || !sessionActivity.apps.isEmpty
                 || !sessionActivity.reviewLocations.isEmpty {
                 SessionActivityButton(session: session, activity: sessionActivity)

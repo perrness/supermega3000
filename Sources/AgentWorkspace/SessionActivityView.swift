@@ -1,9 +1,16 @@
 import SwiftUI
 
 struct SessionActivityButton: View {
+    struct AttachActions {
+        let openInGhostty: () -> Void
+        let openDisabled: Bool
+        let copyAttachCommand: () -> Void
+    }
+
     let session: WorkspaceSession
     let activity: SessionActivity
     var compact = false
+    var attachActions: AttachActions? = nil
     @Environment(\.workspacePalette) private var palette
     @Environment(\.backgroundProminence) private var prominence
     @State private var shown = false
@@ -63,9 +70,11 @@ struct SessionActivityButton: View {
         .buttonStyle(.plain)
         .accessibilityLabel("Session activity")
         .accessibilityValue(accessibilitySummary)
-        .help("Show specialists, apps, ports and worktrees")
+        .help(attachActions == nil
+              ? "Show specialists, apps, ports and worktrees"
+              : "Show session activity and options to attach from another terminal")
         .popover(isPresented: $shown, arrowEdge: compact ? .bottom : .trailing) {
-            SessionActivityDetail(session: session, activity: activity)
+            SessionActivityDetail(session: session, activity: activity, attachActions: attachActions)
         }
     }
 
@@ -107,9 +116,10 @@ struct SessionActivityButton: View {
     }
 }
 
-struct SessionActivityDetail: View {
+private struct SessionActivityDetail: View {
     let session: WorkspaceSession
     let activity: SessionActivity
+    let attachActions: SessionActivityButton.AttachActions?
     @Environment(\.workspacePalette) private var palette
 
     var body: some View {
@@ -162,6 +172,19 @@ struct SessionActivityDetail: View {
             }
             .defaultScrollAnchor(.top)
             .frame(minHeight: 110, idealHeight: 320, maxHeight: 430)
+            if let attachActions {
+                Divider()
+                HStack {
+                    Button("Open in Ghostty.app", action: attachActions.openInGhostty)
+                        .disabled(attachActions.openDisabled)
+                    Button("Copy Attach Command", action: attachActions.copyAttachCommand)
+                        .help("Use in another terminal while the tmux session exists")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
+            }
         }
         .frame(width: 378)
         .environment(\.backgroundProminence, .standard)

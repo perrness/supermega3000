@@ -136,39 +136,62 @@ struct JiraTests {
             layout()
             return terminal.phase == .attached && jira.issue?.id == issue.id
         }
-        func checkToolbar(width: CGFloat, control: String, extra: [String] = []) async throws {
+        func panePicker(in view: NSView) -> NSSegmentedControl? {
+            if view.isHidden { return nil }
+            if let control = view as? NSSegmentedControl, control.segmentCount > 0,
+               control.label(forSegment: 0) == "Single" {
+                return control
+            }
+            return view.subviews.lazy.compactMap { panePicker(in: $0) }.first
+        }
+        func visiblePanePicker() -> NSSegmentedControl? {
+            window.contentView?.superview.flatMap { panePicker(in: $0) }
+        }
+        func selectPaneSegment(_ segment: Int) throws {
+            let picker = try #require(visiblePanePicker())
+            picker.selectedSegment = segment
+            #expect(picker.sendAction(picker.action, to: picker.target))
+        }
+        func checkToolbar(width: CGFloat, split: Bool, extra: [String] = []) async throws {
             window.setContentSize(NSSize(width: width, height: 620))
-            let expected = ["Issue Details", "Manage Worktree…", "Stop", control, "Library", "PRs", "Review",
-                            "Keep Awake", "Themes"] + extra
+            let expected = ["Issue Details", "Manage Worktree…", "Library", "PRs", "Review", "Keep Awake"]
+                + (split ? [] : ["Split"]) + extra
+            let absent = ["Restart", "Detach", "Stop", "Themes", "Single"] + (split ? ["Split"] : [])
             func visibleLabels() -> [String] {
                 layout()
                 return window.toolbar?.visibleItems?.map(\.label) ?? []
             }
             var labels = visibleLabels()
             for _ in 0..<100 {
-                if expected.allSatisfy(labels.contains) { break }
+                if expected.allSatisfy(labels.contains), (visiblePanePicker() != nil) == split { break }
                 try await Task.sleep(for: .milliseconds(10))
                 labels = visibleLabels()
             }
             let missing = expected.filter { !labels.contains($0) }
-            #expect(missing.isEmpty, "\(Int(width)) pt with \(control) \(extra): missing \(missing); visible \(labels)")
+            #expect(missing.isEmpty, "\(Int(width)) pt with split \(split) \(extra): missing \(missing); visible \(labels)")
             let allLabels = try #require(window.toolbar?.items.map(\.label))
-            #expect(!allLabels.contains("Restart") && !allLabels.contains("Detach"))
+            #expect(absent.allSatisfy { !allLabels.contains($0) })
+            if split {
+                let picker = try #require(visiblePanePicker())
+                #expect((0..<picker.segmentCount).map { picker.label(forSegment: $0) } == ["Single", "2", "3", "4"])
+            } else {
+                #expect(visiblePanePicker() == nil)
+            }
             #expect(window.title == agent.directory.lastPathComponent)
         }
 
         let display = try #require(terminal.display)
         for width: CGFloat in [1120, 918] {
-            try await checkToolbar(width: width, control: "Split")
+            try await checkToolbar(width: width, split: false)
             #expect(display.convert(display.bounds, to: nil).maxY == window.contentLayoutRect.maxY)
         }
         terminal.toggleSplit()
         for width: CGFloat in [1120, 918] {
-            try await checkToolbar(width: width, control: "Single")
+            try await checkToolbar(width: width, split: true)
         }
         terminal.detach()
         for width: CGFloat in [1120, 918] {
-            try await checkToolbar(width: width, control: "Single", extra: ["Resume"])
+            try await checkToolbar(width: width, split: true, extra: ["Resume"])
         }
         let menu = try #require(window.toolbar?.items.first(where: {
             $0.label == "Keep Awake"
@@ -176,9 +199,16 @@ struct JiraTests {
         let off = try #require(menu.items.firstIndex(where: { $0.title == "Off" }))
         menu.performActionForItem(at: off)
         try await waitUntil { keepAwake.choice == .off }
-        try await checkToolbar(width: 918, control: "Single", extra: ["Resume"])
-        terminal.toggleSplit()
-        try await checkToolbar(width: 1120, control: "Split", extra: ["Resume"])
+        try await checkToolbar(width: 918, split: true, extra: ["Resume"])
+        let selectedPane = terminal.activePane
+        try selectPaneSegment(2)  // 3 panes
+        try await waitUntil { terminal.panes.count == 3 }
+        let paneIDs = terminal.panes.map(\.id)
+        try selectPaneSegment(0)  // Single
+        try await waitUntil { !terminal.isSplit }
+        #expect(terminal.activePane === selectedPane)
+        #expect(terminal.panes.map(\.id) == paneIDs)
+        try await checkToolbar(width: 1120, split: false, extra: ["Resume"])
     }
 
     @MainActor @Test func hidingIsLocalAndDeletingTheSavedTaskKeepsTheAssignment() async throws {
