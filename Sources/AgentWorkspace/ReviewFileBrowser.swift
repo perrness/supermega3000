@@ -329,7 +329,7 @@ struct ReviewFileSidebar: View {
                 }
                 Menu {
                     Picker("Show files", selection: $controller.browser.group) {
-                        Text("All uncommitted").tag(nil as ReviewFile.Group?)
+                        Text("All changes").tag(nil as ReviewFile.Group?)
                         ForEach(ReviewFile.Group.allCases, id: \.self) { group in
                             Text(group.rawValue).tag(group as ReviewFile.Group?)
                         }

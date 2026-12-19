@@ -83,6 +83,8 @@ struct ReviewFile: Identifiable, Sendable {
         case unstaged = "Unstaged"
         case staged = "Staged"
         case untracked = "Untracked"
+        case committed = "Branch commits"
+        case workingTree = "Branch and working tree"
         case omitted = "Not compared"
 
         var explanation: String {
@@ -90,6 +92,8 @@ struct ReviewFile: Identifiable, Sendable {
             case .unstaged: "Index to working tree · git diff"
             case .staged: "HEAD to index · git diff --cached"
             case .untracked: "New files outside the index"
+            case .committed: "Merge base to HEAD"
+            case .workingTree: "Merge base to current working tree"
             case .omitted: "Entries that could not be compared"
             }
         }
@@ -108,7 +112,7 @@ struct ReviewFile: Identifiable, Sendable {
 
     func matches(_ other: Self) -> Bool {
         key == other.key && before == other.before && after == other.after && problem == other.problem
-            && lineEndings == other.lineEndings
+            && lineEndings == other.lineEndings && branch == other.branch && disk == other.disk
             && change == other.change && oldName.map { Data($0.utf8) } == other.oldName.map { Data($0.utf8) }
     }
 
@@ -122,6 +126,19 @@ struct ReviewFile: Identifiable, Sendable {
     var problem: String?
     var stats: Stats?
     var lineEndings: ReviewLineEndings = .raw
+    var branch: ReviewBranch?
+    var disk: DiskSide?
+
+    struct DiskSide: Equatable, Sendable {
+        let version: ReviewBlob?
+        let normalizeCRLF: Bool
+        var verifyRenameSource = false
+    }
+
+    var beforeReference: String { branch.map { "commit " + $0.mergeBase } ?? group.before }
+    var afterReference: String {
+        branch.map { $0.includeWorkingTree ? "working tree" : "commit " + $0.head } ?? group.after
+    }
 
     var special: String? {
         let modes = [before?.mode, after?.mode]
@@ -274,20 +291,41 @@ struct ReviewDisk {
 
     static func scan(
         path: String, index: Data, attributes: [Data: ReviewLineEndings], intent: Data, others: Data,
-        files: inout [ReviewFile]
-    ) throws -> String {
+        files: inout [ReviewFile], capturing: Set<Data> = [], hashLength: Int? = nil,
+        indexBytes: ((ReviewBlob) throws -> Data)? = nil
+    ) throws -> (digest: String, captured: [Data: ReviewBlob]) {
+        var captured: [Data: ReviewBlob] = [:]
         var budget = 128 * 1024 * 1024
         var digest = SHA256()
         var pending = Set(try ReviewFile.records(intent))
         let conflicts = Set(files.filter { $0.group == .staged && $0.problem != nil }.map { Data($0.name.utf8) })
-        func compare(_ name: String, with before: ReviewBlob?, untracked: Bool, lineEndings: ReviewLineEndings = .raw) {
+        func fingerprintPath(_ path: Data) {
+            var length = UInt32(path.count).bigEndian
+            withUnsafeBytes(of: &length) { digest.update(bufferPointer: $0) }
+            digest.update(data: path)
+        }
+        func compare(_ name: String, with before: ReviewBlob?, untracked: Bool, lineEndings: ReviewLineEndings = .raw)
+            throws
+        {
+            let key = Data(name.utf8)
+            fingerprintPath(key)
+            var observed: ReviewDisk?
+            defer {
+                if let observed {
+                    digest.update(data: Data([1]))
+                    digest.update(data: Data((observed.version?.mode ?? "000000").utf8))
+                    digest.update(data: Data(SHA256.hash(data: observed.bytes)))
+                } else {
+                    digest.update(data: Data([0]))
+                }
+            }
             do {
-                let disk = try read(
-                    name, under: path, limit: min(budget, 16 * 1024 * 1024), hashLength: before?.oid.count ?? 64)
+                let length = hashLength ?? before?.oid.count ?? 64
+                let disk = try read(name, under: path, limit: min(budget, 16 * 1024 * 1024), hashLength: length)
                 guard disk.version != nil || before != nil else { throw WorkspaceError.changed }
+                observed = disk
+                if capturing.contains(key) { captured[key] = disk.version }
                 budget -= disk.bytes.count
-                digest.update(data: Data((disk.version?.mode ?? "000000").utf8))
-                digest.update(data: Data(SHA256.hash(data: disk.bytes)))
                 guard before != disk.version else { return }
                 let effectiveEndings = disk.version?.isRegular == true ? lineEndings : .raw
                 if let before, before.mode == disk.version?.mode {
@@ -309,11 +347,29 @@ struct ReviewDisk {
                     let count = disk.bytes.count { $0 == 10 } + (disk.bytes.isEmpty || disk.bytes.last == 10 ? 0 : 1)
                     stats = ReviewFile.Stats(added: count, removed: 0)
                 }
-                files.append(
-                    ReviewFile(
-                        group: untracked ? .untracked : .unstaged, change: change, name: name,
-                        before: before, after: disk.version, stats: stats, lineEndings: effectiveEndings))
+                var file = ReviewFile(
+                    group: untracked ? .untracked : .unstaged, change: change, name: name,
+                    before: before, after: disk.version, stats: stats, lineEndings: effectiveEndings)
+                if let indexBytes {
+                    var normalized = disk.bytes
+                    if effectiveEndings == .automatic, let before {
+                        if effectiveEndings.workingBytes(disk.bytes) != disk.bytes {
+                            normalized = try effectiveEndings.workingBytes(disk.bytes, index: indexBytes(before))
+                        }
+                    } else {
+                        normalized = effectiveEndings.workingBytes(disk.bytes)
+                    }
+                    let normalize = normalized != disk.bytes
+                    if normalize, let version = disk.version {
+                        file.after = ReviewBlob(mode: version.mode, oid: blobID(normalized, hashLength: length))
+                    }
+                    file.disk = ReviewFile.DiskSide(version: disk.version, normalizeCRLF: normalize)
+                }
+                files.append(file)
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
+                observed = nil
                 files.append(
                     ReviewFile(
                         group: untracked ? .untracked : .omitted, change: "Not read", name: name,
@@ -333,7 +389,11 @@ struct ReviewDisk {
             }
             if fields[3] != "0" {
                 guard conflicts.contains(bytes) else { throw WorkspaceError.uncertain }
+                fingerprintPath(bytes)
+                digest.update(data: Data([2]))
             } else if fields[0] != "H" || blob.mode == "160000" {
+                fingerprintPath(bytes)
+                digest.update(data: Data([3]))
                 files.append(
                     ReviewFile(
                         group: .omitted, change: "Not compared", name: name, before: blob,
@@ -341,7 +401,7 @@ struct ReviewDisk {
                             ? "Submodule working tree not inspected."
                             : "Hidden index flags. Disk comparison unavailable."))
             } else {
-                compare(
+                try compare(
                     name, with: pending.remove(bytes) == nil ? blob : nil, untracked: false,
                     lineEndings: blob.isRegular ? attributes[bytes, default: .raw] : .raw)
             }
@@ -350,14 +410,16 @@ struct ReviewDisk {
         for bytes in try ReviewFile.records(others) {
             try Task.checkCancellation()
             if bytes.last == 47 {
+                fingerprintPath(bytes)
+                digest.update(data: Data([4]))
                 files.append(
                     ReviewFile(
                         group: .untracked, change: "Directory", name: try ReviewFile.path(bytes.dropLast()),
                         problem: "Nested checkout or collapsed directory. Contents not inspected."))
             } else {
-                compare(try ReviewFile.path(bytes), with: nil, untracked: true)
+                try compare(try ReviewFile.path(bytes), with: nil, untracked: true)
             }
         }
-        return digest.finalize().map { String(format: "%02x", $0) }.joined()
+        return (digest.finalize().map { String(format: "%02x", $0) }.joined(), captured)
     }
 }

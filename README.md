@@ -660,8 +660,8 @@ the visit. **Back to Launch** restores the original comparison. The picker
 changes only the diff and its file references. If the selected worktree is
 removed or replaced, Review shows it as unavailable.
 
-Review shows **uncommitted work** in each checkout. It refreshes while
-active and when you return. Press **Command-R** to refresh immediately.
+**Local Changes** is the default for each checkout and shows uncommitted
+work. Review refreshes while active and when you return. Press **Command-R** to refresh immediately.
 After a commit, the committed edits disappear. Any remaining edits stay
 visible, and new edits use the updated index and HEAD. You can work on
 any branch, before the first commit, or with a detached HEAD.
@@ -678,6 +678,35 @@ Click a file to jump to it, or press **Option-Command-Up/Down**. Click its
 header to collapse it. Use the arrows in a file header for full context,
 **Option-Z** to toggle line wrapping, and **Command-F** to search the displayed code.
 
+### Review committed branch changes
+
+Open the comparison menu labeled **Local Changes** and choose a base ref
+under **Branch Review base**. The menu lists local branches, locally
+available remote-tracking refs and tags that point to commits. With
+multiple checkouts in Review, use the comparison checkout picker to
+configure each one independently.
+
+Branch Review compares the merge base of your selected ref and HEAD
+with HEAD. The comparison shows the full base ref, merge-base commit
+and HEAD commit. A detached HEAD works the same way. The comparison
+needs a commit at HEAD and a common ancestor in the local repository.
+If a ref disappears or the checkout becomes unavailable, Review hides
+that comparison and reports the problem. Choose **Local Changes** to
+return to staged, unstaged and untracked groups.
+
+Turn on **Include working tree** to compare the same merge base with
+the current files on disk. This shows the net effect of branch commits
+and local edits, including non-ignored untracked files. A partially
+staged path appears once. Edits that restore the merge-base version
+cancel out. This mode pairs unambiguous exact renames. Edited moves can
+appear as a deletion and an addition. Entries that could not be read
+are shown under **Not compared**.
+
+Copied or agent-bound references identify the appropriate commit or
+working-tree side. Refresh checks the selected ref, HEAD and relevant
+working files again. Review uses only local data and never fetches,
+switches branches or changes the index.
+
 ### Work through a large review
 
 - Check **Viewed** in a file header to collapse that change. Uncheck it
@@ -690,9 +719,9 @@ header to collapse it. Use the arrows in a file header for full context,
   and diff. The progress bar follows your path and status filters. Staged
   and unstaged changes to the same file count separately.
 
-Review remembers checkmarks for the same session and checkout until you
-quit. If either side of a diff changes, it reappears unchecked on refresh.
-These marks stay local to supermega3000.
+Review remembers checkmarks for the same session, checkout and
+comparison until you quit. If either side of a diff changes, it reappears
+unchecked on refresh. These marks stay local to supermega3000.
 
 ### Ask about a selection
 

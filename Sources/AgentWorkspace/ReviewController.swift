@@ -6,6 +6,7 @@ struct ReviewComparison: Identifiable {
     var snapshot: ReviewSnapshot?
     var checked: Date?
     var problem: String?
+    var branchRequest: ReviewBranchRequest?
 
     var id: String { checkout.path }
 }
@@ -49,16 +50,22 @@ final class ReviewController {
     }
 
     @ObservationIgnored private var additions: [ReviewContext: [ReviewCheckout]] = [:]
-    @ObservationIgnored private var savedViewed: [ReviewContext: [ReviewCheckout: ViewedFiles]] = [:]
+    @ObservationIgnored private var savedViewed: [ReviewContext: [ViewedScope: ViewedFiles]] = [:]
     @ObservationIgnored private var checkRequest: UUID?
+
+    private struct ViewedScope: Hashable {
+        let checkout: ReviewCheckout
+        let request: ReviewBranchRequest?
+    }
 
     // Keep only change metadata between visits. A fresh snapshot gets new file IDs.
     private struct ViewedFiles {
         let target: ReviewTarget
+        let branch: ReviewBranch?
         let files: [ReviewFile.Key: ReviewFile]
 
         func matchingIDs(in snapshot: ReviewSnapshot) -> Set<UUID> {
-            guard target.sameBranch(as: snapshot.target.branch),
+            guard branch == snapshot.branch, target.sameBranch(as: snapshot.target.branch),
                 target.branch != nil || target.head == snapshot.target.head
             else { return [] }
             return Set(
@@ -96,8 +103,9 @@ final class ReviewController {
         for file in snapshot.files where file.problem == nil && browser.viewed.contains(file.id) {
             marked[file.key] = file
         }
-        savedViewed[context, default: [:]][comparison.checkout] = marked.isEmpty
-            ? nil : ViewedFiles(target: snapshot.target, files: marked)
+        let scope = ViewedScope(checkout: comparison.checkout, request: comparison.branchRequest)
+        savedViewed[context, default: [:]][scope] = marked.isEmpty
+            ? nil : ViewedFiles(target: snapshot.target, branch: snapshot.branch, files: marked)
     }
 
     func open(
@@ -155,7 +163,8 @@ final class ReviewController {
             }
             visit = UUID()
             checkRequest = nil
-            let saved = savedViewed[context]?.removeValue(forKey: checkout)
+            let scope = ViewedScope(checkout: checkout, request: nil)
+            let saved = savedViewed[context]?.removeValue(forKey: scope)
             let marks = browser.viewed.union(saved?.matchingIDs(in: snapshot) ?? [])
             comparisons = [ReviewComparison(checkout: checkout, snapshot: snapshot, checked: snapshot.date)] + retained
             browser = ReviewFileBrowser()
@@ -174,6 +183,26 @@ final class ReviewController {
         checkRequest = nil
         error = nil
         return true
+    }
+
+    func baseRefs(for checkout: ReviewCheckout) async throws -> [Data] {
+        let read = Task.detached(priority: .utility) { [git] in try git.baseRefs(checkout) }
+        return try await withTaskCancellationHandler { try await read.value } onCancel: { read.cancel() }
+    }
+
+    func chooseComparison(_ request: ReviewBranchRequest?, at checkout: ReviewCheckout, visit: UUID) async {
+        guard !Task.isCancelled, let index = comparisons.firstIndex(where: { $0.checkout == checkout }),
+            comparisons[index].branchRequest != request, begin(visit)
+        else { return }
+        defer { if self.visit == visit { busy = false } }
+        rememberViewed(comparisons[index])
+        comparisons[index] = ReviewComparison(checkout: checkout, branchRequest: request)
+        browser.clearFilters()
+        updateBrowser()
+        await readComparisons(visit: visit, startingAt: index, onlyOne: true)
+        if !Task.isCancelled, self.visit == visit, let first = browser.matches.first(where: { $0.root == checkout.path }) {
+            browser.jump(to: first.file.id)
+        }
     }
 
     func refresh(visit: UUID) async {
@@ -223,7 +252,7 @@ final class ReviewController {
         else { return }
         checkRequest = nil
         let removed = comparisons.remove(at: index)
-        savedViewed[context]?[removed.checkout] = nil
+        savedViewed[context] = savedViewed[context]?.filter { $0.key.checkout != removed.checkout }
         additions[context]?.removeAll { $0.path == path }
         updateBrowser()
     }
@@ -233,13 +262,14 @@ final class ReviewController {
     }
 
     // Polls never block interaction. A user refresh, changed repository list or new visit supersedes them.
-    private func readComparisons(visit token: UUID, startingAt start: Int = 0) async {
+    private func readComparisons(visit token: UUID, startingAt start: Int = 0, onlyOne: Bool = false) async {
         let request = UUID()
         checkRequest = request
-        for index in start..<comparisons.count {
+        let end = onlyOne ? start + 1 : comparisons.count
+        for index in start..<end {
             let comparison = comparisons[index]
             let read = Task.detached(priority: .utility) { [git] in
-                try git.read(comparison.checkout, reusing: comparison.snapshot)
+                try git.read(comparison.checkout, branch: comparison.branchRequest, reusing: comparison.snapshot)
             }
             let result = await withTaskCancellationHandler {
                 await read.result
@@ -254,9 +284,11 @@ final class ReviewController {
                 } else {
                     // A commit renews every file ID, even for unrelated working tree edits.
                     if comparison.snapshot?.target.head != snapshot.target.head { rememberViewed(comparison) }
-                    let saved = context.flatMap { savedViewed[$0]?.removeValue(forKey: comparison.checkout) }
+                    let scope = ViewedScope(checkout: comparison.checkout, request: comparison.branchRequest)
+                    let saved = context.flatMap { savedViewed[$0]?.removeValue(forKey: scope) }
                     comparisons[index] = ReviewComparison(
-                        checkout: comparison.checkout, snapshot: snapshot, checked: snapshot.date)
+                        checkout: comparison.checkout, snapshot: snapshot, checked: snapshot.date,
+                        branchRequest: comparison.branchRequest)
                     updateBrowser(restoring: saved?.matchingIDs(in: snapshot) ?? [])
                 }
             case .failure(let error):

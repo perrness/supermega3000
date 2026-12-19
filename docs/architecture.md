@@ -139,8 +139,8 @@ See [Review usage](../README.md#review-local-changes).
   directory and admin identities, worktree pointer, backlink, common
   directory and safe local storage before running Git in the checkout.
   Recheck HEAD, the current branch, the index and effective line-ending
-  attributes across each read. Comparison requires no other branch,
-  shared history or remote.
+  attributes across each read. Local Changes requires no shared history
+  or remote.
 - Reuse the [Git process boundary](#execution-and-removal). Before discovery,
   check storage and list config keys without following includes. Refuse
   includes, redirected storage, alternates, external filters and configured
@@ -165,6 +165,16 @@ See [Review usage](../README.md#review-local-changes).
   No path is collapsed across groups. Git warnings, incomplete framing and
   unsupported encodings fail the read. Bound each pipe at 16 MiB and raw
   change, index and path listings at 16,384 NUL fields each.
+- Branch Review enumerates commit refs from local heads, remote-tracking
+  refs and tags. Pin the full ref, its object ID, the resolved merge base
+  and HEAD. Use the same raw parser for merge-base-to-HEAD changes.
+  To include the disk, read merge-base-to-index changes by exact path
+  with renames disabled, overlay the verified disk scan, discard unchanged
+  paths, and pair unambiguous exact renames. Normalize working bytes
+  against the real index version before comparing to the merge base.
+  Ref, merge base and HEAD identity are revalidated for reads and previews.
+  Working-tree previews also check the index, line-ending attributes and
+  untracked paths, then verify raw disk bytes for the selected files.
 - `ReviewDisk` compares actual owned regular-file bytes and owner-executable
   bits with the index, not stat-cache guesses. Open directories without
   following links, read leaves relative to them, and hash link text without
@@ -196,7 +206,7 @@ and retry every two seconds on errors or if monitoring is unavailable.
 Visit and request identities prevent late results from replacing another
 checkout. An unchanged snapshot leaves
 the table intact. When files change, reuse previews only for unchanged
-paths, groups and versions on the same checkout and HEAD. A failed
+paths, groups and versions on the same checkout, HEAD and comparison. A failed
 checkout drops out of the diff until a read succeeds. These checks
 are observations and cannot lock out concurrent filesystem changes.
 
