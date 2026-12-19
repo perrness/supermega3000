@@ -10,6 +10,7 @@ final class TerminalPane: Identifiable {
     let sessionID: UUID?
     let needsReload: Bool
     let failure: String?
+    var directReviewAgent: TerminalProcessScanner.Identity?
     private(set) var phase: TerminalController.Phase
     private(set) var size: TerminalSize?
     @ObservationIgnored weak var display: TerminalDisplay?

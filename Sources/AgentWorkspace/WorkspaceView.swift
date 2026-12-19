@@ -97,6 +97,18 @@ struct WorkspaceView: View {
         githubIssues.first { $0.id == terminal.task.source }
     }
 
+    private var reviewTask: ReviewPrompt.TaskContext? {
+        if let githubIssue {
+            return .init(task: githubIssue.id, reference: githubIssue.repository.slug + githubIssue.key,
+                title: githubIssue.title, description: githubIssue.body)
+        }
+        if let issue {
+            return .init(task: issue.id, reference: issue.key,
+                title: issue.summary, description: jira.details?.description?.value)
+        }
+        return nil
+    }
+
     private var suggestedName: String {
         terminal.task.suggestedName(key: issue?.key ?? githubIssue?.key, title: issue?.summary ?? githubIssue?.title)
     }
@@ -169,7 +181,7 @@ struct WorkspaceView: View {
                         }
                         ReviewView(
                             controller: reviews, context: terminal.reviewContext, terminal: terminal,
-                            chat: showReviewSession ? terminal.reviewChat : nil)
+                            chat: showReviewSession ? terminal.reviewChat : nil, task: reviewTask)
                     }
                 }
             } inspector: { context in

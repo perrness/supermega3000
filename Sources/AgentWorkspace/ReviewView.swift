@@ -5,6 +5,7 @@ struct ReviewView: View {
     let context: ReviewContext
     var terminal: TerminalController?
     var chat: ReviewChat?
+    var task: ReviewPrompt.TaskContext?
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.workspacePalette) private var palette
@@ -231,7 +232,7 @@ struct ReviewView: View {
         let visit = controller.visit
         if !browser.matches.isEmpty {
             ReviewDiffView(controller: controller, visit: visit,
-                chat: chat?.sessionID == context.sessionID ? chat : nil, wrap: wrap, finding: $finding)
+                chat: chat?.sessionID == context.sessionID ? chat : nil, task: task, wrap: wrap, finding: $finding)
                 .id(visit)
         } else if controller.busy {
             ProgressView("Reading changes…").controlSize(.small)

@@ -9,6 +9,7 @@ enum ContextShortcut {
     static let nextMatch = WorkspaceShortcut("g")
     static let previousMatch = WorkspaceShortcut("g", [.shift, .command])
     static let refreshReview = WorkspaceShortcut("r")
+    static let reviewActions = WorkspaceShortcut("l", [.shift, .command])
     static let insertReference = WorkspaceShortcut("l")
     static let latestMain = WorkspaceShortcut("n", [.shift, .command])
     static let cut = WorkspaceShortcut("x")
@@ -99,6 +100,7 @@ struct WorkspaceShortcutGuide: View {
             Row("Mark viewed and advance", ContextShortcut.markViewed, "Advance to the next unviewed change."),
             Row("Toggle line wrapping", ContextShortcut.wrap), Row("Find in displayed lines", ContextShortcut.find),
             Row("Next match", ContextShortcut.nextMatch), Row("Previous match", ContextShortcut.previousMatch),
+            Row("Open Review Actions", ContextShortcut.reviewActions, "Focus the review code table and select lines."),
             Row("Add selected references to Chat", ContextShortcut.insertReference, "Insert paths and line numbers without submitting."),
         ]),
         ("Git", [

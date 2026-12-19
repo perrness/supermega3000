@@ -54,6 +54,25 @@ enum LaunchError: LocalizedError, Equatable {
 }
 
 struct TerminalLaunch: Sendable {
+    static let directAgentPIDOption = "@aw-direct-agent-pid"
+
+    private static func directCommand(program: Program, observation: ObservationMode) -> String {
+        let launch = #"cd "$AGENT_WORKSPACE_DIRECTORY" && exec "$AGENT_WORKSPACE_CLI""#
+        guard observation == .hooks else { return launch }
+        return launch + (program == .codex
+            ? #" --no-daemon -c "$AGENT_WORKSPACE_HOOKS""# : #" --plugin-dir "$AGENT_WORKSPACE_HOOKS""#)
+    }
+
+    static func isDirectAgentCommand(_ command: Substring, in session: WorkspaceSession) -> Bool {
+        // tmux exposes the startup argument vector as a quoted command.
+        var escaped = ""
+        for character in directCommand(program: session.program, observation: session.observation) {
+            if character == "$" || character == "\"" || character == "\\" { escaped += "\\" }
+            escaped.append(character)
+        }
+        return command == "/bin/sh -c \"\(escaped)\""
+    }
+
     let session: WorkspaceSession
     let tmux: URL
     let environment: [String: String]
@@ -87,16 +106,12 @@ struct TerminalLaunch: Sendable {
         if let name = program.executable {
             guard let executable = Self.find(name, in: env["PATH"] ?? "") else { throw LaunchError.missing(name) }
             env["AGENT_WORKSPACE_DIRECTORY"] = directory.path
-            var command = #"cd "$AGENT_WORKSPACE_DIRECTORY" && exec "$AGENT_WORKSPACE_CLI""#
             if let observer {
                 if !AgentActivityStore.supports(program, executable: executable, environment: env) {
                     observation = .unsupported
                 } else if let config = try? observer.prepare(id: id, program: program) {
                     if program == .codex { env[AgentActivityStore.route] = id.uuidString }
                     env[AgentActivityStore.configuration] = config
-                    command +=
-                        program == .codex
-                        ? #" --no-daemon -c "$AGENT_WORKSPACE_HOOKS""# : #" --plugin-dir "$AGENT_WORKSPACE_HOOKS""#
                     observation = .hooks
                 } else {
                     observation = .unavailable
@@ -104,7 +119,7 @@ struct TerminalLaunch: Sendable {
             }
             env["AGENT_WORKSPACE_CLI"] = executable
             // User shell startup scripts can make network requests attributed to the app.
-            paneArguments = ["/bin/sh", "-c", command]
+            paneArguments = ["/bin/sh", "-c", Self.directCommand(program: program, observation: observation)]
         } else {
             if let helper = observer?.helper,
                 ShellAgent.configure(shell: shell, id: id, tmuxPath: tmux.path, helper: helper, environment: &env)
@@ -129,6 +144,10 @@ struct TerminalLaunch: Sendable {
                 "-u", "-L", session.socket, "-f", config.path, "new-session", "-d", "-s", "workspace",
                 "-x", String(size.columns), "-y", String(size.rows),
             ] + paneArguments + session.tagArguments
+        if session.program != .shell {
+            process.arguments?.append(contentsOf: [";", "set-option", "-F", "-t", "=workspace:",
+                Self.directAgentPIDOption, "#{pane_pid}"])
+        }
         return process
     }
 
