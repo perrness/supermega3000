@@ -507,6 +507,78 @@ struct ReviewGit: Sendable {
         return try ReviewSource(file: file, before: bytes.before, after: bytes.after, disk: bytes.disk)
     }
 
+    func guideComplexity(
+        in snapshot: ReviewSnapshot, stats: [UUID: ReviewFile.Stats], budget: inout ReviewComplexity.Budget
+    ) throws -> ReviewComplexity.Checkout {
+        try verify(snapshot.target, branch: snapshot.branch)
+        let path = snapshot.target.checkout.path
+        let filesByGroup = Dictionary(grouping: snapshot.files, by: \.group)
+        var groups: [ReviewComplexity.Group] = []
+        for key in ReviewFile.Group.allCases {
+            guard let files = filesByGroup[key] else { continue }
+            var group = ReviewComplexity.Group(id: key)
+            var declarations: [ReviewComplexity.Changes] = []
+            for file in files {
+                try Task.checkCancellation()
+                let old = file.oldName ?? file.name
+                if ReviewComplexity.isManifest(old) || ReviewComplexity.isManifest(file.name) {
+                    group.manifests.append(file.key)
+                }
+                let text = file.problem == nil && file.special == nil
+                let supported = (file.before == nil || ReviewMethodParser.supports(old))
+                    && (file.after == nil || ReviewMethodParser.supports(file.name))
+                    && (file.before != nil || file.after != nil)
+                let sameMode = file.before == nil || file.after == nil
+                    || (old as NSString).pathExtension.lowercased() == (file.name as NSString).pathExtension.lowercased()
+                let inventory = text && supported && sameMode
+                var lineStats = file.problem == nil ? stats[file.id] ?? file.stats : nil
+                if file.problem == nil, lineStats == nil, let before = file.before, before.oid == file.after?.oid {
+                    lineStats = ReviewFile.Stats(added: 0, removed: 0)
+                }
+                var analyzed = false
+                if text && budget.available && (inventory || lineStats == nil) {
+                    budget.files -= 1
+                    do {
+                        let bytes = try fileBytes(file, at: path)
+                        let size = bytes.before.count + bytes.after.count
+                        if size <= budget.bytes {
+                            budget.bytes -= size
+                            if lineStats == nil {
+                                lineStats = try ReviewPatch(bytes.before, bytes.after, statsOnly: true).stats
+                            }
+                            if inventory {
+                                // Use comparison bytes, including the same CRLF normalization as the patch.
+                                let left = try file.before.map { _ in try ReviewMethodParser.inventory(bytes.before, path: old) } ?? []
+                                let right = bytes.before == bytes.after && file.before != nil && file.after != nil ? left
+                                    : try file.after.map { _ in try ReviewMethodParser.inventory(bytes.after, path: file.name) } ?? []
+                                declarations.append(.init(before: left, after: right))
+                                analyzed = true
+                            }
+                        } else {
+                            budget.bytes = 0
+                        }
+                    } catch let error as WorkspaceError where error == .changed || error == .stale {
+                        throw error
+                    } catch {
+                        try Task.checkCancellation()
+                        // Keep independently verified line totals when syntax is unavailable.
+                    }
+                }
+                if let lineStats {
+                    group.lines = .init(added: group.lines.added + lineStats.added,
+                        removed: group.lines.removed + lineStats.removed)
+                } else {
+                    group.linesUnavailable += 1
+                }
+                if analyzed { group.declarationsAnalyzed += 1 } else { group.declarationsUnavailable += 1 }
+            }
+            ReviewComplexity.count(declarations, in: &group)
+            groups.append(group)
+        }
+        _ = try guideAnchors([:], in: snapshot)
+        return ReviewComplexity.Checkout(id: path, groups: groups)
+    }
+
     func guideAnchors(_ anchors: [UUID: [ReviewGuide.Anchor]], in snapshot: ReviewSnapshot)
         throws -> Set<ReviewGuide.Anchor>
     {

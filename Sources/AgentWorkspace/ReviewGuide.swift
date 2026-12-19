@@ -82,6 +82,9 @@ struct ReviewGuideRequest {
         text += """
              Optionally include "flows":[{"title":"entry point to effect","nodes":[{"label":"entry point","kind":"changed","anchor":{"change":"C1","side":"after","start":1,"end":1,"label":"method"}}],"edges":[{"from":1,"kind":"external","label":"publishes an event"}]}]. Include at most 8 flows, 48 nodes and 96 edges total. Order nodes from entry point to effects. Edges use 1-based node positions in their flow; omit "to" for an unresolved or external destination. Edge kinds are step, branch, async, error, external, dynamic and unknown. Include affected existing callers, alternate/error paths, async boundaries and side effects where supported. Label dynamic dispatch and uncertainty explicitly. This is static inference. Node kinds are changed, new and unchanged. Reuse change IDs and side anchors for nodes in listed files, using the after side for new nodes. For a node in an unchanged file use "anchor":{"checkout":"exact listed checkout","revision":"listed flow baseline commit","path":"tracked relative path","start":1,"end":1}; use the pinned commit's exact source lines. Omit the anchor when unavailable. Flows can cite listed changes outside groups.
             """
+        text += """
+             Optionally include "complexity":[{"observation":"possible issue","impact":"why it matters","anchors":[{"change":"C1","side":"after","start":1,"end":1,"label":"relevant code"}]}]. Use at most 8 observations and 24 changed-source anchors total. Cite specific code for possible unnecessary abstraction, duplication, complex control flow or unrelated refactoring. One implementation of an interface alone is insufficient evidence. Omit speculative observations without source evidence. These are advisory observations for the human reviewer.
+            """
         if let task, task.task == scope.task.source {
             text += " Task \(ReviewPrompt.quote(task.reference, limit: 160)) \(ReviewPrompt.quote(task.title, limit: 360))."
             if let description = task.description {
@@ -166,6 +169,13 @@ struct ReviewGuide {
         let questions: [String]?
         let flows: [Flow]?
         let requirements: [ReviewRequirements.Mapping]?
+        let complexity: [Observation]?
+    }
+
+    struct Observation: Decodable {
+        let observation: String
+        let impact: String
+        let anchors: [Anchor]
     }
 
     struct Group: Decodable {
@@ -281,6 +291,7 @@ struct ReviewGuide {
     let verified: Set<Anchor>
     let flowSources: Set<SourceAnchor>
     let requirementSources: Set<SourceAnchor>
+    let complexitySources: Set<Anchor>
     let requirements: [RequirementEntry]
     let invalidReferences: Int
     let duplicateReferences: Int
@@ -311,17 +322,23 @@ struct ReviewGuide {
         guard mappings.count <= 24, anchors <= 48, Set(mappings.map(\.criterion)).count == mappings.count else {
             throw WorkspaceError("Requirements mapping exceeds 24 criteria or 48 anchors, or repeats a criterion ID.")
         }
+        let observations = result.complexity ?? []
+        guard observations.count <= 8, observations.reduce(0, { $0 + $1.anchors.count }) <= 24,
+            observations.allSatisfy({ !$0.anchors.isEmpty && !$0.observation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && !$0.impact.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+        else { throw WorkspaceError("Include up to 8 complexity observations with explanations and up to 24 source anchors.") }
         return result
     }
 
     init(request: ReviewGuideRequest, result: Result, verified: Set<Anchor>, flowSources: Set<SourceAnchor> = [],
-        requirementSources: Set<SourceAnchor> = []
+        requirementSources: Set<SourceAnchor> = [], complexitySources: Set<Anchor> = []
     ) {
         self.request = request
         self.result = result
         self.verified = verified
         self.flowSources = flowSources
         self.requirementSources = requirementSources
+        self.complexitySources = complexitySources
         let mappings = Dictionary(grouping: result.requirements ?? [], by: \.criterion)
         requirements = (request.requirements?.criteria ?? []).map { criterion in
             let mapping = mappings[criterion.id]?.first

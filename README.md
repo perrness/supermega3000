@@ -806,6 +806,23 @@ and passing results require separate evidence. Use **Confirm evidence** or
 Review visit. Decisions are local to Review. If the loaded criteria or
 comparison change, generate a fresh mapping.
 
+Open **Complexity** in an imported guide and choose **Measure Changes** for
+local line totals and declaration counts by checkout and comparison group.
+Declaration counts cover verified Java, Kotlin and C# changes and include
+types, interfaces, and methods or functions. Constructors are excluded.
+Unique byte-identical relocations in the same group cancel out. Edits to
+other declarations are matched by name, enclosing declarations and
+multiplicity within a file. Unsupported, unreadable
+and over-limit files leave partial or unavailable counts. Common dependency
+manifests link to their changes, including adds, removals and renames.
+
+The optional v1 `complexity` array holds up to eight advisory observations.
+Each has an `observation`, an `impact` explaining why it matters, and one
+or more changed-source `anchors` in the format below, with up to 24 anchors
+total. The guide verifies source locations and labels stale or unavailable
+links. Use the observations to inspect possible unnecessary abstraction,
+duplication, complex control flow or unrelated refactoring.
+
 The optional `requirements` array in the guide JSON supports up to 24 entries
 and 48 requirement anchors total. Each entry references a supplied `criterion`
 ID and may include `implementation` and `tests` arrays using the source anchor
