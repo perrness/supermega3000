@@ -486,13 +486,13 @@ running. Exiting the command clears that tab’s status.
 - **Done** means the CLI reported the end of the turn. Check the result
   before relying on it. Other hooks can continue the turn.
 
-The control in the top-right of the terminal shows the most recently active
-specialist, or the latest one when work is quiet. While they are working or
-waiting, the larger card shows their pixel-art desk, current action and last
-completed action when available. The control stays compact in smaller panes
-and when work is quiet. Click the specialist to view their messages and
-recent actions with timestamps.
-Use the chevron to choose another specialist from the same tab.
+The top-right of the terminal shows a card for each working or waiting
+specialist in that tab. Full-size cards show the specialist's pixel-art
+desk, current action and last completed action when available. The cards
+become compact in smaller panes and scroll when they still exceed the
+available space. When work is quiet, the latest specialist appears in a
+single compact card. Click a specialist to view their messages and recent
+actions with timestamps, or use the chevron to browse the tab's history.
 
 The control keeps up to 24 recent specialists and five action summaries
 per specialist until you close the tab or quit the app. It stays visible

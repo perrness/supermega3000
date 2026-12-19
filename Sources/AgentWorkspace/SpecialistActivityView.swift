@@ -20,9 +20,10 @@ struct SpecialistActivityView: View {
 
     @State private var route: Route?
 
-    private static let liveLeadSize = CGSize(width: 226, height: 92)
+    private static let liveCardSize = CGSize(width: 226, height: 92)
     private static let chevronSize: CGFloat = 28
     private static let buttonSpacing: CGFloat = 2
+    private static let cardSpacing: CGFloat = 4
 
     var body: some View {
         let now = Date.now
@@ -44,62 +45,103 @@ struct SpecialistActivityView: View {
         _ workers: [SpecialistWorker], reading: SpecialistActivity.Reading?, at now: Date, space: CGSize,
         route currentRoute: Route?
     ) -> some View {
-        let lead = workers.first
-        let liveWidth = Self.liveLeadSize.width + Self.buttonSpacing + Self.chevronSize
-        // Leave terminal text visible on the left and keep the pane center free for clicks.
-        let expanded = lead?.status(at: now).live == true && space.width >= liveWidth + 64
-            && space.height >= 2 * Self.liveLeadSize.height + 8
-        let notice = noticeTitle(reading)
-        return HStack(alignment: expanded ? .top : .center, spacing: Self.buttonSpacing) {
-            if let lead {
-                let title = title(lead)
-                let status = lead.status(at: now)
-                let summary = expanded ? Self.liveSummary(for: lead, at: now) : (current: nil, last: nil)
-                let last = summary.last.map { "Last · \($0)" }
-                let details = [status.rawValue, summary.current, last].compactMap { $0 }
-                Button {
-                    route = .output(lead.id)
-                } label: {
-                    if expanded {
-                        liveLabel(lead, title: title, status: status, current: summary.current, last: last, at: now)
-                    } else {
-                        leadLabel(lead, title: title, at: now)
-                    }
+        let live = history.workers.filter { $0.status(at: now).live }
+            .sorted { $0.row.number < $1.row.number }
+        let visible = live.isEmpty ? Array(workers.prefix(1)) : live
+        let liveWidth = Self.liveCardSize.width + Self.buttonSpacing + Self.chevronSize
+        let gaps = CGFloat(max(0, visible.count - 1)) * Self.cardSpacing
+        // Keep the original single-card threshold and leave room below a taller stack.
+        let availableHeight = max(Self.chevronSize, space.height - 16)
+        let expanded = !live.isEmpty && space.width >= liveWidth + 64
+            && space.height >= 2 * Self.liveCardSize.height + 8
+            && CGFloat(visible.count) * Self.liveCardSize.height + gaps <= availableHeight
+        let compactHeight = CGFloat(visible.count) * Self.chevronSize + gaps
+        let cards = cards(visible, expanded: expanded, historyCount: workers.count,
+                          notice: noticeTitle(reading), at: now)
+        return Group {
+            if !expanded && visible.count > 1 && compactHeight > availableHeight {
+                ScrollView {
+                    cards
                 }
-                .accessibilityLabel("Show output for \(title)")
-                .accessibilityValue(details.joined(separator: ", "))
-                .help(expanded ? ([title] + details).joined(separator: "\n") : "\(title) · \(status.rawValue)")
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(height: availableHeight)
+            } else {
+                cards
             }
-            Button {
-                route = .list
-            } label: {
-                HStack(spacing: 4) {
-                    if lead == nil, let notice {
-                        Image(systemName: "hourglass")
-                        if paneWidth >= 140 { Text(notice).lineLimit(1) }
-                    }
-                    Image(systemName: "chevron.down")
-                        .font(.caption2.weight(.semibold))
-                }
-                .padding(.horizontal, 7)
-                .frame(width: expanded ? Self.chevronSize : nil, height: Self.chevronSize)
-                .contentShape(Rectangle())
-            }
-            .accessibilityLabel("Show specialists")
-            .accessibilityValue(notice ?? "\(workers.count) specialists")
-            .help("Show specialists")
         }
-        .fixedSize()
         .buttonStyle(.plain)
         .font(.caption.weight(.medium))
-        .background(palette.base, in: RoundedRectangle(cornerRadius: 8))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8).strokeBorder(.primary.opacity(0.15))
-                .allowsHitTesting(false)
-        }
         .popover(item: $route, arrowEdge: .top) { initial in
             popover(workers, reading: reading, at: now, selected: (currentRoute ?? initial).worker)
         }
+    }
+
+    private func cards(
+        _ workers: [SpecialistWorker], expanded: Bool, historyCount: Int, notice: String?, at now: Date
+    ) -> some View {
+        VStack(alignment: .trailing, spacing: Self.cardSpacing) {
+            HStack(alignment: expanded ? .top : .center, spacing: Self.buttonSpacing) {
+                if let first = workers.first {
+                    workerButton(first, expanded: expanded, besideChevron: true, at: now)
+                }
+                Button {
+                    route = .list
+                } label: {
+                    HStack(spacing: 4) {
+                        if workers.isEmpty, let notice {
+                            Image(systemName: "hourglass")
+                            if paneWidth >= 140 { Text(notice).lineLimit(1) }
+                        }
+                        Image(systemName: "chevron.down")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .padding(.horizontal, 7)
+                    .frame(width: expanded ? Self.chevronSize : nil, height: Self.chevronSize)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Show specialists")
+                .accessibilityValue(notice ?? "\(historyCount) specialists")
+                .help("Show specialists")
+            }
+            .background { cardBackground }
+
+            ForEach(workers.dropFirst()) { worker in
+                workerButton(worker, expanded: expanded, besideChevron: false, at: now)
+                    .background { cardBackground }
+            }
+        }
+        .fixedSize()
+    }
+
+    private var cardBackground: some View {
+        RoundedRectangle(cornerRadius: 8)
+            .fill(palette.base)
+            .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.primary.opacity(0.15)) }
+            .allowsHitTesting(false)
+    }
+
+    private func workerButton(
+        _ worker: SpecialistWorker, expanded: Bool, besideChevron: Bool, at now: Date
+    ) -> some View {
+        let title = title(worker)
+        let status = worker.status(at: now)
+        let summary = expanded ? Self.liveSummary(for: worker, at: now) : (current: nil, last: nil)
+        let last = summary.last.map { "Last · \($0)" }
+        let details = [status.rawValue, summary.current, last].compactMap { $0 }
+        return Button {
+            route = .output(worker.id)
+        } label: {
+            if expanded {
+                liveLabel(worker, title: title, status: status, current: summary.current, last: last, at: now)
+                    .padding(.trailing, besideChevron ? 0 : Self.buttonSpacing + Self.chevronSize)
+                    .contentShape(Rectangle())
+            } else {
+                compactLabel(worker, title: title, at: now)
+            }
+        }
+        .accessibilityLabel("Show output for \(title)")
+        .accessibilityValue(details.joined(separator: ", "))
+        .help(expanded ? ([title] + details).joined(separator: "\n") : "\(title) · \(status.rawValue)")
     }
 
     static func liveSummary(for worker: SpecialistWorker, at now: Date) -> (current: String?, last: String?) {
@@ -132,8 +174,7 @@ struct SpecialistActivityView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.leading, 10)
-        .frame(width: Self.liveLeadSize.width, height: Self.liveLeadSize.height)
-        .contentShape(Rectangle())
+        .frame(width: Self.liveCardSize.width, height: Self.liveCardSize.height)
     }
 
     private func noticeTitle(_ reading: SpecialistActivity.Reading?) -> String? {
@@ -172,7 +213,7 @@ struct SpecialistActivityView: View {
         return "\(title) · \(worker.program.title) \(ordinal + 1)"
     }
 
-    private func leadLabel(_ worker: SpecialistWorker, title: String, at now: Date) -> some View {
+    private func compactLabel(_ worker: SpecialistWorker, title: String, at now: Date) -> some View {
         let status = worker.status(at: now)
         let showStatus = paneWidth >= 220
         return HStack(spacing: 5) {
@@ -187,7 +228,7 @@ struct SpecialistActivityView: View {
             if showStatus { Text(status.rawValue).foregroundStyle(tint(status)) }
         }
         .padding(.horizontal, 6)
-        .frame(height: 28)
+        .frame(height: Self.chevronSize)
         .contentShape(Rectangle())
     }
 

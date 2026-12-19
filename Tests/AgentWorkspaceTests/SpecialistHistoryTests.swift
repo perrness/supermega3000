@@ -21,6 +21,19 @@ struct SpecialistHistoryTests {
         return event
     }
 
+    @MainActor private func cardCoverage(
+        _ history: SpecialistTabHistory, _ observation: SpecialistObservation, width: CGFloat, height: CGFloat
+    ) throws -> Int {
+        let view = SpecialistActivityView(history: history, activity: observation, paneWidth: width)
+            .padding(6)
+            .frame(width: width, height: height)
+            .environment(\.scenePhase, .inactive)
+        let pixels = NSBitmapImageRep(cgImage: try #require(ImageRenderer(content: view).cgImage))
+        return (0..<pixels.pixelsHigh).count { y in
+            (pixels.colorAt(x: pixels.pixelsWide - 18, y: y)?.alphaComponent ?? 0) > 0.9
+        }
+    }
+
     @Test func rankingKeepsLiveWorkersAndProtectsTheirSlots() throws {
         let start = try event("SubagentStart", child: "future-lead", at: epoch)
         let later = epoch.addingTimeInterval(1)
@@ -117,14 +130,7 @@ struct SpecialistHistoryTests {
         history.observe(observation, at: now)
 
         func coverage(width: CGFloat, height: CGFloat) throws -> Int {
-            let view = SpecialistActivityView(history: history, activity: observation, paneWidth: width)
-                .padding(6)
-                .frame(width: width, height: height)
-                .environment(\.scenePhase, .inactive)
-            let pixels = NSBitmapImageRep(cgImage: try #require(ImageRenderer(content: view).cgImage))
-            return (0..<pixels.pixelsHigh).count { y in
-                (pixels.colorAt(x: pixels.pixelsWide - 18, y: y)?.alphaComponent ?? 0) > 0.9
-            }
+            try cardCoverage(history, observation, width: width, height: height)
         }
 
         #expect(try coverage(width: 360, height: 230) == 92)
@@ -152,6 +158,36 @@ struct SpecialistHistoryTests {
         observation.update(state, sinceSession: date, now: now)
         history.observe(observation, at: now)
         #expect(try coverage(width: 360, height: 230) == 28)
+    }
+
+    @Test @MainActor func activityCardsStackLiveWorkersAndKeepHistoryCompact() throws {
+        _ = NSApplication.shared
+        let now = Date.now
+        let date = now.addingTimeInterval(-1)
+        let start = try event("SubagentStart", child: "one", at: date)
+        var state = SpecialistActivity(id: UUID(), program: program, session: start.session)
+        var observation = SpecialistObservation(since: date)
+        var history = SpecialistTabHistory()
+        let acceptedStart = state.receive(start)
+        #expect(acceptedStart)
+        #expect(state.receive(try event("SubagentStart", child: "two", at: date)))
+        #expect(state.receive(try event("SubagentStart", child: "three", at: date)))
+        #expect(state.receive(try event("SubagentStop", child: "finished", at: now)))
+        observation.update(state, sinceSession: date, now: now)
+        history.observe(observation, at: now)
+        #expect(history.ordered(at: now).map { $0.status(at: now) } == [.active, .active, .active, .stopped])
+
+        #expect(try cardCoverage(history, observation, width: 650, height: 420) == 3 * 92)
+        #expect(try cardCoverage(history, observation, width: 268, height: 122) == 3 * 28)
+
+        #expect(state.receive(try event("SubagentStop", child: "two", at: now)))
+        #expect(state.receive(try event("PermissionRequest", child: "three", at: now, more: [
+            "tool_name": "exec_command", "tool_use_id": "permission",
+        ])))
+        observation.update(state, sinceSession: date, now: now)
+        history.observe(observation, at: now)
+        #expect(history.ordered(at: now).map { $0.status(at: now) } == [.waiting, .active, .stopped, .stopped])
+        #expect(try cardCoverage(history, observation, width: 650, height: 420) == 2 * 92)
     }
 
     @Test func lookupDateSurvivesFilteringAndReplayStaysQuiet() throws {

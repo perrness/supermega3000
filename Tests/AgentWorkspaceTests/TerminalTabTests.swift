@@ -338,6 +338,45 @@ struct ShellCommandTests {
             }
             #expect(terminal.display === display && display.hasKeyboardFocus)
         }
+        for index in 2...3 {
+            let child = try JSONSerialization.data(withJSONObject: [
+                "cwd": "/", "session_id": "thread", "turn_id": "specialist-turn", "agent_id": "worker-\(index)",
+                "agent_type": "implementation-specialist-with-long-name", "hook_event_name": "SubagentStart",
+            ])
+            activity.receive(id: agent.id, hook: "codex-specialist", data: child, now: Date())
+        }
+        await terminal.refreshActivity()
+        try #require(terminal.specialistHistory[scope]?.workers.count == 3)
+        host.layoutSubtreeIfNeeded()
+        #expect(display.frame.size == size)
+        func hitBelowTop(_ offset: CGFloat, rightInset: CGFloat = 74) -> NSView? {
+            let y = display.isFlipped ? display.bounds.minY + offset : display.bounds.maxY - offset
+            let point = NSPoint(x: display.bounds.maxX - rightInset, y: y)
+            return host.hitTest(display.convert(point, to: host.superview))
+        }
+        for offset: CGFloat in [116, 212] {
+            let hit = hitBelowTop(offset)
+            #expect(hit != nil && hit !== display)
+        }
+        for offset: CGFloat in [100, 196, 300] {
+            #expect(hitBelowTop(offset) === display)
+        }
+        window.setContentSize(NSSize(width: 220, height: 128))
+        try await waitUntil {
+            host.layoutSubtreeIfNeeded()
+            return display.frame.width == 220 && display.frame.height < 100
+        }
+        let compactHit = hitBelowTop(50)
+        #expect(compactHit != nil && compactHit !== display)
+        #expect(hitBelowTop(50, rightInset: 216) === display)
+        #expect(hitBelowTop(display.bounds.height - 6) === display)
+
+        window.setContentSize(NSSize(width: 650, height: 420))
+        try await waitUntil {
+            host.layoutSubtreeIfNeeded()
+            return display.frame.size == size
+        }
+        #expect(terminal.display === display && display.hasKeyboardFocus)
         let reference = "Source.swift:12"
         #expect(try await chat.insert(reference))
         try await waitUntil {
