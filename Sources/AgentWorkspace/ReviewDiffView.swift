@@ -13,6 +13,7 @@ struct ReviewDiffView: View {
     @State private var expandedCheckpoint: UUID?
     @State private var side: ReviewSource.Side?
     @State private var showMethods = false
+    @State private var showStructure = false
     @State private var loaded: LoadedSource?
     @State private var failure: SourceFailure?
     @State private var sourceDocument: ReviewDiff?
@@ -54,10 +55,10 @@ struct ReviewDiffView: View {
         let diff = side != nil && current != nil ? sourceDocument ?? browser.diff : browser.diff
         let source = diff.sourceSide == nil ? nil : current?.request
         let anchor = diff.sourceSide == nil ? diffAnchor : sourceAnchor
-        let load = SourceLoad(request: request, needed: side != nil || showMethods)
+        let load = SourceLoad(request: request, needed: side != nil || showMethods || showStructure)
         VStack(spacing: 0) {
             if request != nil {
-                sourceControls(current?.source, problem: failure?.request == request ? failure?.message : nil)
+                sourceControls(current, problem: failure?.request == request ? failure?.message : nil)
                 Divider()
             }
             if finding {
@@ -120,8 +121,9 @@ struct ReviewDiffView: View {
         }
     }
 
-    private func sourceControls(_ source: ReviewSource?, problem: String?) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+    private func sourceControls(_ current: LoadedSource?, problem: String?) -> some View {
+        let source = current?.source
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
                 Picker("Review display", selection: Binding(get: { side }, set: { changeMode($0) })) {
                     Text("Diff").tag(nil as ReviewSource.Side?)
@@ -132,6 +134,12 @@ struct ReviewDiffView: View {
                 .pickerStyle(.segmented).labelsHidden().fixedSize()
                 Button("Affected Methods", systemImage: "list.bullet.indent") { showMethods.toggle() }
                     .popover(isPresented: $showMethods, arrowEdge: .bottom) { methodsPanel(source, problem: problem) }
+                Button("Structural Changes", systemImage: "point.3.connected.trianglepath.dotted") {
+                    showStructure.toggle()
+                }
+                .popover(isPresented: $showStructure, arrowEdge: .bottom) {
+                    structurePanel(current, problem: problem)
+                }
                 if let focusedMethod {
                     Button("Show whole file", systemImage: "xmark") { changeMode(side) }
                         .help("Leave \(focusedMethod.name) and show the complete source")
@@ -201,6 +209,77 @@ struct ReviewDiffView: View {
         .frame(width: 380, height: 260)
     }
 
+    private func structurePanel(_ current: LoadedSource?, problem: String?) -> some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 10) {
+                if let current {
+                    switch current.source.structure {
+                    case .unavailable(let reason):
+                        Label("Structural analysis unavailable", systemImage: "exclamationmark.triangle")
+                            .font(.headline).foregroundStyle(.orange)
+                        Text(verbatim: reason)
+                        Text("Use the raw diff to review changes.")
+                    case .summary(let summary):
+                        Label(summary.kind.rawValue, systemImage: summary.kind == .formatting
+                            ? "text.alignleft" : "chevron.left.forwardslash.chevron.right")
+                            .font(.headline)
+                        if summary.renamed { Text("File renamed") }
+                        Text("Review behavior and exact edits in the raw diff.").foregroundStyle(.secondary)
+                        if !summary.moves.isEmpty {
+                            Text("Reordered declaration candidates").fontWeight(.semibold)
+                            ForEach(summary.moves.indices, id: \.self) { index in
+                                let change = summary.moves[index]
+                                VStack(alignment: .leading) {
+                                    if let name = change.name { Text(verbatim: name) }
+                                    structureLinks(change, request: current.request)
+                                }
+                            }
+                            Divider()
+                        }
+                        ForEach(summary.changes.indices, id: \.self) { index in
+                            structureLinks(summary.changes[index], request: current.request)
+                        }
+                    }
+                } else if let problem {
+                    Label("Structural analysis unavailable", systemImage: "exclamationmark.triangle")
+                        .font(.headline).foregroundStyle(.orange)
+                    Text(verbatim: problem)
+                    Text("Use the raw diff to review changes.")
+                } else {
+                    ProgressView("Analyzing verified source…")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+        }
+        .frame(width: 380, height: 260)
+    }
+
+    private func structureLinks(_ change: ReviewStructure.Change, request: ReviewController.SourceRequest) -> some View {
+        HStack {
+            structureLink(change.before, side: .before, request: request)
+            structureLink(change.after, side: .after, request: request)
+        }
+        .buttonStyle(.borderless)
+        .monospacedDigit()
+    }
+
+    @ViewBuilder
+    private func structureLink(
+        _ location: ReviewStructure.Location?, side: ReviewSource.Side, request: ReviewController.SourceRequest
+    ) -> some View {
+        if let location {
+            let first = location.lines.lowerBound
+            let last = location.lines.upperBound
+            let range = first == last ? "\(first)" : "\(first)–\(last)"
+            Button("\(side.rawValue) \(range)") {
+                guard request == controller.sourceRequest else { return }
+                jump(to: location.landing, side: side, exact: true)
+            }
+            .help("Show line \(location.landing) in the raw diff")
+        }
+    }
+
     private func currentAnchor(_ diff: ReviewDiff, side: ReviewSource.Side) -> ReviewDiff.Anchor? {
         guard let file = controller.browser.selection, let row = position.table?.coordinator?.visibleAnchor
         else { return nil }
@@ -241,14 +320,15 @@ struct ReviewDiffView: View {
         navigation = UUID()
     }
 
-    private func jump(to line: Int, side: ReviewSource.Side) {
+    private func jump(to line: Int, side: ReviewSource.Side, exact: Bool = false) {
         guard let file = controller.browser.selection else { return }
         finding = false
-        diffAnchor = ReviewDiff.Anchor(file: file, side: side, line: line)
+        diffAnchor = ReviewDiff.Anchor(file: file, side: side, line: line, exact: exact)
         self.side = nil
         focusedMethod = nil
         sourceDocument = nil
         showMethods = false
+        showStructure = false
         controller.browser.jump(to: file)
         navigation = UUID()
     }
@@ -269,6 +349,7 @@ struct ReviewDiffView: View {
         failure = nil
         do {
             let source = try await controller.source(request)
+            guard !Task.isCancelled, controller.sourceRequest == request else { return }
             loaded = LoadedSource(request: request, source: source)
             updateSourceDocument()
         } catch {

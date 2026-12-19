@@ -18,6 +18,7 @@ struct ReviewSource: Sendable {
         let name: String
         let bytes: Range<Int>
         let lines: ClosedRange<Int>
+        let syntaxStart: Int?
         var id: Range<Int> { bytes }
     }
 
@@ -43,6 +44,7 @@ struct ReviewSource: Sendable {
 
     let before: Version?
     let after: Version?
+    let structure: ReviewStructure
 
     subscript(side: Side) -> Version? { side == .before ? before : after }
 
@@ -53,17 +55,27 @@ struct ReviewSource: Sendable {
         let changes = try ReviewPatch(before, after).changes.lines
         let removed = IndexSet(changes.filter { $0.new == nil }.compactMap(\.old))
         let added = IndexSet(changes.filter { $0.old == nil }.compactMap(\.new))
-        self.before = if file.before != nil {
+        let beforeSide = try file.before.map { _ in
             try Self.version(.before, file: file, data: before, lines: left, changed: removed)
-        } else { nil }
-        self.after = if (file.disk.map { $0.version } ?? file.after) != nil {
+        }
+        let afterSide = try (file.disk.map { $0.version } ?? file.after).map { _ in
             try Self.version(.after, file: file, data: disk ?? after, lines: right, changed: added)
-        } else { nil }
+        }
+        self.before = beforeSide?.version
+        self.after = afterSide?.version
+        if let disk, disk != after {
+            structure = .unavailable("Working source and comparison bytes have different line endings.")
+        } else if let problem = beforeSide?.version.methodProblem ?? afterSide?.version.methodProblem {
+            structure = .unavailable(problem)
+        } else {
+            structure = try ReviewStructure.compare(file: file, before: beforeSide?.parsed, after: afterSide?.parsed,
+                changes: changes, removed: removed, added: added)
+        }
     }
 
     private static func version(
         _ side: Side, file: ReviewFile, data: Data, lines: [Data], changed: IndexSet
-    ) throws -> Version {
+    ) throws -> (version: Version, parsed: ReviewMethodParser.Parsed?) {
         var rows: [ReviewPatch.Line] = []
         var starts: [Int] = []
         var offset = 0
@@ -79,19 +91,25 @@ struct ReviewSource: Sendable {
         }
         let display = ReviewPatch.Display(sourceSide: side, lines: rows, hunks: changed.rangeView.map { $0.lowerBound - 1 })
         do {
-            let methods = try ReviewMethodParser.methods(in: data, path: side.path(file), lineStarts: starts)
-            return Version(changed: changed, display: display, methods: methods.filter { changed.intersects(integersIn: $0.lines.lowerBound..<($0.lines.upperBound + 1)) },
-                methodProblem: nil)
+            let parsed = try ReviewMethodParser.parse(data, path: side.path(file), lineStarts: starts)
+            let methods = parsed.methods.filter { changed.intersects(integersIn: $0.lines.lowerBound..<($0.lines.upperBound + 1)) }
+            return (Version(changed: changed, display: display, methods: methods, methodProblem: nil), parsed)
         } catch let error as WorkspaceError {
-            return Version(changed: changed, display: display, methods: [], methodProblem: error.message)
+            return (Version(changed: changed, display: display, methods: [], methodProblem: error.message), nil)
         }
     }
 }
 
 enum ReviewMethodParser {
-    private static let incomplete = WorkspaceError("Method navigation is unavailable because parsing did not complete. Use the source or diff.")
+    private static let incomplete = WorkspaceError("Syntax parsing did not complete. Use the source or diff.")
 
-    static func methods(in data: Data, path: String, lineStarts: [Int]) throws -> [ReviewSource.Method] {
+    struct Parsed {
+        let fileExtension: String
+        let methods: [ReviewSource.Method]
+        let syntax: ReviewStructure.Syntax
+    }
+
+    static func parse(_ data: Data, path: String, lineStarts: [Int]) throws -> Parsed {
         let language: OpaquePointer?
         let declarations: Set<String>
         let fileExtension = (path as NSString).pathExtension.lowercased()
@@ -111,7 +129,7 @@ enum ReviewMethodParser {
             declarations = ["method_declaration", "constructor_declaration", "local_function_statement",
                 "operator_declaration", "conversion_operator_declaration", "destructor_declaration"]
         default:
-            throw WorkspaceError("Method navigation supports Java, Kotlin and C#. Use the source or diff.")
+            throw WorkspaceError("Syntax analysis supports Java, Kotlin and C#. Use the source or diff.")
         }
         try Task.checkCancellation()
         guard let parser = ts_parser_new() else { throw incomplete }
@@ -158,8 +176,10 @@ enum ReviewMethodParser {
             return low
         }
 
+        var syntax = ReviewStructure.Syntax(data: data, fileExtension: fileExtension)
         var methods: [ReviewSource.Method] = []
         var visited = 0
+        var depth = 0
         repeat {
             if visited.isMultiple(of: 256) {
                 try Task.checkCancellation()
@@ -168,6 +188,10 @@ enum ReviewMethodParser {
             visited += 1
             let node = ts_tree_cursor_current_node(&cursor)
             let kind = String(cString: ts_node_type(node))
+            let syntaxStart: Int? = if syntax.problem == nil {
+                syntax.record(kind: kind, depth: depth, span: Int(ts_node_start_byte(node))..<Int(ts_node_end_byte(node)),
+                    leaf: ts_node_child_count(node) == 0)
+            } else { nil }
             let endByte = declarations.contains(kind) ? ts_node_end_byte(node)
                 : try primaryConstructorEnd(node, kind: kind, fileExtension: fileExtension, deadline: deadline)
             if let endByte {
@@ -184,11 +208,21 @@ enum ReviewMethodParser {
                 } else {
                     label = kind.contains("constructor") ? "constructor" : kind.replacingOccurrences(of: "_declaration", with: "")
                 }
-                methods.append(.init(name: label, bytes: start..<end, lines: line(start)...line(end - 1)))
+                methods.append(.init(name: label, bytes: start..<end, lines: line(start)...line(end - 1),
+                    syntaxStart: syntaxStart))
             }
-            if ts_tree_cursor_goto_first_child(&cursor) { continue }
+            if ts_tree_cursor_goto_first_child(&cursor) {
+                depth += 1
+                continue
+            }
             while !ts_tree_cursor_goto_next_sibling(&cursor) {
-                if !ts_tree_cursor_goto_parent(&cursor) { return methods }
+                if !ts_tree_cursor_goto_parent(&cursor) {
+                    try Task.checkCancellation()
+                    guard ContinuousClock.now < deadline else { throw incomplete }
+                    syntax.finish()
+                    return Parsed(fileExtension: fileExtension, methods: methods, syntax: syntax)
+                }
+                depth -= 1
             }
         } while true
     }

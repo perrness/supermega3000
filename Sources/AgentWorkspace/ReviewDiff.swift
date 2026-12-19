@@ -32,6 +32,7 @@ struct ReviewDiff: Sendable {
         let file: UUID
         let side: ReviewSource.Side
         let line: Int
+        var exact = false
     }
 
     let id = UUID()
@@ -69,6 +70,7 @@ struct ReviewDiff: Sendable {
         var distance = Int.max
         for (offset, line) in section.display.lines.enumerated() {
             guard let number = side.number(line) else { continue }
+            if anchor.exact, number != anchor.line { continue }
             let delta = abs(number - anchor.line)
             if delta < distance {
                 best = section.lines.lowerBound + offset

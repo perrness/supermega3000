@@ -108,6 +108,24 @@ pauses scanning during Review. Without a session, the diff fills the detail
 column.
 See [Review usage](../README.md#review-local-changes).
 
+### Structural review
+
+The optional Structural Changes panel shares the bundled Tree-sitter grammars,
+verified source loader, source ranges, and cancellable off-main parser pass used
+by Affected Methods. Difftastic would supply a general-purpose structural
+differencer, but would add an executable, its own grammar versions and output
+mapping, and executable discovery and packaging. The shared parser keeps the
+feature local and requires no additional installation or repository commands.
+
+Review compares node shape and exact token bytes, including the full text of
+comments and literals. Kotlin keeps newline bytes between tokens. Preprocessor
+directives, Java Unicode escapes, parser failures and differences between raw
+working source and normalized comparison bytes produce an unavailable summary.
+Moves are conservative candidates for unique declarations whose relative order
+changed and whose ranges intersect raw changed lines on both sides. Existing
+preview and parser limits apply, along with structural node, range, and matching
+work limits. The panel links to exact raw rows from the active comparison.
+
 ### Read-only comparison
 
 - `ReviewContext` follows the selected session ID and its original checkout.
