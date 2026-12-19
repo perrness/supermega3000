@@ -24,6 +24,8 @@ app:
 		.build/artifacts/libghostty-spm/libghostty/GhosttyKit.xcframework/macos-*/Headers/Licenses "$(APP)/Resources/"
 	install -m 644 .build/checkouts/DisplayLink/LICENSE "$(APP)/Resources/Licenses/DisplayLink.txt"
 	codesign --force --sign - "$(BUNDLE)"
+	# Refresh the cached macOS icon after incremental builds.
+	touch "$(BUNDLE)"
 
 run: app
 	open "$(BUNDLE)"

@@ -19,6 +19,7 @@ let package = Package(
                 .product(name: "GhosttyTerminal", package: "libghostty-spm"),
             ],
             resources: [
+                .copy("Resources/AppIcon.icns"),
                 .copy("Resources/Shell"),
                 .copy("Resources/Themes"),
                 .copy("Resources/tmux.conf"),

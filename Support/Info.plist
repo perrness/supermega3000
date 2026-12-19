@@ -8,6 +8,8 @@
     <string>supermega3000</string>
     <key>CFBundleExecutable</key>
     <string>AgentWorkspace</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon.icns</string>
     <key>CFBundleIdentifier</key>
     <string>local.agentworkspace.app</string>
     <key>CFBundlePackageType</key>
