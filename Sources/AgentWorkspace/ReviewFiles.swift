@@ -2,7 +2,7 @@ import CryptoKit
 import Darwin
 import Foundation
 
-struct ReviewBlob: Equatable, Sendable {
+struct ReviewBlob: Codable, Equatable, Sendable {
     let mode: String
     let oid: String
 
@@ -18,7 +18,7 @@ struct ReviewBlob: Equatable, Sendable {
     }
 }
 
-enum ReviewLineEndings: Sendable {
+enum ReviewLineEndings: String, Codable, Sendable {
     case raw, text, automatic
 
     private static let crlf = Data([13, 10])
@@ -79,7 +79,7 @@ struct ReviewFile: Identifiable, Sendable {
         let removed: Int
     }
 
-    enum Group: String, CaseIterable, Sendable {
+    enum Group: String, Codable, CaseIterable, Sendable {
         case unstaged = "Unstaged"
         case staged = "Staged"
         case untracked = "Untracked"
@@ -103,7 +103,7 @@ struct ReviewFile: Identifiable, Sendable {
     }
 
     // The same path can have two different patches, and Swift String equality folds Unicode.
-    struct Key: Hashable, Sendable {
+    struct Key: Codable, Hashable, Sendable {
         let group: Group
         let path: Data
     }
@@ -129,7 +129,7 @@ struct ReviewFile: Identifiable, Sendable {
     var branch: ReviewBranch?
     var disk: DiskSide?
 
-    struct DiskSide: Equatable, Sendable {
+    struct DiskSide: Codable, Equatable, Sendable {
         let version: ReviewBlob?
         let normalizeCRLF: Bool
         var verifyRenameSource = false
@@ -282,7 +282,7 @@ struct ReviewDisk {
     }
 
     // Match the repository's blob ID only for comparison. The review fingerprint uses SHA-256.
-    private static func blobID(_ bytes: Data, hashLength: Int) -> String {
+    static func blobID(_ bytes: Data, hashLength: Int) -> String {
         let blob = Data("blob \(bytes.count)\0".utf8) + bytes
         return hashLength == 40
             ? Insecure.SHA1.hash(data: blob).map { String(format: "%02x", $0) }.joined()

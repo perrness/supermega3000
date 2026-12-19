@@ -50,33 +50,15 @@ final class ReviewController {
     }
 
     @ObservationIgnored private var additions: [ReviewContext: [ReviewCheckout]] = [:]
-    @ObservationIgnored private var savedViewed: [ReviewContext: [ViewedScope: ViewedFiles]] = [:]
     @ObservationIgnored private var checkRequest: UUID?
-
-    private struct ViewedScope: Hashable {
-        let checkout: ReviewCheckout
-        let request: ReviewBranchRequest?
-    }
-
-    // Keep only change metadata between visits. A fresh snapshot gets new file IDs.
-    private struct ViewedFiles {
-        let target: ReviewTarget
-        let branch: ReviewBranch?
-        let files: [ReviewFile.Key: ReviewFile]
-
-        func matchingIDs(in snapshot: ReviewSnapshot) -> Set<UUID> {
-            guard branch == snapshot.branch, target.sameBranch(as: snapshot.target.branch),
-                target.branch != nil || target.head == snapshot.target.head
-            else { return [] }
-            return Set(
-                snapshot.files.compactMap { file in
-                    files[file.key]?.matches(file) == true ? file.id : nil
-                })
-        }
-    }
+    @ObservationIgnored private var markRequest: UUID?
+    private(set) var marking: UUID?
+    private(set) var checkpoints: [UUID: ReviewCheckpoint] = [:]
+    private let checkpointStore: ReviewCheckpointStore
 
     init(git: ReviewGit = ReviewGit(), pasteboard: NSPasteboard? = nil) {
         self.git = git
+        checkpointStore = ReviewCheckpointStore(workspace: git.store)
         self.pasteboard = pasteboard
     }
 
@@ -86,26 +68,16 @@ final class ReviewController {
     }
 
     func leave() {
-        for comparison in comparisons { rememberViewed(comparison) }
         visit = UUID()
         checkRequest = nil
+        markRequest = nil
+        marking = nil
+        checkpoints = [:]
         context = nil
         busy = false
         comparisons = []
         browser = ReviewFileBrowser()
         error = nil
-    }
-
-    private func rememberViewed(_ comparison: ReviewComparison) {
-        guard let context, comparison.problem == nil, let snapshot = comparison.snapshot
-        else { return }
-        var marked: [ReviewFile.Key: ReviewFile] = [:]
-        for file in snapshot.files where file.problem == nil && browser.viewed.contains(file.id) {
-            marked[file.key] = file
-        }
-        let scope = ViewedScope(checkout: comparison.checkout, request: comparison.branchRequest)
-        savedViewed[context, default: [:]][scope] = marked.isEmpty
-            ? nil : ViewedFiles(target: snapshot.target, branch: snapshot.branch, files: marked)
     }
 
     func open(
@@ -158,17 +130,13 @@ final class ReviewController {
             let retained = extras.map { extra in
                 comparisons.first { $0.checkout == extra } ?? ReviewComparison(checkout: extra)
             }
-            for comparison in comparisons where !extras.contains(comparison.checkout) {
-                rememberViewed(comparison)
-            }
             visit = UUID()
             checkRequest = nil
-            let scope = ViewedScope(checkout: checkout, request: nil)
-            let saved = savedViewed[context]?.removeValue(forKey: scope)
-            let marks = browser.viewed.union(saved?.matchingIDs(in: snapshot) ?? [])
+            markRequest = nil
+            marking = nil
             comparisons = [ReviewComparison(checkout: checkout, snapshot: snapshot, checked: snapshot.date)] + retained
             browser = ReviewFileBrowser()
-            updateBrowser(restoring: marks)
+            updateBrowser()
             let selectedVisit = visit
             defer { if selectedVisit == visit { busy = false } }
             if comparisons.dropFirst().contains(where: { $0.snapshot == nil }) {
@@ -195,7 +163,6 @@ final class ReviewController {
             comparisons[index].branchRequest != request, begin(visit)
         else { return }
         defer { if self.visit == visit { busy = false } }
-        rememberViewed(comparisons[index])
         comparisons[index] = ReviewComparison(checkout: checkout, branchRequest: request)
         browser.clearFilters()
         updateBrowser()
@@ -209,6 +176,7 @@ final class ReviewController {
         guard begin(visit) else { return }
         defer { if visit == self.visit { busy = false } }
         await readComparisons(visit: visit)
+        if visit == self.visit, !Task.isCancelled { updateBrowser(onlyMarks: true) }
     }
 
     func checkForChanges(visit: UUID) async {
@@ -251,14 +219,125 @@ final class ReviewController {
             let index = comparisons.indices.dropFirst().first(where: { comparisons[$0].id == path })
         else { return }
         checkRequest = nil
-        let removed = comparisons.remove(at: index)
-        savedViewed[context] = savedViewed[context]?.filter { $0.key.checkout != removed.checkout }
+        comparisons.remove(at: index)
         additions[context]?.removeAll { $0.path == path }
         updateBrowser()
     }
 
-    private func updateBrowser(restoring marks: Set<UUID> = []) {
-        browser.load(comparisons.map { ($0.id, $0.problem == nil ? $0.snapshot?.files ?? [] : []) }, restoring: marks)
+    private func updateBrowser(onlyMarks: Bool = false) {
+        var records: [ReviewCheckpoint] = []
+        do {
+            if context != nil { records = try checkpointStore.load() }
+        } catch {
+            self.error = error.localizedDescription
+        }
+        var viewed = Set<UUID>()
+        var changed: [UUID: ReviewCheckpoint] = [:]
+        for comparison in comparisons {
+            guard let context, comparison.problem == nil, let snapshot = comparison.snapshot else { continue }
+            let scope = ReviewCheckpoint.Scope(context, snapshot)
+            var relevant: [ReviewFile.Key: ReviewCheckpoint] = [:]
+            for record in records where record.scope == scope && relevant[record.key] == nil {
+                relevant[record.key] = record
+            }
+            for file in snapshot.files where file.problem == nil {
+                guard let record = relevant[file.key] else { continue }
+                if record.matches(file) {
+                    viewed.insert(file.id)
+                } else {
+                    changed[file.id] = record
+                }
+            }
+        }
+        if onlyMarks, checkpoints == changed, browser.viewed == viewed { return }
+        checkpoints = changed
+        browser.load(
+            comparisons.map { ($0.id, $0.problem == nil ? $0.snapshot?.files ?? [] : []) },
+            restoring: viewed, changed: Set(changed.keys), replacingMarks: true)
+    }
+
+    private func currentFile(_ id: UUID) -> (ReviewSnapshot, ReviewFile)? {
+        for comparison in comparisons where comparison.problem == nil {
+            if let snapshot = comparison.snapshot, let file = snapshot.files.first(where: { $0.id == id }) {
+                return (snapshot, file)
+            }
+        }
+        return nil
+    }
+
+    func canMarkViewed(_ id: UUID) -> Bool {
+        guard !busy, marking == nil, let (snapshot, file) = currentFile(id) else { return false }
+        return snapshot.complete && file.special == nil && browser.previews[id]?.hasStats != false
+    }
+
+    func setViewed(_ value: Bool, for id: UUID, visit: UUID) async {
+        guard self.visit == visit, !busy, marking == nil, let context,
+            let (snapshot, file) = currentFile(id)
+        else { return }
+        let scope = ReviewCheckpoint.Scope(context, snapshot)
+        if !value {
+            do {
+                try checkpointStore.save(nil, scope: scope, key: file.key)
+                updateBrowser()
+            } catch {
+                self.error = error.localizedDescription
+            }
+            return
+        }
+        guard !browser.viewed.contains(id), canMarkViewed(id) else { return }
+        let request = UUID()
+        markRequest = request
+        marking = id
+        defer {
+            if markRequest == request {
+                marking = nil
+                markRequest = nil
+            }
+        }
+        let read = Task.detached { [git] in try git.checkpoint(file, in: snapshot, scope: scope) }
+        let result = await withTaskCancellationHandler { await read.result } onCancel: { read.cancel() }
+        guard !Task.isCancelled, self.visit == visit, markRequest == request,
+            currentFile(id)?.0.complete == true
+        else { return }
+        do {
+            try checkpointStore.save(try result.get(), scope: scope, key: file.key)
+            updateBrowser()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func markViewedAndAdvance(_ id: UUID, visit: UUID) async {
+        guard self.visit == visit, browser.selection == id else { return }
+        let navigation = browser.navigation
+        if !browser.viewed.contains(id) { await setViewed(true, for: id, visit: visit) }
+        guard self.visit == visit, browser.selection == id, browser.viewed.contains(id),
+            browser.navigation == navigation
+        else { return }
+        browser.advanceUnviewed()
+    }
+
+    func clearCheckpoints() {
+        markRequest = nil
+        marking = nil
+        do {
+            try checkpointStore.clear()
+            error = nil
+            updateBrowser()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func changesSinceViewed(_ id: UUID, visit: UUID) async throws -> ReviewCheckpointDifference {
+        guard self.visit == visit, let checkpoint = checkpoints[id], let (snapshot, file) = currentFile(id)
+        else { throw CancellationError() }
+        let read = Task.detached { [git] in try git.changes(since: checkpoint, to: file, in: snapshot) }
+        let result = await withTaskCancellationHandler { await read.result } onCancel: { read.cancel() }
+        guard !Task.isCancelled, self.visit == visit, checkpoints[id] == checkpoint,
+            currentFile(id) != nil
+        else { throw CancellationError() }
+        return try result.get()
     }
 
     // Polls never block interaction. A user refresh, changed repository list or new visit supersedes them.
@@ -282,14 +361,10 @@ final class ReviewController {
                 if comparisons[index].problem == nil, comparison.snapshot?.digest == snapshot.digest {
                     comparisons[index].checked = snapshot.date
                 } else {
-                    // A commit renews every file ID, even for unrelated working tree edits.
-                    if comparison.snapshot?.target.head != snapshot.target.head { rememberViewed(comparison) }
-                    let scope = ViewedScope(checkout: comparison.checkout, request: comparison.branchRequest)
-                    let saved = context.flatMap { savedViewed[$0]?.removeValue(forKey: scope) }
                     comparisons[index] = ReviewComparison(
                         checkout: comparison.checkout, snapshot: snapshot, checked: snapshot.date,
                         branchRequest: comparison.branchRequest)
-                    updateBrowser(restoring: saved?.matchingIDs(in: snapshot) ?? [])
+                    updateBrowser()
                 }
             case .failure(let error):
                 invalidate(error.localizedDescription, at: index)
@@ -299,7 +374,6 @@ final class ReviewController {
 
     private func invalidate(_ reason: String, at index: Int) {
         guard comparisons[index].problem != reason else { return }
-        rememberViewed(comparisons[index])
         comparisons[index].problem = reason
         updateBrowser()
     }

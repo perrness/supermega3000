@@ -221,12 +221,30 @@ target. Retain line counts for evicted files. The cache is per visit.
 **Viewed** marks apply to individual changes. Checking a file collapses
 it, and disclosing it again leaves the mark intact. Path and status
 filters set the scope for progress before **Hide viewed** removes marked
-changes from navigation and the diff. To resume a review, the controller
-keeps only marked file metadata in memory by context and checkout.
-Restore marks on the same branch (or the same detached HEAD) only when
-the group, exact path bytes, rename source, change type, modes and both
-versions match. Entries with a comparison error have no restorable mark.
-No patches or marks are written to disk.
+changes from navigation and the diff. Explicit marks atomically update
+the private `ReviewCheckpoints-v1/checkpoints.json` under the workspace
+support root. `Reviews-v1` is independent. Checkpoints are limited to
+512 entries, 4 MiB and 30 days. Saving compacts expired and excess
+entries. The Review options menu clears all checkpoint data.
+
+Scope includes the task and session, physical checkout and Git
+directory identities, branch bytes or detached commit, and Branch
+Review base ref, resolved merge base and working-tree mode. A mark
+matches the exact path bytes, group, rename source, status, modes and
+both content identities. An unrelated commit can change HEAD while
+leaving a mark valid on the same branch. Changed marks remain open
+and count toward remaining progress. Explicit marking revalidates the
+live comparison, verifies its text preview and rejects incomplete
+comparisons. Reads are checked against the current visit and file
+identity before applying results.
+
+The incremental panel compares each side of the viewed patch to the
+corresponding current side, including absent files and modes. It reads
+immutable Git blob references while the objects remain available, and
+can recover up to 64 KiB of raw working-file text for the disk side.
+The panel applies each version’s line-ending rules and shows when
+those rules changed. If previous content is unavailable, the full diff is the re-review
+surface. Review creates no Git objects and makes no index changes.
 
 `ReviewDiff` indexes file sections, hunk offsets and original line numbers.
 A single `NSTableView` reuses visible rows. File headers float during

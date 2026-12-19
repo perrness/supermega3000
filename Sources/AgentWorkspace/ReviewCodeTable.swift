@@ -428,15 +428,23 @@ private struct ReviewFileHeader: View {
                     }
                     .font(.callout.monospaced()).textSelection(.enabled).padding().frame(width: 460)
                 }
+            if controller.browser.changedSinceViewed.contains(file.id) {
+                Text("Changed since viewed").font(.caption).foregroundStyle(.orange)
+            }
             Toggle(
                 "Viewed",
                 isOn: Binding(
                     get: { controller.browser.viewed.contains(file.id) },
-                    set: { controller.browser.setViewed($0, for: file.id) })
+                    set: { value in
+                        let visit = controller.visit
+                        Task { await controller.setViewed(value, for: file.id, visit: visit) }
+                    })
             )
             .toggleStyle(.checkbox).controlSize(.small).fixedSize()
             .accessibilityLabel(Text(verbatim: "Viewed, \(file.group.rawValue) \(path)"))
             .help("Check to collapse this change. Uncheck to reopen it.")
+            .disabled(controller.browser.viewed.contains(file.id)
+                ? controller.busy || controller.marking != nil : !controller.canMarkViewed(file.id))
         }
         .buttonStyle(.borderless).labelStyle(.iconOnly).padding(.horizontal, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

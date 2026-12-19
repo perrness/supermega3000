@@ -27,8 +27,8 @@ struct ReviewControllerTests {
         let checkout = try #require(review.primaryCheckout)
         let local = try #require(review.snapshot?.files.first)
         let other = try #require(review.comparisons.last?.snapshot?.files.first)
-        review.browser.setViewed(true, for: local.id)
-        review.browser.setViewed(true, for: other.id)
+        await review.setViewed(true, for: local.id, visit: review.visit)
+        await review.setViewed(true, for: other.id, visit: review.visit)
         #expect(local.group == .unstaged && review.snapshot?.branch == nil)
 
         let request = ReviewBranchRequest(ref: Data("refs/heads/main".utf8))
@@ -47,7 +47,7 @@ struct ReviewControllerTests {
         #expect(reference?.contains("commit " + branch.mergeBase) == true)
         #expect(reference?.contains("commit " + branch.head) == true)
 
-        review.browser.setViewed(true, for: committed.id)
+        await review.setViewed(true, for: committed.id, visit: review.visit)
         await review.chooseComparison(nil, at: checkout, visit: review.visit)
         let restoredLocal = try #require(review.snapshot?.files.first)
         #expect(review.browser.viewed.contains(restoredLocal.id))
@@ -133,7 +133,7 @@ struct ReviewControllerTests {
         }
         #expect(review.canRemoveRepository(path) && !review.canRemoveRepository(tree.path))
         #expect(main.checkout == (try git.checkout(at: fixture.repository)))
-        review.browser.setViewed(true, for: try mainFile())
+        await review.setViewed(true, for: try mainFile(), visit: review.visit)
         await review.chooseSessionCheckout(main, visit: review.visit)
         #expect(review.primaryCheckout == main.checkout && review.context == context)
         #expect(!review.canRemoveRepository(path) && !review.canRemoveRepository(tree.path))
@@ -142,7 +142,7 @@ struct ReviewControllerTests {
         review.removeRepository(path, visit: review.visit)
         await review.addRepositories([tree.url, fixture.repository], visit: review.visit)
         #expect(review.comparisons.map(\.id) == [path])
-        review.browser.setViewed(false, for: try mainFile())
+        await review.setViewed(false, for: try mainFile(), visit: review.visit)
         await review.chooseSessionCheckout(nil, visit: review.visit)
         #expect(review.comparisons.map(\.id) == [tree.path, path])
         #expect(!review.browser.viewed.contains(try mainFile()))
@@ -172,7 +172,7 @@ struct ReviewControllerTests {
         await review.open(context)
         await review.addRepositories([extra.repository], visit: review.visit)
         let originalExtra = try #require(review.comparisons.last?.snapshot?.files.first?.id)
-        review.browser.setViewed(true, for: originalExtra)
+        await review.setViewed(true, for: originalExtra, visit: review.visit)
         await review.open(context) { _ in suggestion }
         #expect(review.snapshot?.files.map(\.name) == ["sibling-only.txt"])
         #expect(review.comparisons.last?.snapshot?.files.map(\.name) == ["extra-only.txt"])
@@ -344,7 +344,7 @@ struct ReviewControllerTests {
         try #require(original.sections.count == 3)
         let totals = ReviewFileBrowser.LineTotals.ready(.init(added: 3, removed: 2), unavailable: 0)
         #expect(review.selectedLineTotals == totals)
-        for section in original.sections { review.browser.setViewed(true, for: section.file.id) }
+        for section in original.sections { await review.setViewed(true, for: section.file.id, visit: review.visit) }
         review.browser.hideViewed = true
         await review.refresh(visit: review.visit)
         #expect(review.browser.viewedCount == 3 && review.browser.diff.count == 0)
@@ -354,7 +354,7 @@ struct ReviewControllerTests {
         await load(review)
         #expect(review.browser.viewedCount == 2 && review.browser.changeCount == 3)
         #expect(review.browser.diff.matches("disk B").count == 1 && review.browser.current?.group == .unstaged)
-        review.browser.setViewed(true, for: try #require(review.browser.selection))
+        await review.setViewed(true, for: try #require(review.browser.selection), visit: review.visit)
 
         await review.open(ReviewContext(task: task, repository: repo))
         #expect(review.browser.viewedCount == 0)
@@ -435,7 +435,7 @@ struct ReviewControllerTests {
         await load(review)
         #expect(review.browser.diff.matches("updated").count == 1)
         let otherID = try #require(review.browser.selection)
-        review.browser.setViewed(true, for: otherID)
+        await review.setViewed(true, for: otherID, visit: review.visit)
         let lock = other.repository.appendingPathComponent(".git/index.lock")
         try Data().write(to: lock)
         await review.checkForChanges(visit: visit)
@@ -616,10 +616,10 @@ struct ReviewControllerTests {
         #expect(table.selectedRowIndexes.isEmpty)
         let first = try #require(controller.browser.selection)
         table.coordinator?.reveal(3000, selecting: true)
-        controller.browser.setViewed(true, for: first)
+        await controller.setViewed(true, for: first, visit: controller.visit)
         try await waitUntil { table.numberOfRows == 4 && table.selectedRowIndexes.isEmpty }
         #expect(table === codeTable(host) && table.visibleRect.intersects(table.rect(ofRow: 3)))
-        controller.browser.setViewed(false, for: first)
+        await controller.setViewed(false, for: first, visit: controller.visit)
         try await waitUntil { table.numberOfRows == 5005 }
         #expect(table.visibleRect.intersects(table.rect(ofRow: 0)))
         func advance() throws {
