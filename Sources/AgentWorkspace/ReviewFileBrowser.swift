@@ -12,6 +12,8 @@ struct ReviewFileBrowser {
     private(set) var fileCount = 0
     private(set) var viewed: Set<UUID> = []
     private(set) var viewedCount = 0
+    private(set) var changedSinceViewed: Set<UUID> = []
+    var changedCount: Int { matches.count { changedSinceViewed.contains($0.file.id) } }
     private(set) var diff = ReviewDiff()
     private(set) var selection: UUID?
     private(set) var navigation = UUID()
@@ -90,15 +92,25 @@ struct ReviewFileBrowser {
         if hideViewed { hideViewed = false }
     }
 
-    mutating func load(_ sources: [(root: String, files: [ReviewFile])], restoring marks: Set<UUID> = []) {
+    mutating func load(
+        _ sources: [(root: String, files: [ReviewFile])], restoring marks: Set<UUID> = [],
+        changed: Set<UUID> = [], replacingMarks: Bool = false
+    ) {
         self.sources = sources
         let ids = Set(sources.flatMap { $0.files.map(\.id) })
         previews = previews.filter { ids.contains($0.key) }
         previewStats = previewStats.filter { ids.contains($0.key) }
         unavailableStats.formIntersection(ids)
-        viewed.formUnion(marks)
+        let newlyViewed = marks.subtracting(viewed)
+        if replacingMarks {
+            collapsed.subtract(viewed.subtracting(marks))
+            viewed = marks
+        } else {
+            viewed.formUnion(marks)
+        }
         viewed.formIntersection(ids)
-        collapsed.formUnion(marks)
+        changedSinceViewed = changed
+        collapsed.formUnion(newlyViewed)
         collapsed.formIntersection(ids)
         expanded.formIntersection(ids)
         filter()
@@ -153,6 +165,10 @@ struct ReviewFileBrowser {
     mutating func markViewedAndAdvance() {
         guard let selection else { return }
         setViewed(true, for: selection)
+        advanceUnviewed()
+    }
+
+    mutating func advanceUnviewed() {
         if !hideViewed, let nextUnviewed { jump(to: nextUnviewed) }
     }
 
@@ -429,6 +445,10 @@ struct ReviewFileSidebar: View {
                     .toggleStyle(.checkbox).controlSize(.small).fixedSize()
                     .help("Show only unviewed changes in the file list and diff")
             }
+            if browser.changedCount > 0 {
+                Text("\(browser.changedCount) changed since viewed")
+                    .font(.caption).foregroundStyle(.orange).frame(maxWidth: .infinity, alignment: .leading)
+            }
             ProgressView(value: Double(browser.viewedCount), total: Double(max(1, browser.changeCount)))
                 .progressViewStyle(.linear).controlSize(.small).accessibilityHidden(true)
         }
@@ -526,8 +546,10 @@ struct ReviewFileSidebar: View {
         let name = file.name as NSString
         let parent = name.deletingLastPathComponent
         let viewed = controller.browser.viewed.contains(file.id)
+        let changed = controller.browser.changedSinceViewed.contains(file.id)
+        let visit = controller.visit
         return HStack(spacing: 8) {
-            icon(file, viewed: viewed).frame(width: 15)
+            icon(file, viewed: viewed, changed: changed).frame(width: 15)
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: ReviewFile.display(name.lastPathComponent)).fontWeight(.medium)
                     .foregroundStyle(viewed ? .secondary : .primary)
@@ -543,18 +565,21 @@ struct ReviewFileSidebar: View {
         }
         .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
-        .accessibilityValue(viewed ? "Viewed" : "Not viewed")
-        .help("\(file.change): \(file.label)")
+        .accessibilityValue(changed ? "Changed since viewed" : (viewed ? "Viewed" : "Not viewed"))
+        .help(changed ? "Changed since viewed · " + file.label : "\(file.change): \(file.label)")
         .contextMenu {
             Button(viewed ? "Mark as Unviewed" : "Mark as Viewed") {
-                controller.browser.setViewed(!viewed, for: file.id)
+                Task { await controller.setViewed(!viewed, for: file.id, visit: visit) }
             }
+            .disabled(viewed ? controller.busy || controller.marking != nil : !controller.canMarkViewed(file.id))
         }
     }
 
-    @ViewBuilder private func icon(_ file: ReviewFile, viewed: Bool) -> some View {
+    @ViewBuilder private func icon(_ file: ReviewFile, viewed: Bool, changed: Bool) -> some View {
         if file.problem != nil {
             Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+        } else if changed {
+            Image(systemName: "arrow.clockwise.circle.fill").foregroundStyle(.orange)
         } else if viewed {
             Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.accentColor)
         } else if file.oldName != nil {

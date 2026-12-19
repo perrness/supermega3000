@@ -305,12 +305,12 @@ extension SessionActivityTests {
             try #require(review.comparisons.first { $0.id == additional.repository.path }?
                 .snapshot?.files.first { $0.name == "tracked" }?.id)
         }
-        review.browser.setViewed(true, for: try addedFile())
+        await review.setViewed(true, for: try addedFile(), visit: review.visit)
         #expect(review.browser.viewed.contains(try addedFile()))
         await review.chooseSessionCheckout(location, visit: review.visit)
         #expect(review.primaryCheckout == location.checkout)
         #expect(review.browser.viewed.contains(try addedFile()))
-        review.browser.setViewed(false, for: try addedFile())
+        await review.setViewed(false, for: try addedFile(), visit: review.visit)
         try Data("unrelated edit\n".utf8).write(to: additional.repository.appendingPathComponent("new"))
         await review.checkForChanges(visit: review.visit)
         #expect(!review.browser.viewed.contains(try addedFile()))

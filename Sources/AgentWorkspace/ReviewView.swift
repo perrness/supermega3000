@@ -167,10 +167,12 @@ struct ReviewView: View {
                         .workspaceShortcut(ContextShortcut.nextFile)
                         .disabled(index + 1 == browser.matches.count).help("Next file (⌥⌘↓)")
                     Button(action, systemImage: viewed ? "arrow.right.circle" : "checkmark.circle") {
-                        controller.browser.markViewedAndAdvance()
+                        guard let id = browser.selection else { return }
+                        Task { await controller.markViewedAndAdvance(id, visit: visit) }
                     }
                     .workspaceShortcut(ContextShortcut.markViewed)
-                    .disabled(browser.viewedCount == browser.changeCount)
+                    .disabled(browser.viewedCount == browser.changeCount || controller.marking != nil
+                        || (!viewed && browser.selection.map { !controller.canMarkViewed($0) } == true))
                     .help("\(action) (⇧⌘↩)")
                 }
                 Divider().frame(height: 16)
@@ -336,6 +338,7 @@ private struct ReviewComparisonPicker: View {
     @State private var pickingBase = false
     @State private var baseRefs: [Data]?
     @State private var baseProblem: String?
+    @State private var clearingCheckpoints = false
 
     var body: some View {
         if let comparison = controller.comparisons.first(where: { $0.id == checkoutPath }) ?? controller.selectedComparison {
@@ -416,6 +419,16 @@ private struct ReviewComparisonPicker: View {
                             }))
                     }
                     Spacer(minLength: 0)
+                    Menu("Review options", systemImage: "ellipsis.circle") {
+                        Button("Clear all local review checkpoints…", role: .destructive) { clearingCheckpoints = true }
+                    }
+                    .labelStyle(.iconOnly).menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .help("Review options")
+                    .confirmationDialog("Clear all local review checkpoints?", isPresented: $clearingCheckpoints) {
+                        Button("Clear Checkpoints", role: .destructive) { controller.clearCheckpoints() }
+                    } message: {
+                        Text("This clears viewed marks and saved versions for every checkout and session.")
+                    }
                 }
                 .disabled(controller.busy)
                 if let request {

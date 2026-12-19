@@ -719,9 +719,20 @@ switches branches or changes the index.
   and diff. The progress bar follows your path and status filters. Staged
   and unstaged changes to the same file count separately.
 
-Review remembers checkmarks for the same session, checkout and
-comparison until you quit. If either side of a diff changes, it reappears
-unchecked on refresh. These marks stay local to supermega3000.
+Review restores checkmarks for the same task or session, physical
+checkout, branch and comparison after you reopen the app. For Branch
+Review, select the same base and mode. If either side changes, the file
+appears as **Changed since viewed** and counts toward the remaining work.
+Select it and choose **Compare changes since viewed** to see how both
+sides changed above the full diff. If an earlier version is unavailable,
+use the full diff to re-review the change.
+
+Checkpoints stay on this Mac. They can retain up to 64 KiB of earlier
+working-file text per change, alongside references to existing local Git
+blobs. Review keeps up to 512 checkpoints and 4 MiB in total, expires marks
+after 30 days, and removes expired entries on the next write. Use **Review
+options → Clear all local review checkpoints** to delete saved versions
+and reset progress.
 
 ### Ask about a selection
 

@@ -7,6 +7,7 @@ struct ReviewDiffView: View {
     let wrap: Bool
     @Binding var finding: Bool
     @ViewState private var position = ReviewPosition()
+    @State private var expandedCheckpoint: UUID?
 
     var body: some View {
         let browser = controller.browser
@@ -15,6 +16,19 @@ struct ReviewDiffView: View {
             if finding {
                 ReviewFindBar(diff: diff, position: position) { finding = false }
                 Divider()
+            }
+            if let id = browser.selection, let checkpoint = controller.checkpoints[id] {
+                Button(expandedCheckpoint == id ? "Close changes since viewed" : "Compare changes since viewed",
+                    systemImage: expandedCheckpoint == id ? "chevron.down" : "chevron.right"
+                ) {
+                    expandedCheckpoint = expandedCheckpoint == id ? nil : id
+                }
+                .buttonStyle(.borderless).frame(maxWidth: .infinity, alignment: .leading).padding(8)
+                if expandedCheckpoint == id {
+                    ReviewCheckpointPanel(controller: controller, visit: visit, file: id, checkpoint: checkpoint)
+                        .id(id)
+                    Divider()
+                }
             }
             GeometryReader { space in
                 ReviewCodeTable(
@@ -96,6 +110,75 @@ struct ReviewDiffView: View {
                 controller.error = "Couldn’t add the selection. Check that the agent is attached and try again."
             }
         }
+    }
+}
+
+private struct ReviewCheckpointPanel: View {
+    let controller: ReviewController
+    let visit: UUID
+    let file: UUID
+    let checkpoint: ReviewCheckpoint
+
+    @State private var difference: ReviewCheckpointDifference?
+    @State private var unavailable = false
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 8) {
+                if let difference {
+                    Text("Last viewed \(difference.viewedAt.formatted())").foregroundStyle(.secondary)
+                    if difference.sides.contains(where: { $0.patch == nil }) {
+                        Text("Earlier comparison contents are unavailable for one or more sides. Re-review the full diff below.")
+                            .foregroundStyle(.orange)
+                    }
+                    ForEach(difference.sides) { side in
+                        Text(side.title).fontWeight(.semibold)
+                        Text(verbatim: "Viewed  " + describe(side.previous, at: side.previousPath))
+                        Text(verbatim: "Current " + describe(side.current, at: side.currentPath))
+                        if let viewed = side.viewedLineEndings, let current = side.currentLineEndings, viewed != current {
+                            Text(verbatim: "Viewed line endings · " + viewed)
+                            Text(verbatim: "Current line endings · " + current)
+                        }
+                        if let patch = side.patch {
+                            if patch.changes.lines.isEmpty {
+                                Text("No text changes").foregroundStyle(.secondary)
+                            }
+                            ForEach(Array(patch.changes.lines.enumerated()), id: \.offset) { _, line in
+                                Text(verbatim: line.sign + line.displayText)
+                                    .foregroundStyle(line.old == nil && line.new != nil ? .green
+                                        : (line.old != nil && line.new == nil ? .red : .primary))
+                            }
+                        }
+                    }
+                } else if unavailable {
+                    Label("Changes since viewed are unavailable. Refresh and re-review the full diff.",
+                        systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                } else {
+                    ProgressView("Comparing with viewed versions…").controlSize(.small)
+                }
+            }
+            .font(.caption.monospaced()).textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading).padding(8)
+        }
+        .frame(height: 200)
+        .task(id: checkpoint) {
+            difference = nil
+            unavailable = false
+            do {
+                let result = try await controller.changesSinceViewed(file, visit: visit)
+                if !Task.isCancelled { difference = result }
+            } catch is CancellationError {
+                if !Task.isCancelled { unavailable = true }
+            } catch {
+                if !Task.isCancelled { unavailable = true }
+            }
+        }
+    }
+
+    private func describe(_ version: ReviewBlob?, at path: Data) -> String {
+        let name = ReviewFile.display(String(decoding: path, as: UTF8.self))
+        return version.map { name + " · " + $0.mode + " · " + $0.oid } ?? name + " · Absent"
     }
 }
 

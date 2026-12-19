@@ -470,8 +470,14 @@ struct ReviewGit: Sendable {
 
     private func patch(_ file: ReviewFile, at path: String, statsOnly: Bool) throws -> ReviewPatch {
         if let reason = file.problem ?? file.special { return ReviewPatch(message: reason) }
+        let bytes = try fileBytes(file, at: path)
+        return try ReviewPatch(bytes.before, bytes.after, statsOnly: statsOnly)
+    }
+
+    private func fileBytes(_ file: ReviewFile, at path: String) throws -> (before: Data, after: Data, disk: Data?) {
         let before = try blob(file.before, at: path)
         let after: Data
+        var diskBytes: Data?
         if let expected = file.disk, let branch = file.branch {
             let disk = try ReviewDisk.read(file.name, under: path, limit: ReviewPatch.limit, hashLength: branch.head.count)
             guard disk.version == expected.version else { throw WorkspaceError.changed }
@@ -480,15 +486,108 @@ struct ReviewGit: Sendable {
                     throw WorkspaceError.changed
                 }
             }
+            diskBytes = disk.bytes
             after = expected.normalizeCRLF ? ReviewLineEndings.text.workingBytes(disk.bytes) : disk.bytes
         } else if file.group == .unstaged || file.group == .untracked {
             let disk = try ReviewDisk.read(
                 file.name, under: path, limit: ReviewPatch.limit, hashLength: file.before?.oid.count ?? 64)
             guard disk.version == file.after else { throw WorkspaceError.changed }
+            diskBytes = disk.bytes
             after = before == disk.bytes ? disk.bytes : file.lineEndings.workingBytes(disk.bytes, index: before)
         } else {
             after = try blob(file.after, at: path)
         }
-        return try ReviewPatch(before, after, statsOnly: statsOnly)
+        return (before, after, diskBytes)
+    }
+
+    func checkpoint(_ file: ReviewFile, in snapshot: ReviewSnapshot, scope: ReviewCheckpoint.Scope) throws -> ReviewCheckpoint {
+        let bytes = try checkedBytes(file, in: snapshot)
+        let savedDisk = bytes.disk.flatMap { data -> Data? in
+            guard file.after != nil, data.count <= ReviewCheckpointStore.diskLimit,
+                let text = String(data: data, encoding: .utf8),
+                (try? WorkflowText.check(text, limit: ReviewCheckpointStore.diskLimit, field: "Working file", allowEmpty: true)) != nil
+            else { return nil }
+            return data
+        }
+        return ReviewCheckpoint(
+            scope: scope, key: file.key, revision: .init(file), viewedAt: Date(), diskBytes: savedDisk)
+    }
+
+    private func checkedBytes(_ file: ReviewFile, in snapshot: ReviewSnapshot)
+        throws -> (before: Data, after: Data, disk: Data?)
+    {
+        guard snapshot.complete, file.problem == nil, file.special == nil else {
+            throw WorkspaceError("The comparison is incomplete. Refresh and review the available changes.")
+        }
+        try verify(snapshot.target, branch: snapshot.branch)
+        let bytes = try fileBytes(file, at: snapshot.target.checkout.path)
+        _ = try ReviewPatch(bytes.before, bytes.after, statsOnly: true)
+        let current = try read(snapshot.target.checkout, branch: snapshot.branch?.request)
+        guard current.complete, current.target.head == snapshot.target.head,
+            current.target.sameBranch(as: snapshot.target.branch), current.branch == snapshot.branch,
+            current.files.contains(where: { $0.matches(file) })
+        else { throw WorkspaceError.changed }
+        return bytes
+    }
+
+    func changes(since checkpoint: ReviewCheckpoint, to file: ReviewFile, in snapshot: ReviewSnapshot)
+        throws -> ReviewCheckpointDifference
+    {
+        let bytes = try checkedBytes(file, in: snapshot)
+        let path = snapshot.target.checkout.path
+        let revision = checkpoint.revision
+        let oldUsesDisk = revision.disk != nil || checkpoint.key.group == .unstaged || checkpoint.key.group == .untracked
+        let oldAfter = revision.disk?.version ?? revision.after
+        let currentAfter = file.disk?.version ?? file.after
+        let beforePatch = try? ReviewPatch(
+            revision.before?.oid == file.before?.oid ? bytes.before : blob(revision.before, at: path), bytes.before)
+        let afterPatch = try? { () throws -> ReviewPatch in
+            let oldRaw: Data
+            if oldAfter == nil {
+                oldRaw = Data()
+            } else if oldAfter?.oid == currentAfter?.oid {
+                oldRaw = bytes.disk ?? bytes.after
+            } else if oldUsesDisk, let oldAfter {
+                guard let saved = checkpoint.diskBytes,
+                    ReviewDisk.blobID(saved, hashLength: oldAfter.oid.count) == oldAfter.oid
+                else { throw WorkspaceError.stale }
+                oldRaw = saved
+            } else {
+                oldRaw = try blob(oldAfter, at: path)
+            }
+            let oldEffective: Data
+            if let disk = revision.disk {
+                oldEffective = disk.normalizeCRLF ? ReviewLineEndings.text.workingBytes(oldRaw) : oldRaw
+            } else if oldUsesDisk, revision.before?.oid != oldAfter?.oid,
+                revision.lineEndings.workingBytes(oldRaw) != oldRaw
+            {
+                let index = revision.lineEndings == .automatic ? try blob(revision.before, at: path) : nil
+                oldEffective = revision.lineEndings.workingBytes(oldRaw, index: index)
+            } else {
+                oldEffective = oldRaw
+            }
+            return try ReviewPatch(oldEffective, bytes.after)
+        }()
+        func lineEndings(_ revision: ReviewCheckpoint.Revision, usesDisk: Bool) -> String {
+            if let disk = revision.disk {
+                return disk.normalizeCRLF ? "CRLF normalized to LF" : "Preserve disk bytes"
+            }
+            guard usesDisk else { return "Git blob bytes" }
+            switch revision.lineEndings {
+            case .raw: return "Preserve disk bytes"
+            case .text: return "Normalize CRLF to LF"
+            case .automatic: return "Normalize CRLF to LF for text files"
+            }
+        }
+        return .init(viewedAt: checkpoint.viewedAt, sides: [
+            .init(title: "Before side · " + file.beforeReference,
+                previousPath: revision.oldPath ?? checkpoint.key.path,
+                currentPath: file.oldName.map { Data($0.utf8) } ?? file.key.path,
+                previous: revision.before, current: file.before, patch: beforePatch),
+            .init(title: "After side · " + file.afterReference,
+                previousPath: checkpoint.key.path, currentPath: file.key.path, previous: oldAfter, current: currentAfter,
+                viewedLineEndings: lineEndings(revision, usesDisk: oldUsesDisk),
+                currentLineEndings: lineEndings(.init(file), usesDisk: bytes.disk != nil), patch: afterPatch),
+        ])
     }
 }
