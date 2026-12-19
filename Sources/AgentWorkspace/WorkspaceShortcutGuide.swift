@@ -106,8 +106,11 @@ struct WorkspaceShortcutGuide: View {
             Row("Use Latest Main", ContextShortcut.latestMain, "Available in the Git launch options when the checkout has a main branch and origin."),
         ]),
         ("Editing and terminal input", [
-            Row("Cut", ContextShortcut.cut, "When editing text."), Row("Copy", ContextShortcut.copy),
-            Row("Paste", ContextShortcut.paste), Row("Select All", ContextShortcut.selectAll),
+            Row("Cut", ContextShortcut.cut, "When editing text."),
+            Row("Copy", ContextShortcut.copy, "In the terminal, drag to select text, then press ⌘C."),
+            Row("Paste Text", ContextShortcut.paste), Row("Select All", ContextShortcut.selectAll),
+            Row("Paste an image in Codex or Copilot", "⌃V", "With an image copied, use the agent’s paste shortcut."),
+            Row("Click or drag in a terminal app", "⌥ + Click or Drag"),
             Row("Insert a newline in agent chat", ContextShortcut.terminalNewline, "When Codex or Copilot has the terminal foreground."),
             Row("Close Window", ContextShortcut.closeWindow, "Detaches this window’s terminals so the sessions can be resumed."),
         ]),

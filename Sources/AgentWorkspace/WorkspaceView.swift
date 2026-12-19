@@ -950,8 +950,8 @@ struct WorkspaceView: View {
                         } else if tab?.agent?.program == .codex, reading.state == .listening {
                             Text("Review Codex activity hooks in /hooks")
                         }
-                        Text("Shift-drag to select. Closing the window detaches.")
-                        Text("Shift-drag to select")
+                        Text("Drag to select, ⌘C to copy. ⌥-click or ⌥-drag for terminal apps.")
+                        Text("Drag to select, ⌘C to copy")
                         Color.clear.frame(width: 0, height: 0)
                     }
                 }

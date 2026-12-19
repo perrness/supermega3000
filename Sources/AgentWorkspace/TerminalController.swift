@@ -554,6 +554,7 @@ final class TerminalController {
             activity[id] = nil
             observedSince[id] = nil
         }
+        if activeTab(in: session) != nil { pane(showing: session)?.display?.discardLeftGesture() }
         tabs[session.id] = nil
     }
 
@@ -615,6 +616,9 @@ final class TerminalController {
         }
         specialistTabs[session.id] = tracked
         if previous != snapshot.tabs {
+            if previous.first(where: \.active)?.id != snapshot.tabs.first(where: \.active)?.id {
+                pane(showing: session)?.display?.discardLeftGesture()
+            }
             tabs[session.id] = snapshot.tabs
             if var summary = sessionActivity[session.id] {
                 let details = summary.tabs
@@ -771,19 +775,30 @@ final class TerminalController {
         guard operation == nil, session.program == .shell, let pane = pane(showing: session),
             pane.phase == .attached, sessions.contains(where: session.matches)
         else { return }
+        let transfersFocus: Bool
+        let changesActiveTab: Bool
         switch action {
         case .create:
-            switchingTabIn = pane.id
+            transfersFocus = true
+            changesActiveTab = true
         case .select(let id):
             guard tabs[session.id]?.contains(where: { $0.id == id }) == true else { return }
-            switchingTabIn = pane.id
+            transfersFocus = true
+            changesActiveTab = true
         case .close(let id):
-            guard let tabs = tabs[session.id], tabs.count > 1, tabs.contains(where: { $0.id == id })
+            guard let tabs = tabs[session.id], tabs.count > 1, let tab = tabs.first(where: { $0.id == id })
             else { return }
+            transfersFocus = false
+            changesActiveTab = tab.active
         }
         let display = pane.display
+        if changesActiveTab {
+            // A release queued on the PTY can reach tmux after it switches tabs.
+            display?.discardLeftGesture()
+            switchingTabIn = pane.id
+        }
         let focusRequest: TerminalFocusRequest?
-        if switchingTabIn != nil {
+        if transfersFocus {
             focus(pane, keyboard: false)
             if let window = display?.window, window.attachedSheet == nil {
                 focusRequest = TerminalFocusRequest(paneID: pane.id, window: window)

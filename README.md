@@ -430,9 +430,12 @@ the prompt under the supermega3000 name if a shell script, CLI or one of
 its tools contacts a device on your network. You can deny it for local work.
 
 Scroll with the wheel or trackpad. Press `q` to leave tmux copy mode.
-Shift-drag selects text for Command-C. Command-V uses Ghostty’s paste
-protection. Control-C goes to the process. Shift-Return sends Control-J
-for a recognized foreground agent. Control-B is the tmux prefix. Press
+Drag to select terminal text, then press Command-C to copy it. Hold Option
+while clicking or dragging to interact with terminal apps that use the mouse.
+Command-V pastes text with Ghostty’s paste protection. With an image on the
+clipboard, use Control-V in Codex or Copilot. Control-C goes to the process.
+Shift-Return sends Control-J for a recognized foreground agent.
+Control-B is the tmux prefix. Press
 it twice to send it through.
 
 ## Split the terminal
@@ -770,8 +773,10 @@ Remaining manual checks on your Mac:
   reference at the prompt before submitting a question.
 - Open Library documents in two running sessions for the same task and
   switch between them. Check your keyboard layout, dead keys/IME, trackpad,
-  Shift-drag and real Command-C/V between native fields and apps, including
-  a harmless multiline paste.
+  drag selection and Command-C/V for text between native fields and terminals,
+  including a harmless multiline paste. Verify Option-click and Option-drag
+  in a mouse-aware terminal app, and Control-V with a harmless image in Codex
+  or Copilot.
 - With authorization, compare plain and observed launches in each signed-in
   CLI in a disposable directory. Check existing hooks, editing, Shift-Return,
   a harmless request, cancellation and an approval **decline**. Compare
