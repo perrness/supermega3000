@@ -644,11 +644,19 @@ session, double-click it to reset, or hide the pane for more reading space.
 **Back to Terminal** restores the terminal layout and the previously open inspector.
 Without a session, Review uses the task’s selected checkout or saved worktree.
 
-If the session uses another verified checkout of its repository, use
-**Review checkout** to compare that worktree. **Back to Launch** restores
-the original checkout in Review. This picker changes only the diff and
-its file references. If the selected worktree is removed or replaced,
-Review shows it as unavailable.
+For a session that uses a worktree, including one created by
+`codex --worktree` or `copilot --worktree`, Review opens the verified
+worktree if it is the only other checkout in use. With no other checkout
+in use, Review opens the last verified checkout the session used, if
+available. If several other checkouts are in use, Review opens the
+launched checkout.
+
+Use **Review checkout** to choose any verified checkout of the session’s
+repository, including detached worktrees. The menu shows the branch, full
+path and any verified session activity. Your choice stays in place for
+the visit. **Back to Launch** restores the original comparison. The picker
+changes only the diff and its file references. If the selected worktree is
+removed or replaced, Review shows it as unavailable.
 
 Review shows **uncommitted work** in each checkout. It refreshes while
 active and when you return. Press **Command-R** to refresh immediately.

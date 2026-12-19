@@ -436,9 +436,9 @@ struct ReviewFileSidebar: View {
     }
 
     private func repositoryMenu(visit: UUID) -> some View {
-        let included = Set(controller.comparisons.map(\.id))
-        let roots = catalog.repositories.filter { !included.contains($0.path) }
-        let trees = catalog.worktrees.filter { !included.contains($0.path) }
+        let excluded = controller.excludedRepositoryPaths
+        let roots = catalog.repositories.filter { !excluded.contains($0.path) }
+        let trees = catalog.worktrees.filter { !excluded.contains($0.path) }
         return HStack {
             Menu("Add Repository", systemImage: "folder.badge.plus") {
                 Button("Choose Folders...") { choose(visit: visit) }
@@ -511,7 +511,7 @@ struct ReviewFileSidebar: View {
                 }
             }
             Spacer(minLength: 0)
-            if comparison.id != controller.context?.checkout?.path {
+            if controller.canRemoveRepository(comparison.id) {
                 Button("Remove from Review", systemImage: "xmark.circle") {
                     controller.removeRepository(comparison.id, visit: visit)
                 }

@@ -3,17 +3,18 @@ import SwiftUI
 struct ReviewView: View {
     let controller: ReviewController
     let context: ReviewContext
+    var terminal: TerminalController?
     var chat: ReviewChat?
-    var sessionActivity: SessionActivity?
 
-    private var sessionLocations: [SessionCheckoutLocation] { sessionActivity?.reviewLocations ?? [] }
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.workspacePalette) private var palette
+    @ViewState private var compactCheckoutPicker = false
     @ViewState private var details = false
     @ViewState private var finding = false
     @AppStorage("reviewWrapLines") private var wrap = true
 
     var body: some View {
+        let choices = terminal?.reviewChoices(for: context) ?? SessionReviewChoices(context: context, inventory: nil)
         let active = scenePhase == .active && controller.context == context && !controller.comparisons.isEmpty
         let target = active ? ReviewMonitor.Target(controller) : nil
         VStack(spacing: 0) {
@@ -23,8 +24,8 @@ struct ReviewView: View {
                 }
                 .frame(height: 44)
                 Divider()
-                if context.sessionID != nil, !sessionLocations.isEmpty || controller.usingSessionWorktree {
-                    sessionCheckoutPicker
+                if context.sessionID != nil, !choices.alternatives.isEmpty || controller.usingSessionWorktree {
+                    sessionCheckoutPicker(choices)
                     Divider()
                 }
                 if let error = controller.error {
@@ -43,7 +44,9 @@ struct ReviewView: View {
         .background { WorkspaceCanvas() }
         .task(id: context) {
             finding = false
-            await controller.open(context)
+            await controller.open(context) { isCurrent in
+                await terminal?.initialReviewCheckout(for: context, isCurrent: isCurrent)
+            }
         }
         .task(id: target) {
             if let target { await ReviewMonitor().watch(target, controller: controller) }
@@ -51,51 +54,71 @@ struct ReviewView: View {
         .onDisappear { if controller.context == context { controller.leave() } }
     }
 
-    private var sessionCheckoutPicker: some View {
+    private func sessionCheckoutPicker(_ choices: SessionReviewChoices) -> some View {
         let visit = controller.visit
         let choice = controller.primaryCheckout
+        let selectedPath = choice.map { ReviewFile.display($0.path) } ?? "Launched checkout"
+        let selectedBranch = controller.snapshot.map { $0.target.branch ?? "Detached HEAD" }
+            ?? (controller.usingSessionWorktree ? nil : choices.launch?.branch)
+        let selectedLabel = selectedBranch.map { ReviewFile.display($0) + " · " + selectedPath } ?? selectedPath
         return HStack(spacing: 8) {
             Image(systemName: "arrow.triangle.branch").foregroundStyle(palette.accent)
             Text("Review checkout").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                .fixedSize()
             Menu {
                 Button {
                     Task { await controller.chooseSessionCheckout(nil, visit: visit) }
                 } label: {
-                    Label("Launched checkout", systemImage: controller.usingSessionWorktree ? "location" : "checkmark")
+                    let label = choices.launch.map { SessionReviewChoices.Choice(location: $0, evidence: nil).label }
+                        ?? context.checkout.map { ReviewFile.display($0.path) }
+                    Label(
+                        label.map { "Launched checkout · " + $0 } ?? "Launched checkout",
+                        systemImage: controller.usingSessionWorktree ? "location" : "checkmark")
                 }
-                ForEach(sessionLocations) { location in
+                ForEach(choices.alternatives) { alternative in
                     Button {
-                        Task { await controller.chooseSessionCheckout(location, visit: visit) }
+                        Task { await controller.chooseSessionCheckout(alternative.location, visit: visit) }
                     } label: {
                         Label(
-                            ReviewFile.display(location.branch + " · " + location.checkout.name)
-                                + (sessionActivity?.last?.id == location.id ? " · Last used" : " · In use"),
-                            systemImage: choice == location.checkout ? "checkmark" : "arrow.triangle.branch")
+                            alternative.label,
+                            systemImage: choice.map(alternative.location.matchesCheckout) == true
+                                ? "checkmark" : "arrow.triangle.branch")
                     }
                 }
             } label: {
-                Text(verbatim: controller.usingSessionWorktree
-                     ? ReviewFile.display(choice?.name ?? "Session worktree") : "Launched checkout")
+                Text(verbatim: choices.compactLabel(for: choice?.path))
                     .lineLimit(1).truncationMode(.middle)
             }
             .controlSize(.small)
             .accessibilityLabel("Review checkout")
-            .help(choice.map { ReviewFile.display($0.path) } ?? "Review checkout")
+            .accessibilityValue(Text(verbatim: selectedLabel))
+            .help(selectedLabel)
             if controller.usingSessionWorktree, controller.stale != nil {
-                Label("Unavailable", systemImage: "exclamationmark.circle")
-                    .font(.caption).foregroundStyle(.secondary)
+                Group {
+                    if compactCheckoutPicker {
+                        Image(systemName: "exclamationmark.circle")
+                            .accessibilityLabel("Unavailable")
+                            .help("Unavailable")
+                    } else {
+                        Label("Unavailable", systemImage: "exclamationmark.circle")
+                    }
+                }
+                .font(.caption).foregroundStyle(.secondary).fixedSize()
             }
             Spacer(minLength: 0)
             if controller.usingSessionWorktree {
                 Button("Back to Launch", systemImage: "arrow.uturn.backward") {
                     Task { await controller.chooseSessionCheckout(nil, visit: visit) }
                 }
-                .labelStyle(.iconOnly).buttonStyle(.borderless)
+                .labelStyle(.iconOnly).buttonStyle(.borderless).fixedSize()
                 .help("Back to launched checkout")
             }
         }
         .disabled(controller.busy)
         .padding(.horizontal, 12).padding(.vertical, 5)
+        .onGeometryChange(for: Bool.self) { $0.size.width < 420 } action: { compact in
+            compactCheckoutPicker = compact
+        }
         .background(palette.accent.opacity(0.055))
     }
 

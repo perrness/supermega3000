@@ -7,6 +7,137 @@ import Testing
 @Suite(.enabled(if: PrivateTmux.available, "Requires tmux on PATH"))
 struct ReviewSessionTests {
     @Test(arguments: [Program.codex, .copilot])
+    func firstReviewFollowsANewWorktreeAndRemembersItWithoutAPoll(_ program: Program) async throws {
+        let tmux = try PrivateTmux()
+        defer { tmux.cleanup() }
+        let fixture = try GitFixture()
+        let executable = fixture.root.appendingPathComponent(try #require(program.executable))
+        try fixture.script(executable, """
+            set -eu
+            [ "$1" = "--worktree" ]
+            while [ ! -f "$HOME/create-worktree" ]; do /bin/sleep 0.02; done
+            /usr/bin/git -c core.hooksPath=/dev/null worktree add -b provider/worktree ../provider-tree
+            cd ../provider-tree
+            admin=$(/usr/bin/git rev-parse --absolute-git-dir)
+            /usr/bin/git config --file "$admin/config.worktree" core.worktree "$PWD"
+            printf 'provider edit\n' > provider-only.txt
+            touch "$HOME/worktree-ready"
+            while [ ! -f "$HOME/return-to-launch" ]; do /bin/sleep 0.02; done
+            """)
+        var environment = tmux.environment
+        environment["GIT_CONFIG_NOSYSTEM"] = "1"
+        environment["GIT_CONFIG_GLOBAL"] = "/dev/null"
+        environment["GIT_ALLOW_PROTOCOL"] = ""
+        let terminal = TerminalController(manager: fixture.manager(environment: environment))
+        terminal.observeAgentCommands = false
+        defer { terminal.detachAll() }
+        await terminal.selectRepository(at: fixture.repository)
+        terminal.resize(to: tmux.size, for: terminal.connectionID)
+        await terminal.start(terminal.launchRequest())
+        let session = try #require(terminal.selected)
+        let command = "'\(executable.path)' --worktree && /usr/bin/touch \"$HOME/back-at-launch\""
+        try tmux.command(session.socket, ["send-keys", "-l", command])
+        try tmux.command(session.socket, ["send-keys", "Enter"])
+        let context = terminal.reviewContext
+        let review = ReviewController(git: ReviewGit(store: WorkspaceStore(location: fixture.support)))
+        let tree = fixture.root.appendingPathComponent("provider-tree")
+        try Data("launch edit\n".utf8).write(to: fixture.repository.appendingPathComponent("launch-only.txt"))
+        func signal(_ name: String) throws {
+            try Data().write(to: tmux.folder.appendingPathComponent(name))
+        }
+        func waitForSignal(_ name: String) async throws {
+            let path = tmux.folder.appendingPathComponent(name).path
+            for _ in 0..<250 {
+                if FileManager.default.fileExists(atPath: path) { return }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            try #require(FileManager.default.fileExists(atPath: path), "Private stand-in did not reach \(name)")
+        }
+        func openReview() async {
+            await review.open(context) { isCurrent in
+                await terminal.initialReviewCheckout(for: context, isCurrent: isCurrent)
+            }
+        }
+
+        #expect(terminal.reviewChoices(for: context).alternatives.isEmpty)
+        try signal("create-worktree")
+        try await waitForSignal("worktree-ready")
+        await openReview()
+        #expect(review.snapshot?.target.checkout.path == tree.path)
+        #expect(review.snapshot?.files.map(\.name) == ["provider-only.txt"])
+        #expect(terminal.reviewChoices(for: context).alternatives.first?.evidence == .live)
+        let selectedVisit = review.visit
+        try signal("return-to-launch")
+        try await waitForSignal("back-at-launch")
+        await review.checkForChanges(visit: selectedVisit)
+        #expect(review.visit == selectedVisit && review.primaryCheckout?.path == tree.path)
+        review.leave()
+        await openReview()
+        #expect(terminal.reviewChoices(for: context).alternatives.first?.evidence == .last)
+        #expect(review.snapshot?.files.map(\.name) == ["provider-only.txt"])
+        await review.chooseSessionCheckout(nil, visit: review.visit)
+        #expect(review.snapshot?.files.map(\.name) == ["launch-only.txt"])
+        let launchVisit = review.visit
+        let unobserved = fixture.root.appendingPathComponent("another checkout")
+        try fixture.git("worktree", "add", "--detach", unobserved.path)
+        await terminal.refresh()
+        func addedChoice() -> SessionReviewChoices.Choice? {
+            terminal.reviewChoices(for: context).alternatives.first { $0.id == unobserved.path }
+        }
+        for _ in 0..<250 {
+            if addedChoice() != nil { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let added = try #require(addedChoice())
+        #expect(added.evidence == nil && added.location.branch == "Detached HEAD")
+        #expect(review.visit == launchVisit && review.snapshot?.files.map(\.name) == ["launch-only.txt"])
+        #expect(terminal.selected?.id == session.id && terminal.reviewContext == context)
+    }
+
+    @Test func unavailableOpeningKeepsAmbiguousCachedLiveCheckouts() async throws {
+        let tmux = try PrivateTmux()
+        defer { tmux.cleanup() }
+        let fixture = try GitFixture()
+        let first = fixture.root.appendingPathComponent("first")
+        let second = fixture.root.appendingPathComponent("second")
+        try fixture.git("worktree", "add", "-b", "first", first.path)
+        try fixture.git("worktree", "add", "-b", "second", second.path)
+        let terminal = TerminalController(manager: fixture.manager(environment: tmux.environment))
+        terminal.observeAgentCommands = false
+        defer { terminal.detachAll() }
+        await terminal.selectRepository(at: fixture.repository)
+        terminal.resize(to: tmux.size, for: terminal.connectionID)
+        await terminal.start(terminal.launchRequest())
+        let session = try #require(terminal.selected)
+        let initial = try #require(try await terminal.manager.terminalSnapshot(session)?.tabs.first)
+        let snapshot = try await terminal.manager.changeTab(.create, in: session)
+        let next = try #require(snapshot.tabs.first { $0.id != initial.id })
+        for (tab, checkout) in [(initial, first), (next, second)] {
+            try tmux.command(session.socket, ["send-keys", "-t", "%\(tab.pane)", "-l", "cd '\(checkout.path)'"])
+            try tmux.command(session.socket, ["send-keys", "-t", "%\(tab.pane)", "Enter"])
+        }
+        let context = terminal.reviewContext
+        func live() -> [String] {
+            terminal.reviewChoices(for: context).alternatives.filter { $0.evidence == .live }.map(\.id)
+        }
+        for _ in 0..<40 {
+            await terminal.refreshActivity()
+            if live().count == 2 { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        try #require(Set(live()) == Set([first.path, second.path]))
+        try tmux.command(session.socket, ["set-option", "-t", "=workspace:", "@aw-task", "unknown"])
+        defer { _ = try? tmux.command(session.socket, ["set-option", "-t", "=workspace:", "@aw-task", session.task.id]) }
+        try #require(try await terminal.manager.terminalSnapshot(session) == nil)
+        let review = ReviewController(git: ReviewGit(store: WorkspaceStore(location: fixture.support)))
+        await review.open(context) { isCurrent in
+            await terminal.initialReviewCheckout(for: context, isCurrent: isCurrent)
+        }
+        #expect(review.snapshot?.target.checkout.path == fixture.repository.path)
+        #expect(Set(live()) == Set([first.path, second.path]))
+    }
+
+    @Test(arguments: [Program.codex, .copilot])
     func reviewUsesTheAttachedAgentAndOnlyInsertsAnUnsubmittedReference(_ program: Program) async throws {
         _ = NSApplication.shared
         let tmux = try PrivateTmux()

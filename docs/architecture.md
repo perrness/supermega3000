@@ -114,9 +114,17 @@ See [Review usage](../README.md#review-local-changes).
   A worktree ID must match the saved tree, task and directory. A session
   launched in the main checkout ignores any other saved worktree for the
   same task. Without a session, use the task's selected launch checkout.
-  An explicit picker can change Review's primary comparison to a pinned
-  checkout reported for the same session and repository. The original
-  context still identifies the visit, task, terminal, Library and PRs.
+  On each visit, refresh inventory and sample that session before reading
+  the first diff. Select the sole verified non-launch checkout in live use,
+  or the uniquely most recent verified non-launch checkout if no others
+  are live. When several are live or the latest history is tied, start
+  at launch. Only pinned identities with matching
+  branch bytes count as evidence. The picker includes every verified
+  checkout in the same repository and puts live and last-used choices
+  first. Inventory and activity updates refresh the menu during Review.
+  Checkout selection stays fixed until the user chooses again or starts
+  another visit. The original context identifies the visit, task,
+  terminal, Library and PRs.
   A failed switch retains the previous comparison. An invalidated
   selection requires another explicit choice or a return to launch.
 - Additional comparisons are explicit. Keep the chosen checkout identities
@@ -136,7 +144,10 @@ See [Review usage](../README.md#review-local-changes).
 - Reuse the [Git process boundary](#execution-and-removal). Before discovery,
   check storage and list config keys without following includes. Refuse
   includes, redirected storage, alternates, external filters and configured
-  command hooks. Disable text conversion, external diff, index refresh,
+  command hooks. In a verified external linked checkout's admin
+  `config.worktree`, permit one `core.worktree` value that exactly matches
+  the pinned physical checkout path. Other config keys and storage still
+  undergo the same checks. Disable text conversion, external diff, index refresh,
   lazy fetch and global attributes/excludes. Use literal arguments and
   bounded output, never shell interpolation or a patch header as a path.
   Git itself and the local object database must be trusted; this isn't

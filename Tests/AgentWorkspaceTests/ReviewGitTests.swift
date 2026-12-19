@@ -14,6 +14,60 @@ extension ReviewGit {
 }
 
 struct ReviewGitTests {
+    @Test(arguments: [false, true])
+    func readsPinnedExternalCoreWorktreeWithoutChangingConfig(worktreeConfig: Bool) throws {
+        let fixture = try GitFixture()
+        let sibling = fixture.root.appendingPathComponent("agent's worktree")
+        try fixture.git("worktree", "add", "--detach", sibling.path)
+        try fixture.git("config", "extensions.worktreeConfig", String(worktreeConfig))
+        let common = fixture.repository.appendingPathComponent(".git")
+        let admin = URL(fileURLWithPath: try fixture.git("rev-parse", "--absolute-git-dir", at: sibling))
+        let config = admin.appendingPathComponent("config.worktree")
+        let reader = ReviewGit(store: WorkspaceStore(location: fixture.support))
+        let repository = try LocalRepository(path: fixture.repository.path)
+        let (identity, _) = try reader.linkedIdentity(at: sibling.path, repository: repository)
+        let checkout = ReviewCheckout(task: WorkspaceTask(repository: repository), repository: repository, managed: nil,
+                                      linked: identity)
+        try Data("provider edit\n".utf8).write(to: sibling.appendingPathComponent("tracked"))
+        let allowed = Data("[core]\n\tworktree = \"\(sibling.path)\"\n".utf8)
+        try allowed.write(to: config)
+        let commonConfig = common.appendingPathComponent("config")
+        let commonBefore = try Data(contentsOf: commonConfig)
+        let snapshot = try reader.read(checkout)
+        #expect(snapshot.target.branch == nil)
+        let file = try #require(snapshot.files.first { $0.name == "tracked" })
+        #expect(try reader.patch(file, in: snapshot).unified.contains("+provider edit"))
+        #expect(try Data(contentsOf: config) == allowed)
+        #expect(try Data(contentsOf: commonConfig) == commonBefore)
+
+        for value in ["", "../agent's worktree", fixture.repository.path, sibling.path + "/."] {
+            try Data("[core]\n\tworktree = \"\(value)\"\n".utf8).write(to: config)
+            #expect(throws: WorkspaceError.self) { try reader.read(checkout) }
+        }
+        for additional in [
+            allowed, Data("[include]\n\tpath = /dev/null\n".utf8),
+            Data("[filter \"demo\"]\n\tclean = /bin/false\n".utf8),
+            Data("[hook \"demo\"]\n\tcommand = /bin/false\n".utf8),
+        ] {
+            try (allowed + additional).write(to: config)
+            #expect(throws: WorkspaceError.self) { try reader.read(checkout) }
+        }
+        try FileManager.default.removeItem(at: config)
+        for file in [admin.appendingPathComponent("config"), common.appendingPathComponent("config.worktree"), commonConfig] {
+            let previous = try? Data(contentsOf: file)
+            try ((previous ?? Data()) + allowed).write(to: file)
+            #expect(throws: WorkspaceError.self) { try reader.read(checkout) }
+            if let previous { try previous.write(to: file) } else { try FileManager.default.removeItem(at: file) }
+        }
+        let outside = fixture.root.appendingPathComponent("outside-config")
+        try allowed.write(to: outside)
+        try FileManager.default.createSymbolicLink(at: config, withDestinationURL: outside)
+        #expect(throws: WorkspaceError.self) { try reader.read(checkout) }
+        try FileManager.default.removeItem(at: config)
+        try FileManager.default.linkItem(at: outside, to: config)
+        #expect(throws: WorkspaceError.self) { try reader.read(checkout) }
+    }
+
     @Test func excludesCommittedHistoryAndSeparatesIndexDiskAndUntrackedWithoutTouchingGit() async throws {
         let fixture = try GitFixture()
         let tree = try await fixture.create()
@@ -74,6 +128,9 @@ struct ReviewGitTests {
         #expect(moved.target.head == snapshot.target.head)
         try fixture.git("branch", "-m", "main", "different")
         #expect(try reader.read(checkout).digest == moved.digest)
+        let managedConfig = URL(fileURLWithPath: admin + "/config.worktree")
+        try Data("[core]\n\tworktree = \"\(tree.path)\"\n".utf8).write(to: managedConfig)
+        #expect(throws: WorkspaceError.self) { try reader.read(checkout) }
     }
 
     @Test func firstCommitOnAnUnbornBranchClearsStagedFiles() throws {

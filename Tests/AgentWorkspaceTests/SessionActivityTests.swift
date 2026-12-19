@@ -5,6 +5,113 @@ import Testing
 @testable import AgentWorkspace
 
 struct SessionActivityTests {
+    @Test func legacyManagedSessionCanReviewASiblingOnlyInItsRepository() async throws {
+        let fixture = try GitFixture()
+        let other = try GitFixture()
+        let issue = WorkspaceTask(cloudID: UUID(), issueID: 555)
+        let tree = try await fixture.create(issue)
+        let sibling = fixture.root.appendingPathComponent("legacy sibling")
+        try fixture.git("worktree", "add", "--detach", sibling.path)
+        try Data("sibling edit\n".utf8).write(to: sibling.appendingPathComponent("tracked"))
+        let manager = fixture.manager()
+        let catalog = try await manager.catalog()
+        let session = WorkspaceSession(id: UUID(), task: issue, program: .shell, directory: tree.url, worktreeID: tree.id)
+        let otherRepository = try LocalRepository(path: other.repository.path)
+        let foreignTask = issue.scoped(to: WorkspaceTask(repository: otherRepository))
+        let foreign = WorkspaceSession(id: UUID(), task: foreignTask, program: .shell, directory: tree.url, worktreeID: tree.id)
+        let result = await manager.sessionBranches([session, foreign], in: catalog)
+        let inventory = try #require(result.locations[session.id])
+        let legacy = ReviewContext(task: issue, repository: tree.repository, managed: tree, session: session)
+        let choices = SessionReviewChoices(context: legacy, inventory: inventory)
+        let choice = try #require(choices.alternatives.first { $0.id == sibling.path })
+        #expect(choice.location.checkout.task == tree.task)
+        let reader = ReviewGit(store: WorkspaceStore(location: fixture.support))
+        #expect(try reader.read(choice.location.checkout).files.map(\.name) == ["tracked"])
+        #expect(result.locations[foreign.id] == nil)
+    }
+
+    @Test func reviewChoicesUseCurrentEvidenceAndIncludeUnobservedDetachedCheckouts() async throws {
+        let fixture = try GitFixture()
+        let primary = fixture.root.appendingPathComponent("working")
+        let recent = fixture.root.appendingPathComponent("recent")
+        let detached = try ["one", "two"].map { folder in
+            let parent = fixture.root.appendingPathComponent(folder)
+            try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: false)
+            return parent.appendingPathComponent("same-name")
+        }
+        try fixture.git("worktree", "add", "-b", "feature/live", primary.path)
+        try fixture.git("worktree", "add", "-b", "feature/recent", recent.path)
+        for path in detached { try fixture.git("worktree", "add", "--detach", path.path) }
+        let manager = fixture.manager()
+        let catalog = try await manager.selectRepository(at: fixture.repository)
+        let repository = try #require(catalog.activeRepository)
+        let task = WorkspaceTask(repository: repository)
+        let session = WorkspaceSession(id: UUID(), task: task, program: .shell, directory: repository.url, worktreeID: nil)
+        let context = ReviewContext(task: task, repository: repository, session: session)
+        let result = await manager.sessionBranches([session], in: catalog)
+        let inventory = try #require(result.locations[session.id])
+        let live = try #require(inventory.checkouts.first { $0.id == primary.path })
+        let last = try #require(inventory.checkouts.first { $0.id == recent.path })
+
+        let one = SessionReviewChoices(context: context, inventory: inventory, live: [inventory.launch, live, live], last: last)
+        #expect(one.suggestion == live)
+        #expect(one.alternatives.prefix(2).map(\.evidence) == [.live, .last])
+        #expect(one.alternatives.dropFirst(2).allSatisfy { $0.evidence == nil })
+        let detachedChoices = one.alternatives.filter { $0.location.branch == "Detached HEAD" }
+        #expect(detachedChoices.count == 2)
+        #expect(Set(detachedChoices.map(\.label)).count == 2)
+        for path in detached {
+            #expect(detachedChoices.contains { $0.label == "Detached HEAD · \(path.path)" })
+        }
+        #expect(detached.map { one.compactLabel(for: $0.path) } == ["one/same-name", "two/same-name"])
+        #expect(one.compactLabel(for: repository.path) == "Launched checkout")
+        // A removed selection can still be identified alongside the available checkouts.
+        #expect(one.compactLabel(for: fixture.root.path + "/removed/same-name") == "removed/same-name")
+
+        let multi = SessionReviewChoices(context: context, inventory: inventory, live: [live, last], last: last)
+        #expect(multi.suggestion == nil)
+        #expect(multi.alternatives.prefix(2).map(\.evidence) == [.live, .live])
+        #expect(SessionReviewChoices(context: context, inventory: inventory, live: [inventory.launch], last: last)
+            .suggestion == last)
+        #expect(SessionReviewChoices(context: context, inventory: inventory).suggestion == nil)
+        #expect(SessionReviewChoices(context: ReviewContext(task: task, repository: repository), inventory: inventory)
+            .alternatives.isEmpty)
+        let wrongLaunch = SessionCheckoutInventory(launch: live, checkouts: inventory.checkouts)
+        #expect(SessionReviewChoices(context: context, inventory: wrongLaunch, live: [last]).alternatives.isEmpty)
+
+        let older = try #require(detachedChoices.first?.location)
+        let earlier = Date()
+        let newer = earlier.addingTimeInterval(1)
+        let reversed = SessionCheckoutInventory(launch: inventory.launch, checkouts: inventory.checkouts.reversed())
+        for current in [inventory, reversed] {
+            var history = SessionLocationHistory()
+            _ = history.report(older.prefixes, at: earlier, in: current)
+            for location in current.checkouts where location.id == live.id || location.id == last.id {
+                _ = history.report(location.prefixes, at: newer, in: current)
+            }
+            let tied = SessionReviewChoices(
+                context: context, inventory: current, last: history.lastUsed(in: current, excluding: []))
+            #expect(tied.suggestion == nil)
+            #expect(tied.alternatives.allSatisfy { $0.evidence == nil })
+            #expect(history.lastUsed(in: current, excluding: [live]) == last)
+            _ = history.report(live.prefixes, at: newer.addingTimeInterval(1), in: current)
+            let unique = SessionReviewChoices(
+                context: context, inventory: current, last: history.lastUsed(in: current, excluding: []))
+            #expect(unique.suggestion == live)
+            #expect(unique.alternatives.first?.evidence == .last)
+        }
+
+        try fixture.git("switch", "-c", "feature/changed", at: primary)
+        try fixture.git("worktree", "remove", recent.path)
+        try fixture.git("worktree", "add", recent.path, "feature/recent")
+        let refreshed = await manager.sessionBranches([session], in: catalog)
+        let obsolete = SessionReviewChoices(context: context, inventory: refreshed.locations[session.id],
+                                           live: [live], last: last)
+        #expect(obsolete.suggestion == nil)
+        #expect(obsolete.alternatives.count == 4)
+        #expect(obsolete.alternatives.allSatisfy { $0.evidence == nil })
+    }
+
     @Test func runtimeGroupingIncludesForegroundJobsAndOnlyKnownListenerPorts() throws {
         let root = try #require(LocationPrefixes("/project"))
         let project = try #require(LocationPrefixes("/project/subdir"))

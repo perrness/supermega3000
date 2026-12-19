@@ -168,9 +168,8 @@ struct WorkspaceView: View {
                             errorBar(error)
                         }
                         ReviewView(
-                            controller: reviews, context: terminal.reviewContext,
-                            chat: showReviewSession ? terminal.reviewChat : nil,
-                            sessionActivity: terminal.selected.flatMap { terminal.sessionActivity[$0.id] })
+                            controller: reviews, context: terminal.reviewContext, terminal: terminal,
+                            chat: showReviewSession ? terminal.reviewChat : nil)
                     }
                 }
             } inspector: { context in
@@ -846,7 +845,7 @@ struct WorkspaceView: View {
             .accessibilityLabel("Pull Requests")
             .accessibilityValue(inspector == .pullRequests ? "Shown" : "Hidden")
             Button("Review", systemImage: "doc.text.magnifyingglass") { toggleReview() }
-                .labelStyle(toolbarLabel).help("Review uncommitted work in the current checkout (⇧⌘R)")
+                .labelStyle(toolbarLabel).help("Review uncommitted work (⇧⌘R)")
         }
         KeepAwakeMenu(controller: keepAwake, compact: toolbarLabel.compact)
         Menu {

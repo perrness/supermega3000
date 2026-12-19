@@ -9,6 +9,113 @@ struct ReviewControllerTests {
         await review.loadPreviews(visit: review.visit, request: review.browser.loadRequest)
     }
 
+    @Test func promotingMainFromAnIssueWorktreePreservesViewedStateAndRepositoryActions() async throws {
+        let fixture = try GitFixture()
+        let issue = WorkspaceTask(cloudID: UUID(), issueID: 42)
+        let tree = try await fixture.create(issue)
+        let task = tree.task
+        let session = WorkspaceSession(id: UUID(), task: task, program: .codex, directory: tree.url, worktreeID: tree.id)
+        let context = ReviewContext(task: task, repository: tree.repository, managed: tree, session: session)
+        let manager = fixture.manager()
+        let catalog = try await manager.catalog()
+        let inventory = await manager.sessionBranches([session], in: catalog)
+        let main = try #require(inventory.locations[session.id]?.checkouts.first { $0.id == fixture.repository.path })
+        let git = ReviewGit(store: WorkspaceStore(location: fixture.support))
+        let review = ReviewController(git: git)
+        try Data("main edit\n".utf8).write(to: fixture.repository.appendingPathComponent("tracked"))
+        await review.open(context)
+        await review.addRepositories([fixture.repository], visit: review.visit)
+        let path = fixture.repository.path
+        func mainFile() throws -> UUID {
+            try #require(review.comparisons.first { $0.id == path }?.snapshot?.files.first?.id)
+        }
+        #expect(review.canRemoveRepository(path) && !review.canRemoveRepository(tree.path))
+        #expect(main.checkout == (try git.checkout(at: fixture.repository)))
+        review.browser.setViewed(true, for: try mainFile())
+        await review.chooseSessionCheckout(main, visit: review.visit)
+        #expect(review.primaryCheckout == main.checkout && review.context == context)
+        #expect(!review.canRemoveRepository(path) && !review.canRemoveRepository(tree.path))
+        #expect(review.excludedRepositoryPaths == Set([path, tree.path]))
+        #expect(review.browser.viewed.contains(try mainFile()))
+        review.removeRepository(path, visit: review.visit)
+        await review.addRepositories([tree.url, fixture.repository], visit: review.visit)
+        #expect(review.comparisons.map(\.id) == [path])
+        review.browser.setViewed(false, for: try mainFile())
+        await review.chooseSessionCheckout(nil, visit: review.visit)
+        #expect(review.comparisons.map(\.id) == [tree.path, path])
+        #expect(!review.browser.viewed.contains(try mainFile()))
+        review.leave()
+        await review.open(context)
+        #expect(review.comparisons.map(\.id) == [tree.path, path])
+        #expect(!review.browser.viewed.contains(try mainFile()))
+    }
+
+    @Test func initialChoiceFailureReadsLaunchAndRetainsAdditionalComparisons() async throws {
+        let fixture = try GitFixture()
+        let extra = try GitFixture()
+        let sibling = fixture.root.appendingPathComponent("suggested")
+        try fixture.git("worktree", "add", "-b", "feature/suggested", sibling.path)
+        try Data("edit\n".utf8).write(to: fixture.repository.appendingPathComponent("launch-only.txt"))
+        try Data("edit\n".utf8).write(to: sibling.appendingPathComponent("sibling-only.txt"))
+        try Data("edit\n".utf8).write(to: extra.repository.appendingPathComponent("extra-only.txt"))
+        let manager = fixture.manager()
+        let catalog = try await manager.selectRepository(at: fixture.repository)
+        let repository = try #require(catalog.activeRepository)
+        let task = WorkspaceTask(repository: repository)
+        let session = WorkspaceSession(id: UUID(), task: task, program: .codex, directory: repository.url, worktreeID: nil)
+        let context = ReviewContext(task: task, repository: repository, session: session)
+        let fresh = await manager.sessionBranches([session], in: catalog)
+        let suggestion = try #require(fresh.locations[session.id]?.checkouts.first { $0.id == sibling.path })
+        let review = ReviewController(git: ReviewGit(store: WorkspaceStore(location: fixture.support)))
+        await review.open(context)
+        await review.addRepositories([extra.repository], visit: review.visit)
+        let originalExtra = try #require(review.comparisons.last?.snapshot?.files.first?.id)
+        review.browser.setViewed(true, for: originalExtra)
+        await review.open(context) { _ in suggestion }
+        #expect(review.snapshot?.files.map(\.name) == ["sibling-only.txt"])
+        #expect(review.comparisons.last?.snapshot?.files.map(\.name) == ["extra-only.txt"])
+        #expect(review.browser.viewed.contains(try #require(review.comparisons.last?.snapshot?.files.first?.id)))
+
+        try fixture.git("switch", "-c", "feature/changed", at: sibling)
+        await review.open(context) { _ in suggestion }
+        #expect(review.snapshot?.files.map(\.name) == ["launch-only.txt"])
+        #expect(review.comparisons.last?.snapshot?.files.map(\.name) == ["extra-only.txt"])
+        #expect(review.error?.contains("changed branches") == true)
+        #expect(!review.busy)
+        await review.open(ReviewContext(task: task, repository: repository)) { _ in
+            Issue.record("A task review sampled session activity.")
+            return suggestion
+        }
+        #expect(review.primaryCheckout?.path == repository.path)
+    }
+
+    @Test func aCancelledOpeningCannotReplaceANewerVisit() async throws {
+        let fixture = try GitFixture()
+        let repository = try LocalRepository(path: fixture.repository.path)
+        let task = WorkspaceTask(repository: repository)
+        let session = WorkspaceSession(id: UUID(), task: task, program: .codex, directory: repository.url, worktreeID: nil)
+        let context = ReviewContext(task: task, repository: repository, session: session)
+        let review = ReviewController(git: ReviewGit(store: WorkspaceStore(location: fixture.support)))
+        var release: CheckedContinuation<Void, Never>?
+        let opening = Task {
+            await review.open(context) { current in
+                await withCheckedContinuation { release = $0 }
+                #expect(!current())
+                return nil
+            }
+        }
+        try await waitUntil { release != nil }
+        #expect(review.busy && review.snapshot == nil)
+        opening.cancel()
+        let next = ReviewContext(task: task, repository: repository)
+        await review.open(next)
+        let visit = review.visit
+        release?.resume()
+        await opening.value
+        #expect(review.context == next && review.visit == visit)
+        #expect(review.snapshot?.target.checkout.path == repository.path && !review.busy && review.error == nil)
+    }
+
     @Test(arguments: [false, true])
     func openPageAutomaticallyClearsCommittedChangesAndReadsTheNextEdit(managed: Bool) async throws {
         _ = NSApplication.shared
