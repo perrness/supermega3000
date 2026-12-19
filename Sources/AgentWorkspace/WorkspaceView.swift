@@ -741,17 +741,20 @@ struct WorkspaceView: View {
         }
     }
 
-    private func connectionStatus(_ session: WorkspaceSession) -> String {
+    private func connectionStatus(_ session: WorkspaceSession) -> String? {
+        var otherClients = session.clients
+        var parts: [String] = []
         if let index = terminal.panes.firstIndex(where: { $0.sessionID == session.id }) {
             let pane = terminal.panes[index]
             if pane.phase == .connecting { return "Connecting..." }
             if pane.phase == .attached {
-                let location = terminal.isSplit ? "Pane \(index + 1)" : "Attached here"
-                return session.clients > 1 ? "\(location) + \(session.clients - 1)" : location
+                otherClients -= 1
+                if terminal.isSplit { parts.append("Pane \(index + 1)") }
             }
         }
-        if session.clients == 0 { return "Detached" }
-        return session.clients == 1 ? "1 other client" : "\(session.clients) other clients"
+        if otherClients == 1 { parts.append("1 other client") }
+        if otherClients > 1 { parts.append("\(otherClients) other clients") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     @ViewBuilder private func launchFolder(_ request: TerminalController.LaunchRequest?) -> some View {
@@ -798,37 +801,31 @@ struct WorkspaceView: View {
             Button("Back to Terminal", systemImage: "terminal") { toggleReview() }
                 .labelStyle(.titleAndIcon)
         } else {
-            Button(
-                terminal.isSplit ? "Single" : "Split",
-                systemImage: terminal.isSplit ? "rectangle" : "rectangle.split.2x1"
-            ) {
-                terminal.toggleSplit()
-            }
-            .labelStyle(ToolbarLabel(compact: terminal.isSplit && toolbarWidth == .narrow))
-            .help(terminal.isSplit ? "Show only the selected terminal (⌘D)" : "Show up to four sessions (⌘D)")
-            .disabled(terminal.operation != nil)
             if terminal.isSplit {
-                let count = Binding(get: { terminal.panes.count }, set: { terminal.setPaneCount($0) })
-                let picker = Picker("Panes", selection: count) {
+                let count = Binding(get: { terminal.isSplit ? terminal.panes.count : 1 }, set: {
+                    if $0 == 1 {
+                        if terminal.isSplit { terminal.toggleSplit() }
+                    } else {
+                        terminal.setPaneCount($0)
+                    }
+                })
+                Picker("Panes", selection: count) {
+                    Text("Single").tag(1)
                     ForEach(2...4, id: \.self) { count in
                         Text("\(count)").tag(count).accessibilityLabel("\(count) panes")
                     }
                 }
-                Group {
-                    if toolbarWidth == .narrow && showsResume {
-                        Menu {
-                            picker
-                        } label: {
-                            Label("Panes", systemImage: "rectangle.split.2x1").labelStyle(.iconOnly)
-                        }
-                        .menuIndicator(.hidden)
-                        .accessibilityValue("\(terminal.panes.count) panes")
-                    } else {
-                        picker.labelsHidden().pickerStyle(.segmented).fixedSize()
-                            .controlSize(toolbarWidth == .narrow ? .small : .regular)
-                    }
+                .labelsHidden().pickerStyle(.segmented)
+                .controlSize(toolbarWidth == .narrow ? .small : .regular)
+                .frame(width: toolbarWidth == .narrow ? 152 : 192)
+                .help("Show a single terminal (⌘D) or choose the number of panes")
+                .disabled(terminal.operation != nil)
+            } else {
+                Button("Split", systemImage: "rectangle.split.2x1") {
+                    terminal.toggleSplit()
                 }
-                .help("Number of terminal panes")
+                .labelStyle(.titleAndIcon)
+                .help("Show up to four sessions (⌘D)")
                 .disabled(terminal.operation != nil)
             }
             Button("Library", systemImage: "sidebar.right") {
@@ -848,13 +845,6 @@ struct WorkspaceView: View {
                 .labelStyle(toolbarLabel).help("Review uncommitted work (⇧⌘R)")
         }
         KeepAwakeMenu(controller: keepAwake, compact: toolbarLabel.compact)
-        Menu {
-            ThemePicker(selection: $theme)
-        } label: {
-            Label("Themes", systemImage: "paintpalette").labelStyle(.iconOnly)
-        }
-        .help("Theme: \(theme.title)")
-        .accessibilityValue(theme.title)
     }
 
     @ViewBuilder private func sessionControls(_ session: WorkspaceSession) -> some View {
@@ -878,12 +868,6 @@ struct WorkspaceView: View {
                 .help("Resume the selected terminal (⌘Return)")
                 .disabled(terminal.operation != nil)
         }
-        Button("Stop", systemImage: "stop.fill", role: .destructive) {
-            confirmation = Confirmation(session: session, restart: false)
-        }
-        .labelStyle(.iconOnly)
-        .help("Stop \(session.nameAndProgram) for all clients")
-        .disabled(terminal.operation != nil)
     }
 
     @ViewBuilder private var emptyTerminal: some View {
@@ -938,7 +922,9 @@ struct WorkspaceView: View {
                         Circle().fill(palette.accent).frame(width: 6, height: 6)
                             .accessibilityHidden(true)
                     }
-                    Text(connectionStatus(selected)).fontWeight(.medium)
+                    if let connection = connectionStatus(selected) ?? (terminal.phase == .idle ? "Detached" : nil) {
+                        Text(connection).fontWeight(.medium)
+                    }
                 }
                 .layoutPriority(1)
                 if terminal.phase == .attached && width >= 340 {
@@ -961,18 +947,14 @@ struct WorkspaceView: View {
             }
             Spacer()
             if let session = terminal.selected {
-                SessionActivityButton(session: session, activity: terminal.sessionActivity[session.id] ?? SessionActivity(),
-                                      compact: true)
-                if narrow {
-                    Menu("Session Actions", systemImage: "ellipsis.circle") { sessionActions(session) }
-                        .labelStyle(.iconOnly).menuStyle(.borderlessButton).fixedSize()
-                        .help("Open in Ghostty.app or copy the attach command")
-                } else {
-                    sessionActions(session).buttonStyle(.borderless).fixedSize()
-                }
-            }
-            if let size = terminal.size, terminal.phase == .attached {
-                Text("\(size.columns) x \(size.rows)").monospacedDigit().fixedSize()
+                SessionActivityButton(
+                    session: session, activity: terminal.sessionActivity[session.id] ?? SessionActivity(),
+                    compact: true, attachActions: .init(
+                        openInGhostty: { Task { await terminal.openInGhostty(session) } },
+                        openDisabled: terminal.operation != nil,
+                        copyAttachCommand: { copyAttachCommand(session) }
+                    )
+                )
             }
         }
         .font(.caption)
@@ -987,13 +969,6 @@ struct WorkspaceView: View {
                 palette.spectrum.opacity(0.055)
             }
         }
-    }
-
-    @ViewBuilder private func sessionActions(_ session: WorkspaceSession) -> some View {
-        Button("Open in Ghostty.app") { Task { await terminal.openInGhostty(session) } }
-            .disabled(terminal.operation != nil)
-        Button("Copy Attach Command") { copyAttachCommand(session) }
-        .help("Use in another terminal while the tmux session exists")
     }
 
     private func errorBar(_ message: String) -> some View {
