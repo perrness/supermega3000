@@ -744,6 +744,14 @@ viewed marks intact. If source cannot be verified or a side is absent, Review
 shows the diff. If method parsing is unavailable, you can still read eligible
 source or use the diff.
 
+Open **Structural Changes** for a syntax-aware summary of the selected Java,
+Kotlin, or C# file. The summary labels formatting-only candidates and lists
+unambiguous reordered declaration candidates when it can trace them to changed
+lines on both sides. Select a line range to jump to the raw diff. Parse failures,
+unsupported syntax, and analysis limits leave the raw diff available. The
+raw diff remains the reference for assessing behavior. Review totals, copied
+source, and viewed marks come from the existing comparison.
+
 ### Ask about a selection
 
 1. Click a line, drag over several lines or Shift-click to extend the range.
