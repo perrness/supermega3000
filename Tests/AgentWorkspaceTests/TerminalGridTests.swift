@@ -29,6 +29,120 @@ import Testing
 @MainActor
 @Suite(.serialized, .enabled(if: PrivateTmux.available, "Requires tmux on PATH"))
 struct TerminalGridTests {
+    @Test func plainTerminalDragSelectsTextWhileOptionDragReportsToTmux() async throws {
+        _ = NSApplication.shared
+        let tmux = try PrivateTmux()
+        defer { tmux.cleanup() }
+        let session = try await tmux.startLegacy(.explore)
+        let input = tmux.folder.appendingPathComponent("mouse-input")
+        let terminal = TerminalController(manager: tmux.manager)
+        defer { terminal.detachAll() }
+        await terminal.refresh()
+        terminal.resume(session)
+        let host = NSHostingView(rootView: TerminalGrid(terminal: terminal, reviewing: false, hidden: false) {
+            EmptyView()
+        })
+        let window = KeyTestWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 500),
+            styleMask: [.titled], backing: .buffered, defer: true)
+        window.contentView = host
+        defer { window.contentView = nil }
+        try await waitUntil {
+            window.layoutIfNeeded()
+            host.layoutSubtreeIfNeeded()
+            return terminal.phase == .attached && terminal.display?.attachedSurface?.isMouseCaptured == true
+        }
+        let display = try #require(terminal.display)
+        let surface = try #require(display.attachedSurface)
+        try tmux.command(session.socket, [
+            "send-keys", "-t", "=workspace:",
+            #"stty raw -echo; printf '\033[?1049h\033[2J\033[Halpha bravo charlie\033[?1002h\033[?1006h\033[?2004h'; exec /bin/cat > '\#(input.path)'"#,
+            "Enter",
+        ])
+        try await waitUntil {
+            surface.readScreenText()?.hasPrefix("alpha bravo charlie") == true
+                && FileManager.default.fileExists(atPath: input.path)
+        }
+        #expect(surface.isMouseCaptured)
+        let grid = try #require(terminal.size)
+        let cellWidth = floor((display.bounds.width - 24) / CGFloat(grid.columns) * window.backingScaleFactor)
+            / window.backingScaleFactor
+        func mouseEvent(_ kind: NSEvent.EventType, _ column: Int,
+            modifiers: NSEvent.ModifierFlags = [], clicks: Int = 1) throws -> NSEvent
+        {
+            let fraction: CGFloat = kind == .leftMouseDown ? 0.25 : 0.75
+            let point = NSPoint(x: 12 + (CGFloat(column) + fraction) * cellWidth, y: display.bounds.height - 16)
+            return try #require(NSEvent.mouseEvent(
+                with: kind, location: display.convert(point, to: nil), modifierFlags: modifiers,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: clicks, pressure: 1))
+        }
+        func drag(from start: Int, to end: Int, down: NSEvent.ModifierFlags = [],
+            continuation: NSEvent.ModifierFlags = []) throws
+        {
+            display.mouseDown(with: try mouseEvent(.leftMouseDown, start, modifiers: down))
+            display.mouseDragged(with: try mouseEvent(.leftMouseDragged, end, modifiers: continuation))
+            display.mouseUp(with: try mouseEvent(.leftMouseUp, end, modifiers: continuation))
+        }
+
+        try drag(from: 0, to: 4, continuation: .option)
+        try #require(surface.readSelection() == "alpha")
+        try drag(from: 6, to: 10)
+        #expect(surface.readSelection() == "bravo")
+
+        try drag(from: 0, to: 4, down: .option)
+        let reports = Data("\u{1b}[<0;1;1M\u{1b}[<32;5;1M\u{1b}[<0;5;1m".utf8)
+        try await waitUntil { (try? Data(contentsOf: input)) == reports }
+        let wheel = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1,
+            wheel1: 1, wheel2: 0, wheel3: 0))
+        display.scrollWheel(with: try #require(NSEvent(cgEvent: wheel)))
+
+        try drag(from: 0, to: 4)
+        #expect(surface.readSelection() == "alpha")
+
+        for clicks in 1...2 {
+            display.mouseDown(with: try mouseEvent(.leftMouseDown, 13, clicks: clicks))
+            display.mouseUp(with: try mouseEvent(.leftMouseUp, 13, clicks: clicks))
+        }
+        #expect(surface.readSelection() == "charlie")
+
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.setString("résumé", forType: .string)
+        display.pasteText(from: pasteboard)
+        let controls: [(String, String, UInt16)] = [("v", "\u{16}", 9), ("c", "\u{3}", 8)]
+        for (key, character, code) in controls {
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .control,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                characters: character, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code))
+            window.sendEvent(event)
+        }
+        let pasteAndControls = Data("\u{1b}[200~résumé\u{1b}[201~\u{16}\u{3}".utf8)
+        try await waitUntil {
+            (try? Data(contentsOf: input).suffix(pasteAndControls.count)) == pasteAndControls
+        }
+        let received = try Data(contentsOf: input)
+        #expect(received.starts(with: reports))
+        let wheelReports = String(decoding: received.dropFirst(reports.count).dropLast(pasteAndControls.count),
+            as: UTF8.self)
+        #expect(!wheelReports.isEmpty)
+        let validWheelReports = wheelReports.components(separatedBy: "\u{1b}[<64;5;1M").allSatisfy(\.isEmpty)
+        #expect(validWheelReports, "Unexpected reports: \(String(reflecting: wheelReports))")
+
+        display.mouseDown(with: try mouseEvent(.leftMouseDown, 0, modifiers: .option))
+        display.mouseDragged(with: try mouseEvent(.leftMouseDragged, 4, modifiers: .option))
+        let editor = NSTextField(frame: NSRect(x: 20, y: 20, width: 100, height: 30))
+        host.addSubview(editor)
+        editor.selectText(nil)
+        #expect(editor.currentEditor() === window.firstResponder)
+        display.mouseUp(with: try mouseEvent(.leftMouseUp, 10))
+        let marker = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+            characters: "a", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0))
+        display.keyDown(with: marker)
+        try await waitUntil { (try? Data(contentsOf: input).last) == Character("a").asciiValue }
+        #expect(try Data(contentsOf: input) == received + reports + Data("a".utf8))
+    }
+
     @Test func clicksRouteKeystrokesAndPreserveTerminalViewsAcrossLayoutsAndReview() async throws {
         _ = NSApplication.shared
         let tmux = try PrivateTmux()
@@ -141,7 +255,7 @@ struct TerminalGridTests {
         #expect(terminal.panes[1].phase == .attached)
     }
 
-    @Test func tabChangesKeepLaterEditorFocusAndClosingABackgroundTabKeepsTheActivePane() async throws {
+    @Test func tabChangesEndMouseGesturesAndPreserveLaterEditorFocus() async throws {
         _ = NSApplication.shared
         let tmux = try PrivateTmux()
         defer { tmux.cleanup() }
@@ -218,29 +332,75 @@ struct TerminalGridTests {
         await terminal.changeTab(.select(secondTab.id), in: session)
         #expect(display.hasKeyboardFocus)
 
-        let oldInput = tmux.folder.appendingPathComponent("tab-input")
-        try tmux.command(session.socket, [
-            "send-keys", "-t", "@\(secondTab.id)", "stty raw -echo; exec /bin/cat > '\(oldInput.path)'", "Enter",
-        ])
-        try await waitUntil { FileManager.default.fileExists(atPath: oldInput.path) }
+        func recordInput(in tab: TerminalTab) async throws -> URL {
+            let input = tmux.folder.appendingPathComponent("tab-\(tab.id)-input")
+            try tmux.command(session.socket, [
+                "send-keys", "-t", "@\(tab.id)",
+                #"stty raw -echo; printf '\033[?1002h\033[?1006h'; exec /bin/cat > '\#(input.path)'"#, "Enter",
+            ])
+            try await waitUntil { FileManager.default.fileExists(atPath: input.path) }
+            return input
+        }
+        let oldInput = try await recordInput(in: secondTab)
+        let newInput = try await recordInput(in: firstTab)
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
         pasteboard.setString("old tab paste", forType: .string)
         let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
             context: nil, characters: "a", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0))
+        func mouse(_ kind: NSEvent.EventType, x: Int) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(with: kind,
+                location: display.convert(NSPoint(x: x, y: 100), to: nil), modifierFlags: .option,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        display.mouseDown(with: try mouse(.leftMouseDown, x: 100))
+        try await waitUntil { (try? Data(contentsOf: oldInput).last) == Character("M").asciiValue }
+        let press = try Data(contentsOf: oldInput)
         try await changeWhileManagerIsBlocked(.select(firstTab.id)) {
             #expect(display.hasKeyboardFocus)
+            #expect(!terminal.allowsInteractiveInput(in: firstPane.id))
             display.keyDown(with: key)
             display.pasteText(from: pasteboard)
-            try await Task.sleep(for: .milliseconds(100))
-            #expect(try Data(contentsOf: oldInput).isEmpty)
+            display.mouseDragged(with: try mouse(.leftMouseDragged, x: 150))
+            display.mouseUp(with: try mouse(.leftMouseUp, x: 150))
         }
-        #expect(try Data(contentsOf: oldInput).isEmpty)
         #expect(terminal.activeTab(in: session)?.id == firstTab.id)
+        display.mouseDragged(with: try mouse(.leftMouseDragged, x: 150))
+        display.mouseUp(with: try mouse(.leftMouseUp, x: 150))
+        display.keyDown(with: key)
+        try await waitUntil { (try? Data(contentsOf: newInput).last) == Character("a").asciiValue }
+        #expect(try Data(contentsOf: newInput) == Data("a".utf8))
+        #expect(try Data(contentsOf: oldInput) == press)
+
+        // A snapshot notices an external switch after the server has moved to the other app.
+        display.mouseDown(with: try mouse(.leftMouseDown, x: 100))
+        try await waitUntil { (try? Data(contentsOf: newInput).last) == Character("M").asciiValue }
+        try tmux.command(session.socket, ["select-window", "-t", "@\(secondTab.id)"])
+        await terminal.refreshActivity()
+        try #require(terminal.activeTab(in: session)?.id == secondTab.id)
+        display.mouseDragged(with: try mouse(.leftMouseDragged, x: 150))
+        display.mouseUp(with: try mouse(.leftMouseUp, x: 150))
+        display.keyDown(with: key)
+        try await waitUntil { (try? Data(contentsOf: oldInput).last) == Character("a").asciiValue }
+        #expect(try Data(contentsOf: oldInput) == press + Data("a".utf8))
+
         otherEditor.selectText(nil)
         terminal.focus(other, keyboard: false)
-        await terminal.changeTab(.close(secondTab.id), in: session)
+        try tmux.command(session.socket, ["new-window", "-d", "-t", "=workspace:"])
+        await terminal.refreshActivity()
+        let inactive = try #require(terminal.tabs[session.id]?.first { $0.id != firstTab.id && $0.id != secondTab.id })
+        try await changeWhileManagerIsBlocked(.close(inactive.id)) {
+            #expect(terminal.allowsInteractiveInput(in: firstPane.id))
+            #expect(terminal.activePane === other && otherEditor.currentEditor() === window.firstResponder)
+        }
+        #expect(terminal.tabs[session.id]?.contains(where: { $0.id == inactive.id }) == false)
+        try await changeWhileManagerIsBlocked(.close(secondTab.id)) {
+            #expect(!terminal.allowsInteractiveInput(in: firstPane.id))
+            #expect(terminal.allowsInteractiveInput(in: other.id))
+            #expect(terminal.activePane === other && otherEditor.currentEditor() === window.firstResponder)
+        }
         #expect(terminal.activePane === other && otherEditor.currentEditor() === window.firstResponder)
         #expect(terminal.tabs[session.id]?.map(\.id) == [firstTab.id])
         await terminal.changeTab(.close(firstTab.id), in: session)

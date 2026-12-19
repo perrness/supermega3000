@@ -33,11 +33,28 @@ extension WorkspaceTheme {
 // Ghostty owns the grid, rendering, keyboard/IME and mouse. The app still
 // owns the PTY so reconnecting a view can only attach to the requested tmux.
 @MainActor
-final class TerminalDisplay: AppTerminalView {
+final class TerminalDisplay: AppTerminalView, TerminalSurfaceLifecycleDelegate {
+    private struct LeftGesture {
+        let sessionID: UUID
+        let tabID: UInt32?
+        let selectsLocally: Bool
+        let modifiers: NSEvent.ModifierFlags
+        var lastEvent: NSEvent
+
+        func adjustedEvent(_ event: NSEvent) -> NSEvent? {
+            guard event.modifierFlags != modifiers else { return event }
+            return NSEvent.mouseEvent(with: event.type, location: event.locationInWindow, modifierFlags: modifiers,
+                timestamp: event.timestamp, windowNumber: event.windowNumber, context: nil,
+                eventNumber: event.eventNumber, clickCount: event.clickCount, pressure: event.pressure)
+        }
+    }
+
     private weak var terminal: TerminalController?
     private let connectionID: UUID
     private var attaching = false
     private var viewport: TerminalSize?
+    private(set) weak var attachedSurface: TerminalSurface?
+    private var leftGesture: LeftGesture?
     let transport: InMemoryTerminalSession
     var theme: WorkspaceTheme {
         didSet {
@@ -62,12 +79,23 @@ final class TerminalDisplay: AppTerminalView {
                 }
             }, suppressesPixelOnlyResizes: true)
         super.init(frame: .zero)
+        delegate = self
         configuration = TerminalSurfaceOptions(backend: .inMemory(transport))
         let config = TerminalConfiguration.default.fontSize(13).windowPaddingX(12).windowPaddingY(12)
             .custom("clipboard-read", "deny").custom("clipboard-write", "deny")
+            .custom("mouse-reporting", "true").custom("copy-on-select", "none")
             .custom("mouse-shift-capture", "never").custom("keybind", "clear")
         controller = GhosttyTerminal.TerminalController(configuration: config, theme: theme.terminalTheme)
         setAccessibilityLabel("Terminal")
+    }
+
+    func terminalDidAttachSurface(_ surface: TerminalSurface) {
+        attachedSurface = surface
+    }
+
+    func terminalDidDetachSurface() {
+        leftGesture = nil
+        attachedSurface = nil
     }
 
     private func applyViewport() {
@@ -103,17 +131,113 @@ final class TerminalDisplay: AppTerminalView {
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    private var interactiveMousePane: TerminalPane? {
+        guard acceptsInteractiveInput, !isHidden, let window, window.attachedSheet == nil,
+            let pane = terminal?.pane(for: connectionID), pane.display === self, pane.phase == .attached,
+            attachedSurface != nil
+        else { return nil }
+        return pane
+    }
+
+    private func tabID(in pane: TerminalPane) -> UInt32? {
+        guard let terminal, let session = terminal.session(in: pane) else { return nil }
+        return terminal.activeTab(in: session)?.id
+    }
+
+    private func gestureMatches(_ gesture: LeftGesture, in pane: TerminalPane?) -> Bool {
+        guard let pane, pane.sessionID == gesture.sessionID, terminal?.session(in: pane) != nil else { return false }
+        return gesture.tabID == tabID(in: pane)
+    }
+
+    private func dispatchMouseEvent(locally: Bool, _ dispatch: () -> Void) {
+        guard locally, let surface = attachedSurface, surface.isMouseCaptured else {
+            dispatch()
+            return
+        }
+        // Keep Ghostty's native selection and restore reporting before any other input.
+        guard surface.performBindingAction("toggle_mouse_reporting") else { return }
+        defer { surface.performBindingAction("toggle_mouse_reporting") }
+        dispatch()
+    }
+
+    func finishLeftGesture() {
+        endLeftGesture(discard: false)
+    }
+
+    func discardLeftGesture() {
+        endLeftGesture(discard: true)
+    }
+
+    private func endLeftGesture(discard: Bool) {
+        guard let gesture = leftGesture else { return }
+        leftGesture = nil
+        // Pane focus may already have moved. Release through the original connection
+        // while it still shows the gesture's tab, or only reset Ghostty's held button.
+        let locally = discard || gesture.selectsLocally || !gestureMatches(gesture, in: interactiveMousePane)
+        dispatchMouseEvent(locally: locally) { super.mouseUp(with: gesture.lastEvent) }
+    }
+
     override func mouseDown(with event: NSEvent) {
-        guard acceptsInteractiveInput, !isHidden, window?.attachedSheet == nil, let terminal,
-            let pane = terminal.pane(for: connectionID), pane.phase == .attached
-        else { return }
+        finishLeftGesture()
+        guard let terminal, let pane = interactiveMousePane, let sessionID = pane.sessionID else { return }
         terminal.focus(pane)
-        if terminal.activePane === pane { super.mouseDown(with: event) }
+        guard terminal.activePane === pane else { return }
+        let flags = event.modifierFlags
+        let modifiers = flags.intersection([.shift, .command, .control, .option])
+        var gesture = LeftGesture(sessionID: sessionID, tabID: tabID(in: pane), selectsLocally: modifiers.isEmpty,
+            modifiers: modifiers == .option ? flags.subtracting(.option) : flags, lastEvent: event)
+        guard let adjusted = gesture.adjustedEvent(event) else { return }
+        gesture.lastEvent = adjusted
+        leftGesture = gesture
+        dispatchMouseEvent(locally: gesture.selectsLocally) { super.mouseDown(with: adjusted) }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let gesture = leftGesture else { return }
+        guard gestureMatches(gesture, in: interactiveMousePane), terminal?.activePane.id == connectionID,
+            let adjusted = gesture.adjustedEvent(event)
+        else {
+            finishLeftGesture()
+            return
+        }
+        leftGesture?.lastEvent = adjusted
+        dispatchMouseEvent(locally: gesture.selectsLocally) { super.mouseDragged(with: adjusted) }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard let gesture = leftGesture else { return }
+        guard gestureMatches(gesture, in: interactiveMousePane), terminal?.activePane.id == connectionID,
+            let adjusted = gesture.adjustedEvent(event)
+        else {
+            finishLeftGesture()
+            return
+        }
+        leftGesture = nil
+        dispatchMouseEvent(locally: gesture.selectsLocally) { super.mouseUp(with: adjusted) }
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        if event.type == .mouseMoved { finishLeftGesture() }
+        super.mouseMoved(with: event)
+    }
+
+    override func resignFirstResponder() -> Bool {
+        finishLeftGesture()
+        return super.resignFirstResponder()
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if window !== newWindow { finishLeftGesture() }
+        super.viewWillMove(toWindow: newWindow)
     }
 
     override func keyDown(with event: NSEvent) {
         guard acceptsInteractiveInput else { return }
         let modifiers = event.modifierFlags.intersection([.shift, .command, .control, .option])
+        // Release before tmux can consume its prefix and select another window.
+        if modifiers == .control, event.characters == "\u{2}" || event.charactersIgnoringModifiers == "b" {
+            finishLeftGesture()
+        }
         if event.keyCode == 36, modifiers == .shift, !hasMarkedText(),
             let terminal, let pane = terminal.pane(for: connectionID),
             let session = terminal.session(in: pane),
@@ -152,6 +276,7 @@ final class TerminalDisplay: AppTerminalView {
     var hasKeyboardFocus: Bool { window?.firstResponder === self }
 
     func releaseKeyboard() {
+        finishLeftGesture()
         if hasKeyboardFocus { window?.makeFirstResponder(nil) }
     }
 

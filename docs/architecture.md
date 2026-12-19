@@ -854,8 +854,15 @@ Wait for parsing of each PTY chunk before requesting the next one. Return
 input, terminal replies and resize requests through the originating
 connection ID. Update the theme in place. The app owns menu shortcuts,
 uses Ghostty’s paste protection for Command-V and disables terminal escape
-sequence clipboard access. tmux clipboard integration is off. Shift-drag
-selects text even while tmux mouse mode is active.
+sequence clipboard access. tmux clipboard integration is off. Plain left drag
+selects text in Ghostty for Command-C. The view suppresses mouse reporting
+only while dispatching each event of that gesture. Option-click and
+Option-drag deliver unmodified left-button events to the terminal application.
+The wheel retains tmux scrolling. Control-V reaches the foreground program
+as input, including when Codex or Copilot handles an image from the clipboard.
+The workspace cancels any drag locally before changing the active tab. Typed
+keys and mouse reports travel through the live tmux client. A tab change from
+another client can take effect before the workspace observes its snapshot.
 
 SwiftUI and Ghostty share the background color from `WorkspaceTheme.Palette`.
 Ghostty gets the foreground, cursor, selection and 16 ANSI colors for both
