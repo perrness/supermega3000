@@ -6,6 +6,8 @@ struct ReviewBlob: Equatable, Sendable {
     let mode: String
     let oid: String
 
+    var isRegular: Bool { mode == "100644" || mode == "100755" }
+
     static func parse(mode: Substring, oid: Substring) throws -> ReviewBlob? {
         guard oid.wholeMatch(of: /[0-9a-f]{40}(?:[0-9a-f]{24})?/) != nil else { throw WorkspaceError.uncertain }
         if mode == "000000", oid.allSatisfy({ $0 == "0" }) { return nil }
@@ -13,6 +15,61 @@ struct ReviewBlob: Equatable, Sendable {
             throw WorkspaceError.uncertain
         }
         return ReviewBlob(mode: String(mode), oid: String(oid))
+    }
+}
+
+enum ReviewLineEndings: Sendable {
+    case raw, text, automatic
+
+    private static let crlf = Data([13, 10])
+
+    static func attributes(_ data: Data) throws -> [Data: Self] {
+        var result: [Data: Self] = [:]
+        for entry in try ReviewFile.records(data) {
+            guard let tab = entry.firstIndex(of: 9), tab + 1 < entry.endIndex else {
+                throw WorkspaceError.uncertain
+            }
+            let path = entry[(tab + 1)...]
+            switch String(decoding: entry[..<tab], as: UTF8.self) {
+            case "text", "text eol=lf", "text eol=crlf": result[path] = .text
+            case "text=auto", "text=auto eol=lf", "text=auto eol=crlf": result[path] = .automatic
+            default: break
+            }
+        }
+        return result
+    }
+
+    func workingBytes(_ bytes: Data, index: Data? = nil) -> Data {
+        guard self != .raw, let first = bytes.range(of: Self.crlf) else { return bytes }
+        if self == .automatic {
+            // A normalized auto candidate can match only an LF index blob. For an edited file,
+            // inspect the index side too so a legacy CRLF blob or binary file keeps raw bytes.
+            guard Self.isOrdinaryText(bytes, allowCRLF: true),
+                index.map({ Self.isOrdinaryText($0, allowCRLF: false) }) ?? true
+            else { return bytes }
+        }
+        var normalized = bytes
+        let start = bytes.distance(from: bytes.startIndex, to: first.lowerBound)
+        let length = normalized.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
+            var end = start
+            for offset in start..<buffer.count {
+                if buffer[offset] == 13, offset + 1 < buffer.count, buffer[offset + 1] == 10 { continue }
+                buffer[end] = buffer[offset]
+                end += 1
+            }
+            return end
+        }
+        normalized.removeLast(normalized.count - length)
+        return normalized
+    }
+
+    private static func isOrdinaryText(_ bytes: Data, allowCRLF: Bool) -> Bool {
+        guard let text = String(data: bytes, encoding: .utf8),
+            (try? WorkflowText.check(text, limit: bytes.count, field: "File", allowEmpty: true)) != nil
+        else { return false }
+        return !bytes.indices.contains { index in
+            bytes[index] == 13 && (!allowCRLF || index + 1 == bytes.endIndex || bytes[index + 1] != 10)
+        }
     }
 }
 
@@ -51,6 +108,7 @@ struct ReviewFile: Identifiable, Sendable {
 
     func matches(_ other: Self) -> Bool {
         key == other.key && before == other.before && after == other.after && problem == other.problem
+            && lineEndings == other.lineEndings
             && change == other.change && oldName.map { Data($0.utf8) } == other.oldName.map { Data($0.utf8) }
     }
 
@@ -63,6 +121,7 @@ struct ReviewFile: Identifiable, Sendable {
     var after: ReviewBlob?
     var problem: String?
     var stats: Stats?
+    var lineEndings: ReviewLineEndings = .raw
 
     var special: String? {
         let modes = [before?.mode, after?.mode]
@@ -202,22 +261,26 @@ struct ReviewDisk {
             mode = "120000"
         default: throw WorkspaceError.stale
         }
-        // Match the repository's blob ID only for comparison. The review fingerprint uses SHA-256.
-        let blob = Data("blob \(bytes.count)\0".utf8) + bytes
-        let id =
-            hashLength == 40
-            ? Insecure.SHA1.hash(data: blob).map { String(format: "%02x", $0) }.joined()
-            : WorkflowText.hash(blob)
-        return ReviewDisk(version: ReviewBlob(mode: mode, oid: id), bytes: bytes)
+        return ReviewDisk(version: ReviewBlob(mode: mode, oid: blobID(bytes, hashLength: hashLength)), bytes: bytes)
     }
 
-    static func scan(path: String, index: Data, intent: Data, others: Data, files: inout [ReviewFile]) throws -> String
-    {
+    // Match the repository's blob ID only for comparison. The review fingerprint uses SHA-256.
+    private static func blobID(_ bytes: Data, hashLength: Int) -> String {
+        let blob = Data("blob \(bytes.count)\0".utf8) + bytes
+        return hashLength == 40
+            ? Insecure.SHA1.hash(data: blob).map { String(format: "%02x", $0) }.joined()
+            : WorkflowText.hash(blob)
+    }
+
+    static func scan(
+        path: String, index: Data, attributes: [Data: ReviewLineEndings], intent: Data, others: Data,
+        files: inout [ReviewFile]
+    ) throws -> String {
         var budget = 128 * 1024 * 1024
         var digest = SHA256()
         var pending = Set(try ReviewFile.records(intent))
         let conflicts = Set(files.filter { $0.group == .staged && $0.problem != nil }.map { Data($0.name.utf8) })
-        func compare(_ name: String, with before: ReviewBlob?, untracked: Bool) {
+        func compare(_ name: String, with before: ReviewBlob?, untracked: Bool, lineEndings: ReviewLineEndings = .raw) {
             do {
                 let disk = try read(
                     name, under: path, limit: min(budget, 16 * 1024 * 1024), hashLength: before?.oid.count ?? 64)
@@ -226,6 +289,13 @@ struct ReviewDisk {
                 digest.update(data: Data((disk.version?.mode ?? "000000").utf8))
                 digest.update(data: Data(SHA256.hash(data: disk.bytes)))
                 guard before != disk.version else { return }
+                let effectiveEndings = disk.version?.isRegular == true ? lineEndings : .raw
+                if let before, before.mode == disk.version?.mode {
+                    let comparison = effectiveEndings.workingBytes(disk.bytes)
+                    if comparison.count != disk.bytes.count, before.oid == blobID(comparison, hashLength: before.oid.count) {
+                        return
+                    }
+                }
                 let change: String
                 if untracked {
                     change = "Untracked"
@@ -242,7 +312,7 @@ struct ReviewDisk {
                 files.append(
                     ReviewFile(
                         group: untracked ? .untracked : .unstaged, change: change, name: name,
-                        before: before, after: disk.version, stats: stats))
+                        before: before, after: disk.version, stats: stats, lineEndings: effectiveEndings))
             } catch {
                 files.append(
                     ReviewFile(
@@ -271,7 +341,9 @@ struct ReviewDisk {
                             ? "Submodule working tree not inspected."
                             : "Hidden index flags. Disk comparison unavailable."))
             } else {
-                compare(name, with: pending.remove(bytes) == nil ? blob : nil, untracked: false)
+                compare(
+                    name, with: pending.remove(bytes) == nil ? blob : nil, untracked: false,
+                    lineEndings: blob.isRegular ? attributes[bytes, default: .raw] : .raw)
             }
         }
         guard pending.isEmpty else { throw WorkspaceError.changed }

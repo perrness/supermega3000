@@ -8,7 +8,9 @@ struct GitClient: Sendable {
         self.executable = executable
     }
 
-    private func run(_ arguments: [String], in path: String, allowingOne: Bool = false) throws -> CommandOutput {
+    private func run(
+        _ arguments: [String], in path: String, allowingOne: Bool = false, ignoreSystemAttributes: Bool = false
+    ) throws -> CommandOutput {
         try Task.checkCancellation()
         let process = Process()
         process.executableURL = executable
@@ -18,6 +20,7 @@ struct GitClient: Sendable {
             "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1",
             "GIT_LFS_SKIP_SMUDGE": "1",
         ]
+        if ignoreSystemAttributes { environment["GIT_ATTR_NOSYSTEM"] = "1" }
         let fetching = arguments.first == "fetch"
         if fetching {
             environment["GIT_ALLOW_PROTOCOL"] = "https:ssh:file"
@@ -63,7 +66,7 @@ struct GitClient: Sendable {
             "-c", "core.attributesFile=/dev/null", "-c", "core.excludesFile=/dev/null",
         ]
         do {
-            return try run(options + arguments, in: path).stdout
+            return try run(options + arguments, in: path, ignoreSystemAttributes: true).stdout
         } catch let error as WorkspaceError where error == .uncertain {
             throw WorkspaceError(
                 "Incomplete Git read. Check local objects, permissions, Git support for --no-lazy-fetch and the 16 MiB output limit."

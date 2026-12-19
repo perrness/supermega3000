@@ -133,6 +133,120 @@ struct ReviewGitTests {
         #expect(throws: WorkspaceError.self) { try reader.read(checkout) }
     }
 
+    @Test func repositoryTextLineEndingsUseIndexFormForComparisonAndPatches() throws {
+        let fixture = try GitFixture()
+        let reader = ReviewGit(store: WorkspaceStore(location: fixture.support))
+        let checkout = try reader.checkout(at: fixture.repository)
+        let script = "script.cmd"
+        let plain = "name\twith-tab.txt"
+        let forcedLF = "forced-lf.txt"
+        let raw = "raw.txt"
+        let binary = "binary.txt"
+        let automatic = "auto.txt"
+        let autoBinary = "auto-binary.txt"
+        let legacy = "legacy.txt"
+        func write(_ name: String, _ text: String) throws {
+            try Data(text.utf8).write(to: fixture.repository.appendingPathComponent(name))
+        }
+        try write(legacy, "one\r\ntwo\r\nthree\r\n")
+        try fixture.git("add", "--", legacy)
+        try write(
+            ".gitattributes",
+            "script.cmd text eol=crlf\n*.txt text\nforced-lf.txt text eol=lf\n"
+                + "raw.txt !text\nbinary.txt -text\nauto*.txt text=auto eol=crlf\nlegacy.txt text=auto\n")
+        for name in [script, plain, forcedLF, raw, binary, automatic] {
+            try write(name, "one\ntwo\nthree\n")
+        }
+        try write(autoBinary, "a\0b\n")
+        try fixture.git("add", "--", ".gitattributes", script, plain, forcedLF, raw, binary, automatic, autoBinary)
+        try fixture.git("commit", "-qm", "add line-ending fixtures")
+        let lf = try reader.read(checkout)
+        let scriptURL = fixture.repository.appendingPathComponent(script)
+        try FileManager.default.removeItem(at: scriptURL)
+        try fixture.git("checkout-index", "--index", "--", script)
+        #expect(try Data(contentsOf: scriptURL) == Data("one\r\ntwo\r\nthree\r\n".utf8))
+        #expect(try fixture.git("status", "--porcelain").isEmpty)
+        for name in [plain, forcedLF, automatic] { try write(name, "one\r\ntwo\r\nthree\r\n") }
+        let clean = try reader.read(checkout, reusing: lf)
+        #expect(clean.complete && clean.files.isEmpty)
+        #expect(clean.digest != lf.digest)
+
+        for name in [script, raw, binary, automatic] { try write(name, "one\r\nchanged\r\nthree\r\n") }
+        try write(autoBinary, "a\0b\r\n")
+        try write(legacy, "one\r\nchanged\r\nthree\r\n")
+        try write("untracked.txt", "new\r\n")
+        let changed = try reader.read(checkout, reusing: clean)
+        #expect(Set(changed.files.map(\.name)) == [script, raw, binary, automatic, autoBinary, legacy, "untracked.txt"])
+        let untracked = try #require(changed.files.first { $0.group == .untracked && $0.name == "untracked.txt" })
+        #expect(try reader.patch(untracked, in: changed).unified.contains("+new\r\n"))
+        let file = try #require(changed.files.first { $0.name == script })
+        let patch = try reader.patch(file, in: changed)
+        let oneLineEdit = ReviewFile.Stats(added: 1, removed: 1)
+        #expect(patch.unified == "@@ -1,3 +1,3 @@\n one\n-two\n+changed\n three\n")
+        #expect(patch.stats == oneLineEdit)
+        #expect(try reader.patches([file.id], in: changed, statsOnly: true)[file.id]?.stats == oneLineEdit)
+        let autoFile = try #require(changed.files.first { $0.name == automatic })
+        #expect(try reader.patch(autoFile, in: changed).unified == patch.unified)
+        let autoBinaryFile = try #require(changed.files.first { $0.name == autoBinary })
+        #expect(try reader.patch(autoBinaryFile, in: changed).message?.contains("Binary") == true)
+        let legacyFile = try #require(changed.files.first { $0.name == legacy })
+        #expect(try reader.patch(legacyFile, in: changed).unified.contains("-two\r\n+changed\r\n"))
+        for name in [raw, binary] {
+            let control = try #require(changed.files.first { $0.name == name })
+            #expect(try reader.patch(control, in: changed).stats == ReviewFile.Stats(added: 3, removed: 3))
+        }
+
+        try write(script, "one\nchanged\nthree\n")
+        #expect(throws: WorkspaceError.changed) { try reader.patch(file, in: changed) }
+        let samePatch = try reader.read(checkout, reusing: changed)
+        #expect(samePatch.digest != changed.digest)
+        #expect(samePatch.files.first { $0.name == script }?.id != file.id)
+
+        try write(script, "one\r\ntwo\r\nthree\r\n")
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+        let modeOnly = try reader.read(checkout, reusing: samePatch)
+        let executable = try #require(modeOnly.files.first { $0.name == script })
+        #expect(executable.before?.mode == "100644" && executable.after?.mode == "100755")
+        #expect(try reader.patch(executable, in: modeOnly).stats == ReviewFile.Stats(added: 0, removed: 0))
+
+        try write(".git/info/attributes", "auto.txt -text\n")
+        let rawAuto = try reader.read(checkout, reusing: modeOnly)
+        let rawAutoFile = try #require(rawAuto.files.first { $0.name == automatic })
+        #expect(rawAuto.digest != modeOnly.digest && rawAutoFile.id != autoFile.id)
+        #expect(try reader.patch(rawAutoFile, in: rawAuto).stats == ReviewFile.Stats(added: 3, removed: 3))
+    }
+
+    @Test func keepsRawComparisonWhenOtherGitConversionsApply() throws {
+        let fixture = try GitFixture()
+        func write(_ name: String, _ text: String) throws {
+            try Data(text.utf8).write(to: fixture.repository.appendingPathComponent(name))
+        }
+        try write("tracked", "café\n")
+        try write("identifier", "$Id: literal $\n")
+        try write("unencoded", "café\n")
+        try fixture.git("add", "--", "tracked", "identifier", "unencoded")
+        try fixture.git("commit", "-qm", "create UTF-8 index contents")
+        let attributes =
+            "tracked text eol=crlf working-tree-encoding=CP1252\n"
+            + "identifier text eol=crlf ident\n"
+            + "unencoded text eol=crlf -working-tree-encoding -ident\n"
+        try Data(attributes.utf8)
+            .write(to: fixture.repository.appendingPathComponent(".git/info/attributes"))
+        try write("tracked", "café\r\n")
+        try write("identifier", "$Id: literal $\r\n")
+        try write("unencoded", "café\r\n")
+        let status = try fixture.git("status", "--porcelain")
+        #expect(status.contains("M tracked") && status.contains("M identifier"))
+
+        let reader = ReviewGit(store: WorkspaceStore(location: fixture.support))
+        let snapshot = try reader.read(reader.checkout(at: fixture.repository))
+        #expect(snapshot.complete && Set(snapshot.files.map(\.name)) == ["tracked", "identifier"])
+        let file = try #require(snapshot.files.first { $0.group == .unstaged && $0.name == "tracked" })
+        #expect(try reader.patch(file, in: snapshot).unified.contains("-café\n+café\r\n"))
+        let identifier = try #require(snapshot.files.first { $0.group == .unstaged && $0.name == "identifier" })
+        #expect(try reader.patch(identifier, in: snapshot).unified.contains("-$Id: literal $\n+$Id: literal $\r\n"))
+    }
+
     @Test func firstCommitOnAnUnbornBranchClearsStagedFiles() throws {
         let fixture = try GitFixture()
         try fixture.git("switch", "--orphan", "new-history")

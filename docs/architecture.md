@@ -138,9 +138,9 @@ See [Review usage](../README.md#review-local-changes).
   check the saved task association. For linked worktrees, require the
   directory and admin identities, worktree pointer, backlink, common
   directory and safe local storage before running Git in the checkout.
-  Recheck HEAD,
-  the current branch and the index across each read. Comparison requires
-  no other branch, shared history or remote.
+  Recheck HEAD, the current branch, the index and effective line-ending
+  attributes across each read. Comparison requires no other branch,
+  shared history or remote.
 - Reuse the [Git process boundary](#execution-and-removal). Before discovery,
   check storage and list config keys without following includes. Refuse
   includes, redirected storage, alternates, external filters and configured
@@ -148,14 +148,18 @@ See [Review usage](../README.md#review-local-changes).
   `config.worktree`, permit one `core.worktree` value that exactly matches
   the pinned physical checkout path. Other config keys and storage still
   undergo the same checks. Disable text conversion, external diff, index refresh,
-  lazy fetch and global attributes/excludes. Use literal arguments and
-  bounded output, never shell interpolation or a patch header as a path.
+  lazy fetch, system attributes and global attributes/excludes. Use
+  literal path arguments and bounded output, never shell interpolation
+  or a patch header as a path.
   Git itself and the local object database must be trusted; this isn't
   isolation from a malicious local writer.
 - `git diff --cached` compares HEAD to the index, using the empty tree
   before the first commit. Match NUL-framed `--raw` and `--numstat` records by exact
   path bytes, including both names for renames.
   `ls-files --stage -v` identifies blobs, modes, stages and hidden entries.
+  A bounded `ls-files --format` listing supplies effective line-ending
+  attributes by exact path bytes. Its fixed attribute pathspecs skip
+  paths with active working-tree encoding or `ident` rules.
   Use `diff-files` with `--ita-invisible-in-index` for intent-to-add and
   `ls-files --others --exclude-standard` for other non-ignored entries.
   No path is collapsed across groups. Git warnings, incomplete framing and
@@ -165,16 +169,21 @@ See [Review usage](../README.md#review-local-changes).
   bits with the index, not stat-cache guesses. Open directories without
   following links, read leaves relative to them, and hash link text without
   opening targets. Match Git's blob framing and object format for index
-  comparison. Raw bytes may differ from Git's normalized view. Bound disk
-  reads at 16 MiB per entry and 128 MiB total. Conflicts, hidden flags,
+  comparison. For tracked regular files marked as text, convert CRLF to LF
+  before comparing working bytes with the index. For automatic text
+  attributes, require ordinary UTF-8 text and preserve legacy CRLF index
+  contents in patches. Working-tree encoding and `ident` retain raw comparisons.
+  Raw bytes and modes supply the working-tree fingerprint and verify
+  subsequent patch reads. Bound disk reads at
+  16 MiB per entry and 128 MiB total. Conflicts, hidden flags,
   submodule interiors, collapsed directories and unreadable entries make
   the snapshot incomplete. This does **not** replace the stricter M4
   removal check, which also protects ignored work.
-- Read Git blobs by full ID in batches and verify working files against
-  the snapshot. `ReviewPatch` compares byte lines of UTF-8 source off the
-  main actor. Split large edits around matching lines before computing
-  bounded collection differences. Limits are 4 MiB per side, 64,000 lines
-  combined and 16 KiB per line. Report binary or unsafe text, links,
+- Read Git blobs by full ID in batches and apply the snapshot's line-ending
+  rules after verifying working files. `ReviewPatch` compares byte lines of
+  UTF-8 source off the main actor. Split large edits around matching lines
+  before computing bounded collection differences. Limits are 4 MiB per
+  side, 64,000 lines combined and 16 KiB per line. Report binary or unsafe text, links,
   gitlinks and unsupported sizes inline.
 
 ### Refresh and navigation
