@@ -500,6 +500,12 @@ struct ReviewGit: Sendable {
         return (before, after, diskBytes)
     }
 
+    func source(_ file: ReviewFile, in snapshot: ReviewSnapshot) throws -> ReviewSource {
+        if let problem = file.problem ?? file.special { throw WorkspaceError(problem) }
+        let bytes = try checkedBytes(file, in: snapshot, requireComplete: false)
+        return try ReviewSource(file: file, before: bytes.before, after: bytes.after, disk: bytes.disk)
+    }
+
     func checkpoint(_ file: ReviewFile, in snapshot: ReviewSnapshot, scope: ReviewCheckpoint.Scope) throws -> ReviewCheckpoint {
         let bytes = try checkedBytes(file, in: snapshot)
         let savedDisk = bytes.disk.flatMap { data -> Data? in
@@ -513,17 +519,17 @@ struct ReviewGit: Sendable {
             scope: scope, key: file.key, revision: .init(file), viewedAt: Date(), diskBytes: savedDisk)
     }
 
-    private func checkedBytes(_ file: ReviewFile, in snapshot: ReviewSnapshot)
+    private func checkedBytes(_ file: ReviewFile, in snapshot: ReviewSnapshot, requireComplete: Bool = true)
         throws -> (before: Data, after: Data, disk: Data?)
     {
-        guard snapshot.complete, file.problem == nil, file.special == nil else {
+        guard (!requireComplete || snapshot.complete), file.problem == nil, file.special == nil else {
             throw WorkspaceError("The comparison is incomplete. Refresh and review the available changes.")
         }
         try verify(snapshot.target, branch: snapshot.branch)
         let bytes = try fileBytes(file, at: snapshot.target.checkout.path)
-        _ = try ReviewPatch(bytes.before, bytes.after, statsOnly: true)
+        if requireComplete { _ = try ReviewPatch(bytes.before, bytes.after, statsOnly: true) }
         let current = try read(snapshot.target.checkout, branch: snapshot.branch?.request)
-        guard current.complete, current.target.head == snapshot.target.head,
+        guard (!requireComplete || current.complete), current.target.head == snapshot.target.head,
             current.target.sameBranch(as: snapshot.target.branch), current.branch == snapshot.branch,
             current.files.contains(where: { $0.matches(file) })
         else { throw WorkspaceError.changed }
