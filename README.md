@@ -791,6 +791,27 @@ the current changes. Missing or unavailable anchors are labeled in the
 guide. Changes the response didn’t assign, including ones left out of a
 size-limited prompt, appear under **Ungrouped**.
 
+Choose **Map Requirements** to prepare a guide using the loaded Jira criteria
+field, an explicit requirements section or checklist in the issue description,
+or criteria you enter yourself. Review the quoted text in the prompt before
+copying it or inserting it into chat. You can edit the instructions while
+keeping the quoted criteria intact. If the issue is unavailable, you can
+enter criteria or request a regular guide.
+
+**Requirements evidence** shows the original criterion, verified implementation
+and test source links, and gaps reported by the agent. A verified source link
+identifies a location in the review snapshot or pinned commit. Test execution
+and passing results require separate evidence. Use **Confirm evidence** or
+**Flag for follow-up** to record a decision for the current mapping during this
+Review visit. Decisions are local to Review. If the loaded criteria or
+comparison change, generate a fresh mapping.
+
+The optional `requirements` array in the guide JSON supports up to 24 entries
+and 48 requirement anchors total. Each entry references a supplied `criterion`
+ID and may include `implementation` and `tests` arrays using the source anchor
+formats below, plus a `gaps` array of strings. The app supplies the criterion
+text and derives its evidence status from source verification.
+
 The v1 response is a single JSON object of up to 64 KiB. Copy the exact
 `request` UUID from the prompt. Each change ID refers to one path and Git
 status within one checkout comparison. Reference each change at most once

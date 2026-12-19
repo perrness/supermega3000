@@ -6,6 +6,7 @@ struct ReviewView: View {
     var terminal: TerminalController?
     var chat: ReviewChat?
     var task: ReviewPrompt.TaskContext?
+    var guideIssue: ReviewRequirements.Issue = .none
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.workspacePalette) private var palette
@@ -65,8 +66,8 @@ struct ReviewView: View {
                         guideLanding = nil
                         guideFileNavigation = controller.browser.navigation
                         guiding = false
-                    } showAnchor: { anchor in
-                        guard let landing = controller.openGuideAnchor(anchor) else { return }
+                    } showAnchor: { anchor, criterion in
+                        guard let landing = controller.openGuideAnchor(anchor, criterion: criterion) else { return }
                         guideLanding = landing
                         guideFileNavigation = nil
                         guiding = false
@@ -78,6 +79,7 @@ struct ReviewView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background { WorkspaceCanvas() }
+        .onChange(of: guideIssue, initial: true) { controller.guideIssue = guideIssue }
         .task(id: context) {
             finding = false
             guiding = false
