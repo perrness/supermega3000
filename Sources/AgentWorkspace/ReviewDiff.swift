@@ -13,6 +13,7 @@ struct ReviewDiff: Sendable {
         let stats: ReviewFile.Stats?
         let canExpand: Bool
         let expanded: Bool
+        var sourceReference: String? = nil
 
         var lines: Range<Int> { (header + 1)..<(header + 1 + display.lines.count) }
         var end: Int { lines.upperBound + (message == nil ? 0 : 1) }
@@ -24,7 +25,7 @@ struct ReviewDiff: Sendable {
         func excerpt(_ rows: IndexSet, includeCode: Bool) -> String? {
             var selected = rows.intersection(IndexSet(integersIn: lines))
             selected.shift(startingAt: lines.lowerBound, by: -lines.lowerBound)
-            return display.excerpt(selected, file: file, includeCode: includeCode)
+            return display.excerpt(selected, file: file, includeCode: includeCode, sourceReference: sourceReference)
         }
     }
 
@@ -44,9 +45,10 @@ struct ReviewDiff: Sendable {
 
     init() {}
 
-    init(root: String, file: ReviewFile, source: ReviewPatch.Display) {
+    init(root: String, file: ReviewFile, source: ReviewPatch.Display, reference: String? = nil) {
         sections = [Section(root: root, file: file, header: 0, collapsed: false, display: source,
-            message: source.lines.isEmpty ? "Empty file" : nil, stats: nil, canExpand: false, expanded: false)]
+            message: source.lines.isEmpty ? "Empty file" : nil, stats: nil, canExpand: false, expanded: false,
+            sourceReference: reference)]
         columns = source.lines.lazy.map { $0.displayText.utf8.count }.max() ?? 0
         hunks = source.hunks.map { $0 + 1 }
     }

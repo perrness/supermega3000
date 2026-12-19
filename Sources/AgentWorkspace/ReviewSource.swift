@@ -48,6 +48,16 @@ struct ReviewSource: Sendable {
 
     subscript(side: Side) -> Version? { side == .before ? before : after }
 
+    static func unchangedDisplay(_ lines: [Data]) -> ReviewPatch.Display {
+        ReviewPatch.Display(sourceSide: .after, lines: lines.enumerated().map { index, bytes in
+            .init(old: nil, new: index + 1, text: lineText(bytes), sign: " ")
+        }, hunks: [])
+    }
+
+    private static func lineText(_ bytes: Data) -> String {
+        String(decoding: bytes.last == 10 ? bytes.dropLast() : bytes, as: UTF8.self)
+    }
+
     init(file: ReviewFile, before: Data, after: Data, disk: Data?) throws {
         let left = try ReviewPatch.lines(before)
         let right = try ReviewPatch.lines(disk ?? after)
@@ -83,7 +93,7 @@ struct ReviewSource: Sendable {
             if index.isMultiple(of: 256) { try Task.checkCancellation() }
             let number = index + 1
             let sign = changed.contains(number) ? (side == .before ? "-" : "+") : " "
-            let text = String(decoding: bytes.last == 10 ? bytes.dropLast() : bytes, as: UTF8.self)
+            let text = lineText(bytes)
             rows.append(.init(old: side == .before ? number : nil, new: side == .after ? number : nil,
                 text: text, sign: sign))
             starts.append(offset)
