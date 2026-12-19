@@ -764,6 +764,54 @@ Use **Add to Chat** or **Command-L** to insert only the selected paths and line
 ranges. Use **Copy with Line Numbers** or **Command-C** to copy the selection
 with code. Removed lines keep their original paths and line numbers.
 
+### Read a guided review
+
+1. Choose **Guide**, then **Request Guide**. Edit the prompt, insert it into
+   your agent’s terminal and submit it manually, or use **Copy Prompt** for
+   another agent. This works with local tasks as well as linked issues.
+2. Choose **Import Guide** and paste the JSON response. Read groups in the
+   agent’s suggested order. Reported evidence, hypotheses, tests and
+   questions can be inspected independently.
+3. Open a group or change to jump into the diff. An available code anchor
+   opens the verified original **Before** or **After** source at its first
+   line. **All Files** returns to the regular review and shares its viewed
+   marks. Importing and navigating a guide leave those marks intact.
+
+A request belongs to the current Review visit, task and ordered checkout
+comparisons. Snapshot changes make links stale. Use **Regenerate Guide** for
+the current changes. Missing or unavailable anchors are labeled in the
+guide. Changes the response didn’t assign, including ones left out of a
+size-limited prompt, appear under **Ungrouped**.
+
+The v1 response is a single JSON object of up to 64 KiB. Copy the exact
+`request` UUID from the prompt. Each change ID refers to one path and Git
+status within one checkout comparison. Reference each change at most once
+across groups, with at most 32 groups and 48 total anchors. Anchor ranges
+are inclusive, 1-based original source line numbers. An anchor must refer
+to a change in its own group. Only `version` and `request` are required at
+the top level. Within a group, `title` is required. Unknown fields are ignored.
+
+```json
+{
+  "version": 1,
+  "request": "00000000-0000-0000-0000-000000000000",
+  "overview": "Implementation summary",
+  "before": "Previous behavior",
+  "after": "New behavior",
+  "groups": [{
+    "title": "Behavior to review first",
+    "reason": "Why read it",
+    "risk": "What could break",
+    "changes": ["C1"],
+    "anchors": [{"change": "C1", "side": "after", "start": 4, "end": 7, "label": "Validation"}]
+  }],
+  "evidence": ["Observable facts and their references"],
+  "hypotheses": ["Inferences to verify"],
+  "tests": ["Relevant coverage and any observed results"],
+  "questions": ["Decisions for the reviewer"]
+}
+```
+
 Use the folder-plus button beside **Files changed** to include more
 repositories or saved worktrees. The session stays in its own checkout.
 References include the repository and branch, with full paths for

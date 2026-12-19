@@ -7,6 +7,8 @@ struct ReviewDiffView: View {
     var task: ReviewPrompt.TaskContext?
     let wrap: Bool
     @Binding var finding: Bool
+    var guideLanding: ReviewController.GuideLanding? = nil
+    var guideFileNavigation: UUID? = nil
     @ViewState private var position = ReviewPosition()
     @State private var expandedCheckpoint: UUID?
     @State private var side: ReviewSource.Side?
@@ -90,6 +92,19 @@ struct ReviewDiffView: View {
             controls(diff, source: source)
         }
         .task(id: load) { await loadSource(load) }
+        .task(id: guideFileNavigation) {
+            await Task.yield()
+            guard !Task.isCancelled, guideFileNavigation == controller.browser.navigation,
+                let file = controller.browser.selection
+            else { return }
+            controller.browser.jump(to: file)
+        }
+        .task(id: guideLanding) {
+            guard let guideLanding, controller.browser.navigation == guideLanding.navigation,
+                controller.browser.selection == guideLanding.file
+            else { return }
+            changeMode(guideLanding.side, target: guideLanding.line)
+        }
         .sheet(item: $draft, onDismiss: insertDraft) { draft in
             ReviewPromptEditor(title: draft.intent.rawValue, text: draft.text, chat: draft.chat, isCurrent: draft.isCurrent) { text in
                 var ready = draft
