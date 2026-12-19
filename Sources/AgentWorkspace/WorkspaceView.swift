@@ -109,6 +109,17 @@ struct WorkspaceView: View {
         return nil
     }
 
+    private var reviewIssue: ReviewRequirements.Issue {
+        let task = terminal.task.source
+        if task.isJira {
+            let details = issue == nil ? nil : jira.details
+            return ReviewRequirements.issue(for: task, criteria: details?.criteria?.value,
+                description: details?.description?.value, loaded: details != nil)
+        }
+        let loaded = github.repository == terminal.repository ? github.page?.issues.first { $0.id == task } : nil
+        return ReviewRequirements.issue(for: task, description: loaded?.body, loaded: loaded != nil)
+    }
+
     private var suggestedName: String {
         terminal.task.suggestedName(key: issue?.key ?? githubIssue?.key, title: issue?.summary ?? githubIssue?.title)
     }
@@ -181,7 +192,7 @@ struct WorkspaceView: View {
                         }
                         ReviewView(
                             controller: reviews, context: terminal.reviewContext, terminal: terminal,
-                            chat: showReviewSession ? terminal.reviewChat : nil, task: reviewTask)
+                            chat: showReviewSession ? terminal.reviewChat : nil, task: reviewTask, guideIssue: reviewIssue)
                     }
                 }
             } inspector: { context in

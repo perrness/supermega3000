@@ -57,6 +57,8 @@ final class ReviewController {
     private let checkpointStore: ReviewCheckpointStore
     private(set) var guideRequest: ReviewGuideRequest?
     private(set) var guide: ReviewGuide?
+    var guideIssue: ReviewRequirements.Issue = .none
+    private(set) var requirementDecisions: [String: ReviewRequirements.Decision] = [:]
 
     init(git: ReviewGit = ReviewGit(), pasteboard: NSPasteboard? = nil) {
         self.git = git
@@ -77,6 +79,7 @@ final class ReviewController {
         checkpoints = [:]
         guideRequest = nil
         guide = nil
+        requirementDecisions = [:]
         context = nil
         busy = false
         comparisons = []
@@ -422,26 +425,52 @@ final class ReviewController {
         guideScope != nil && comparisons.contains { $0.snapshot?.files.isEmpty == false }
     }
 
-    func prepareGuide(task: ReviewPrompt.TaskContext? = nil, chat: ReviewChat? = nil) -> ReviewGuideDraft? {
+    func prepareGuide(task: ReviewPrompt.TaskContext? = nil, chat: ReviewChat? = nil,
+        requirements: ReviewRequirements? = nil
+    ) -> ReviewGuideDraft? {
         guard canRequestGuide, let scope = guideScope else { return nil }
-        let request = ReviewGuideRequest(scope: scope, comparisons: comparisons, task: task)
+        let request = ReviewGuideRequest(scope: scope, comparisons: comparisons, task: task, requirements: requirements)
+        guard isCurrentGuideRequest(request) else { return nil }
         return ReviewGuideDraft(request: request, visit: visit, chat: chat, previous: guideRequest?.id)
     }
 
     func activateGuide(_ draft: ReviewGuideDraft) -> Bool {
         guard draft.isCurrent(in: self) else { return false }
         guideRequest = draft.request
+        requirementDecisions = [:]
         return true
     }
 
+    func isCurrentGuideRequest(_ request: ReviewGuideRequest) -> Bool {
+        request.scope == guideScope && hasCurrentRequirements(request)
+    }
+
+    func hasCurrentRequirements(_ request: ReviewGuideRequest) -> Bool {
+        guard let requirements = request.requirements, case .issue(let task) = requirements.origin else { return true }
+        return request.scope.task.source == task && guideIssue == .ready(requirements)
+    }
+
+    func isCurrentRequirementsMapping(_ request: ReviewGuideRequest) -> Bool {
+        request.id == guideRequest?.id && isCurrentGuideRequest(request)
+    }
+
+    func decideRequirement(_ decision: ReviewRequirements.Decision?, criterion: String, request: UUID) {
+        guard let guide, guide.request.id == request, isCurrentRequirementsMapping(guide.request),
+            guide.requirements.contains(where: { $0.id == criterion })
+        else { return }
+        requirementDecisions[criterion] = decision
+    }
+
     func importGuide(_ text: String) async throws {
-        guard let request = guideRequest, request.scope == guideScope else {
-            throw WorkspaceError("The task or comparison changed. Regenerate the guide.")
+        guard let request = guideRequest, isCurrentGuideRequest(request) else {
+            throw WorkspaceError("The task, criteria or comparison changed. Regenerate the guide.")
         }
         let result = try ReviewGuide.decode(text, request: request.id)
         let token = visit
         let candidate = ReviewGuide(request: request, result: result, verified: [])
         let flowSources = Set((result.flows ?? []).flatMap(\.nodes).compactMap(candidate.flowAnchor))
+        let requirementSources = Set(candidate.requirements.flatMap { $0.implementation + $0.tests }
+            .compactMap(candidate.requirementAnchor))
         let offered = Dictionary(uniqueKeysWithValues: request.changes.map { ($0.id, $0) })
         var checks: [String: [UUID: [ReviewGuide.Anchor]]] = [:]
         for entry in candidate.groups {
@@ -453,7 +482,7 @@ final class ReviewController {
             }
         }
         var trackedChecks: [Data: Set<ReviewGuide.TrackedAnchor>] = [:]
-        for source in flowSources {
+        for source in flowSources.union(requirementSources) {
             switch source {
             case .tracked(let anchor):
                 trackedChecks[Data(anchor.checkout.utf8), default: []].insert(anchor)
@@ -483,11 +512,13 @@ final class ReviewController {
             read.cancel()
         }
         try Task.checkCancellation()
-        guard token == visit, request.id == guideRequest?.id, request.scope == guideScope else {
-            throw WorkspaceError("The task or comparison changed. Regenerate the guide.")
+        guard token == visit, request.id == guideRequest?.id, isCurrentGuideRequest(request) else {
+            throw WorkspaceError("The task, criteria or comparison changed. Regenerate the guide.")
         }
-        let available = tracked.union(verified.map(ReviewGuide.SourceAnchor.change)).intersection(flowSources)
-        guide = ReviewGuide(request: request, result: result, verified: verified, flowSources: available)
+        let available = tracked.union(verified.map(ReviewGuide.SourceAnchor.change))
+        guide = ReviewGuide(request: request, result: result, verified: verified,
+            flowSources: available.intersection(flowSources), requirementSources: available.intersection(requirementSources))
+        requirementDecisions = [:]
     }
 
     private func guideFile(_ change: ReviewGuideRequest.Change) -> (ReviewSnapshot, ReviewFile)? {
@@ -514,7 +545,12 @@ final class ReviewController {
         let line: Int
     }
 
-    func openGuideAnchor(_ anchor: ReviewGuide.Anchor) -> GuideLanding? {
+    func openGuideAnchor(_ anchor: ReviewGuide.Anchor, criterion: String? = nil) -> GuideLanding? {
+        if let criterion {
+            guard let guide, isCurrentRequirementsMapping(guide.request),
+                guide.hasRequirementSource(.change(anchor), criterion: criterion) else { return nil }
+            return openGuideChangedSource(anchor)
+        }
         guard let guide, guide.groups.contains(where: { $0.anchors.contains(anchor) && guide.isNavigable(anchor, in: $0) })
             || guide.flowSources.contains(.change(anchor))
         else { return nil }
@@ -527,14 +563,17 @@ final class ReviewController {
         return GuideLanding(navigation: browser.navigation, file: file, side: anchor.side.source, line: anchor.start)
     }
 
-    func isCurrentTrackedGuideSource(_ anchor: ReviewGuide.TrackedAnchor, request: UUID) -> Bool {
+    func isCurrentTrackedGuideSource(_ anchor: ReviewGuide.TrackedAnchor, request: UUID, criterion: String? = nil) -> Bool {
         guard let guide, guide.request.id == request, guide.request.scope == guideScope else { return false }
+        if let criterion {
+            return isCurrentRequirementsMapping(guide.request) && guide.hasRequirementSource(.tracked(anchor), criterion: criterion)
+        }
         return guide.flowSources.contains(.tracked(anchor))
     }
 
-    func trackedGuideSource(_ anchor: ReviewGuide.TrackedAnchor, request: UUID) async throws -> ReviewDiff {
+    func trackedGuideSource(_ anchor: ReviewGuide.TrackedAnchor, request: UUID, criterion: String? = nil) async throws -> ReviewDiff {
         let token = visit
-        guard isCurrentTrackedGuideSource(anchor, request: request),
+        guard isCurrentTrackedGuideSource(anchor, request: request, criterion: criterion),
             let snapshot = comparisons.first(where: { $0.id.utf8.elementsEqual(anchor.checkout.utf8) })?.snapshot
         else { throw WorkspaceError.changed }
         let read = Task.detached(priority: .utility) { [git] in try git.guideTrackedSource(anchor, in: snapshot) }
@@ -544,16 +583,16 @@ final class ReviewController {
             read.cancel()
         }
         try Task.checkCancellation()
-        guard token == visit, isCurrentTrackedGuideSource(anchor, request: request) else {
+        guard token == visit, isCurrentTrackedGuideSource(anchor, request: request, criterion: criterion) else {
             throw WorkspaceError.changed
         }
         return source
     }
 
     func copyTrackedGuideLines(
-        _ rows: IndexSet, in diff: ReviewDiff, anchor: ReviewGuide.TrackedAnchor, request: UUID
+        _ rows: IndexSet, in diff: ReviewDiff, anchor: ReviewGuide.TrackedAnchor, request: UUID, criterion: String? = nil
     ) -> Bool {
-        guard isCurrentTrackedGuideSource(anchor, request: request), let section = diff.sections.first,
+        guard isCurrentTrackedGuideSource(anchor, request: request, criterion: criterion), let section = diff.sections.first,
             let text = section.excerpt(rows, includeCode: true)
         else { return false }
         let checkout = ReviewFile.display(anchor.checkout)

@@ -5,6 +5,7 @@ struct ReviewPromptEditor: View {
     @State var text: String
     let chat: ReviewChat?
     let isCurrent: @MainActor () -> Bool
+    var contentError: ((String) -> String?)? = nil
     let insert: (String) -> Void
     let copy: (String) -> Void
 
@@ -14,7 +15,9 @@ struct ReviewPromptEditor: View {
     @State private var checking = false
 
     var body: some View {
-        let valid = ReviewPrompt.accepts(text)
+        let printable = ReviewPrompt.accepts(text)
+        let error = printable ? contentError?(text) : nil
+        let valid = printable && error == nil
         VStack(alignment: .leading, spacing: 12) {
             Text(verbatim: title).font(.headline)
             Text("Edit the prompt before inserting it. Submit it manually in your agent’s terminal.")
@@ -25,9 +28,11 @@ struct ReviewPromptEditor: View {
                 .frame(minHeight: 220)
                 .border(.quaternary)
             HStack {
-                if !valid {
+                if !printable {
                     Text("Use one printable line of up to \(ReviewPrompt.byteLimit) UTF-8 bytes.")
                         .foregroundStyle(.secondary)
+                } else if let error {
+                    Text(verbatim: error).foregroundStyle(.secondary)
                 } else if !isCurrent() {
                     Text("The review selection changed.").foregroundStyle(.secondary)
                 } else if checking {

@@ -5,7 +5,7 @@ struct ReviewGuideView: View {
     let chat: ReviewChat?
     let task: ReviewPrompt.TaskContext?
     let showChange: (String) -> Void
-    let showAnchor: (ReviewGuide.Anchor) -> Void
+    let showAnchor: (ReviewGuide.Anchor, String?) -> Void
 
     @State private var sheet: Sheet?
     @State private var pending: Outgoing?
@@ -14,13 +14,15 @@ struct ReviewGuideView: View {
     private enum Sheet: Identifiable {
         case prompt(ReviewGuideDraft)
         case result
-        case source(ReviewGuide.TrackedAnchor, request: UUID)
+        case source(ReviewGuide.TrackedAnchor, request: UUID, criterion: String?)
+        case manualRequirements
 
         var id: String {
             switch self {
             case .prompt(let draft): draft.request.id.uuidString
             case .result: "result"
             case .source: "source"
+            case .manualRequirements: "manual"
             }
         }
     }
@@ -36,12 +38,20 @@ struct ReviewGuideView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Button(request == nil ? "Request Guide" : "Regenerate Guide", systemImage: "text.bubble") {
-                    guard let draft = controller.prepareGuide(task: task, chat: chat) else { return }
-                    sheet = .prompt(draft)
+                    prepare()
+                }
+                .disabled(!controller.canRequestGuide)
+                Menu("Map Requirements", systemImage: "list.bullet.clipboard") {
+                    if case .ready(let input) = controller.guideIssue {
+                        Button("Use Loaded Issue Criteria") { prepare(input) }
+                    } else {
+                        Text(issueStatus)
+                    }
+                    Button("Enter Criteria…") { sheet = .manualRequirements }
                 }
                 .disabled(!controller.canRequestGuide)
                 Button("Import Guide…", systemImage: "square.and.arrow.down") { sheet = .result }
-                    .disabled(request == nil || request?.scope != current)
+                    .disabled(request.map { !controller.isCurrentGuideRequest($0) } ?? true)
                 Spacer()
             }
             .padding(12)
@@ -58,9 +68,9 @@ struct ReviewGuideView: View {
                     } else {
                         Text(request == nil
                             ? "Request a human reading guide for the current task and changes. Import the agent’s JSON response here."
-                            : request?.scope == current
+                            : request.map(controller.isCurrentGuideRequest) == true
                                 ? "Waiting for a guide. Paste the agent’s JSON response using Import Guide."
-                                : "The task or comparison changed. Regenerate the guide.")
+                                : "The task, issue criteria or comparison changed. Regenerate the guide.")
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -74,15 +84,31 @@ struct ReviewGuideView: View {
                 prompt(draft)
             case .result:
                 ReviewGuideImport(controller: controller)
-            case .source(let anchor, let request):
-                ReviewGuideSourceView(controller: controller, anchor: anchor, request: request)
+            case .source(let anchor, let request, let criterion):
+                ReviewGuideSourceView(controller: controller, anchor: anchor, request: request, criterion: criterion)
+            case .manualRequirements:
+                ReviewManualRequirements { prepare($0) }
             }
         }
     }
 
+    private var issueStatus: String {
+        switch controller.guideIssue {
+        case .none: "No issue linked to this task"
+        case .unavailable: "Issue details unavailable"
+        case .noCriteria: "No explicit criteria found in the loaded issue"
+        case .ready: ""
+        }
+    }
+
+    private func prepare(_ requirements: ReviewRequirements? = nil) {
+        guard let draft = controller.prepareGuide(task: task, chat: chat, requirements: requirements) else { return }
+        sheet = .prompt(draft)
+    }
+
     private func prompt(_ draft: ReviewGuideDraft) -> some View {
         ReviewPromptEditor(title: "Request Guided Review", text: draft.request.prompt, chat: draft.chat,
-            isCurrent: { draft.isCurrent(in: controller) }
+            isCurrent: { draft.isCurrent(in: controller) }, contentError: draft.request.promptContentError
         ) { text in
             pending = Outgoing(text: text, draft: draft)
             sheet = nil
@@ -107,6 +133,9 @@ struct ReviewGuideView: View {
     }
 
     @ViewBuilder private func guideContent(_ guide: ReviewGuide, fresh: Bool) -> some View {
+        if let input = guide.request.requirements {
+            requirementsContent(guide, input: input)
+        }
         passage("Implementation overview", guide.result.overview)
         passage("Before", guide.result.before)
         passage("After", guide.result.after)
@@ -140,7 +169,7 @@ struct ReviewGuideView: View {
                 ForEach(Array(entry.anchors.enumerated()), id: \.offset) { _, anchor in
                     let label = "\(anchor.label) · \(anchor.change) · \(anchor.side.rawValue) \(anchor.start)–\(anchor.end)"
                     if fresh && guide.isNavigable(anchor, in: entry) {
-                        Button { showAnchor(anchor) } label: {
+                        Button { showAnchor(anchor, nil) } label: {
                             Label { Text(verbatim: label) } icon: { Image(systemName: "scope") }
                         }.buttonStyle(.link)
                     } else {
@@ -171,6 +200,76 @@ struct ReviewGuideView: View {
         items("Questions for the reviewer", guide.result.questions)
     }
 
+    @ViewBuilder private func requirementsContent(_ guide: ReviewGuide, input: ReviewRequirements) -> some View {
+        let current = controller.isCurrentRequirementsMapping(guide.request)
+        Text("Requirements evidence").font(.headline)
+        if !current {
+            let label = controller.hasCurrentRequirements(guide.request)
+                ? "Stale mapping. Regenerate for the current comparison."
+                : "Loaded issue criteria changed or are unavailable. Regenerate the mapping."
+            Label(label, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+        }
+        Text("Source links locate code and tests. Test execution and passing results were not verified.")
+            .foregroundStyle(.secondary)
+        if input.omitted {
+            Text("Some criteria exceeded the request limits and were omitted.").foregroundStyle(.orange)
+        }
+        ForEach(guide.requirements) { entry in
+            let decision = current ? controller.requirementDecisions[entry.id] : nil
+            VStack(alignment: .leading, spacing: 6) {
+                Text(verbatim: entry.criterion.text).font(.headline).textSelection(.enabled)
+                Text(verbatim: decision?.rawValue ?? entry.evidence.rawValue).foregroundStyle(.secondary)
+                requirementLinks("Implementation", entry.implementation, entry: entry, guide: guide, current: current)
+                requirementLinks("Test source", entry.tests, entry: entry, guide: guide, current: current)
+                if entry.mapping == nil {
+                    Text("The result omits this criterion.").foregroundStyle(.secondary)
+                }
+                items("Reported gaps", entry.mapping?.gaps)
+                HStack {
+                    Button("Confirm evidence") { decide(.confirmed, entry: entry, guide: guide) }
+                    Button("Flag for follow-up") { decide(.flagged, entry: entry, guide: guide) }
+                    if decision != nil {
+                        Button("Clear decision") { decide(nil, entry: entry, guide: guide) }
+                    }
+                }
+                .disabled(!current)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
+    private func decide(_ decision: ReviewRequirements.Decision?, entry: ReviewGuide.RequirementEntry, guide: ReviewGuide) {
+        controller.decideRequirement(decision, criterion: entry.id, request: guide.request.id)
+    }
+
+    @ViewBuilder private func requirementLinks(
+        _ title: String, _ anchors: [ReviewGuide.SourceAnchor], entry: ReviewGuide.RequirementEntry,
+        guide: ReviewGuide, current: Bool
+    ) -> some View {
+        Text(title).font(.subheadline.weight(.medium))
+        if anchors.isEmpty {
+            Text("No source link").foregroundStyle(.secondary)
+        }
+        ForEach(Array(anchors.enumerated()), id: \.offset) { _, anchor in
+            let label = flowLocation(anchor, guide: guide) ?? "Unknown source"
+            if current && guide.hasRequirementSource(anchor, criterion: entry.id) {
+                Button {
+                    switch anchor {
+                    case .change(let location): showAnchor(location, entry.id)
+                    case .tracked(let location): sheet = .source(location, request: guide.request.id, criterion: entry.id)
+                    }
+                } label: {
+                    Label { Text(verbatim: label) } icon: { Image(systemName: "scope") }
+                        .multilineTextAlignment(.leading)
+                }.buttonStyle(.link)
+            } else {
+                Text(verbatim: label + (current ? " · Source unavailable" : " · Stale source"))
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
     private func flowContent(_ flow: ReviewGuide.Flow, guide: ReviewGuide, fresh: Bool) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(verbatim: flow.title).font(.headline)
@@ -180,8 +279,8 @@ struct ReviewGuideView: View {
                     if fresh, guide.isNavigable(node), let anchor = node.anchor {
                         Button {
                             switch anchor {
-                            case .change(let location): showAnchor(location)
-                            case .tracked(let location): sheet = .source(location, request: guide.request.id)
+                            case .change(let location): showAnchor(location, nil)
+                            case .tracked(let location): sheet = .source(location, request: guide.request.id, criterion: nil)
                             }
                         } label: {
                             Label { Text(verbatim: prefix) } icon: { Image(systemName: "scope") }
@@ -259,10 +358,43 @@ struct ReviewGuideView: View {
     }
 }
 
+private struct ReviewManualRequirements: View {
+    let prepare: (ReviewRequirements) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+
+    var body: some View {
+        let input = ReviewRequirements.manual(text)
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Enter Criteria").font(.headline)
+            Text("Enter one requirement per line.").foregroundStyle(.secondary)
+            TextEditor(text: $text)
+                .accessibilityLabel("Requirements")
+                .frame(minHeight: 180).border(.quaternary)
+            if input?.omitted == true || (input == nil && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                Text("Use up to 24 shorter criteria to fit the guide prompt.").foregroundStyle(.orange)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Prepare Prompt") {
+                    if let input, !input.omitted { prepare(input) }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(input == nil || input?.omitted == true)
+            }
+        }
+        .padding(20)
+        .frame(width: 580)
+    }
+}
+
 private struct ReviewGuideSourceView: View {
     let controller: ReviewController
     let anchor: ReviewGuide.TrackedAnchor
     let request: UUID
+    let criterion: String?
 
     @Environment(\.dismiss) private var dismiss
     @ViewState private var position = ReviewPosition()
@@ -276,7 +408,7 @@ private struct ReviewGuideSourceView: View {
                 Spacer()
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
             }
-            if !controller.isCurrentTrackedGuideSource(anchor, request: request) {
+            if !controller.isCurrentTrackedGuideSource(anchor, request: request, criterion: criterion) {
                 Text("Stale source. Regenerate the guide for the current comparison.")
             } else if let problem {
                 Text(verbatim: problem).foregroundStyle(.secondary)
@@ -284,7 +416,7 @@ private struct ReviewGuideSourceView: View {
                 GeometryReader { space in
                     ReviewCodeTable(controller: controller, diff: diff, navigation: request, landing: landing,
                         position: position, width: space.size.width, wrap: true, copy: { rows in
-                            _ = controller.copyTrackedGuideLines(rows, in: diff, anchor: anchor, request: request)
+                            _ = controller.copyTrackedGuideLines(rows, in: diff, anchor: anchor, request: request, criterion: criterion)
                         }, ask: nil)
                         .overlay { if diff.sections.isEmpty { ProgressView("Verifying source…") } }
                 }
@@ -293,7 +425,7 @@ private struct ReviewGuideSourceView: View {
         .padding(16)
         .frame(minWidth: 500, idealWidth: 720, minHeight: 320, idealHeight: 480)
         .task {
-            do { diff = try await controller.trackedGuideSource(anchor, request: request) }
+            do { diff = try await controller.trackedGuideSource(anchor, request: request, criterion: criterion) }
             catch is CancellationError {}
             catch { problem = (error as? WorkspaceError)?.message ?? "Source could not be verified." }
         }
