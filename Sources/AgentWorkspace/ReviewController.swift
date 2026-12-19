@@ -409,8 +409,39 @@ final class ReviewController {
         }
     }
 
-    func selectionText(_ rows: IndexSet, in diff: ReviewDiff, visit: UUID, includeCode: Bool) -> String? {
-        guard self.visit == visit, browser.diff.id == diff.id, !rows.isEmpty else { return nil }
+    struct SourceRequest: Equatable {
+        let visit: UUID
+        let file: UUID
+    }
+
+    var sourceRequest: SourceRequest? {
+        guard let id = browser.selection, currentFile(id) != nil else { return nil }
+        return SourceRequest(visit: visit, file: id)
+    }
+
+    func source(_ request: SourceRequest) async throws -> ReviewSource {
+        guard request == sourceRequest, let (snapshot, file) = currentFile(request.file)
+        else { throw WorkspaceError.changed }
+        let read = Task.detached { [git] in try git.source(file, in: snapshot) }
+        let result = try await withTaskCancellationHandler {
+            try await read.value
+        } onCancel: {
+            read.cancel()
+        }
+        try Task.checkCancellation()
+        guard request == sourceRequest else { throw WorkspaceError.changed }
+        return result
+    }
+
+    func selectionText(
+        _ rows: IndexSet, in diff: ReviewDiff, visit: UUID, includeCode: Bool, source: SourceRequest? = nil
+    ) -> String? {
+        guard self.visit == visit, !rows.isEmpty else { return nil }
+        if diff.sourceSide != nil {
+            guard let source, source == sourceRequest, diff.sections.first?.file.id == source.file else { return nil }
+        } else {
+            guard browser.diff.id == diff.id else { return nil }
+        }
         var parts = [String]()
         for section in diff.sections where rows.intersects(integersIn: section.lines) {
             guard let comparison = comparisons.first(where: { $0.id == section.root }),
@@ -432,8 +463,9 @@ final class ReviewController {
         return parts.joined(separator: includeCode ? "\n\n" : ", ")
     }
 
-    func copyLines(_ rows: IndexSet, in diff: ReviewDiff, visit: UUID) -> Bool {
-        guard let text = selectionText(rows, in: diff, visit: visit, includeCode: true) else { return false }
+    func copyLines(_ rows: IndexSet, in diff: ReviewDiff, visit: UUID, source: SourceRequest? = nil) -> Bool {
+        guard let text = selectionText(rows, in: diff, visit: visit, includeCode: true, source: source)
+        else { return false }
         let board = pasteboard ?? .general
         board.clearContents()
         guard board.setString(text, forType: .string) else {

@@ -28,11 +28,56 @@ struct ReviewDiff: Sendable {
         }
     }
 
+    struct Anchor {
+        let file: UUID
+        let side: ReviewSource.Side
+        let line: Int
+    }
+
     let id = UUID()
     private(set) var sections: [Section] = []
     private(set) var hunks: [Int] = []
     private(set) var columns = 0
+    var sourceSide: ReviewSource.Side? { sections.first?.display.sourceSide }
     var count: Int { sections.last?.end ?? 0 }
+
+    init() {}
+
+    init(root: String, file: ReviewFile, source: ReviewPatch.Display) {
+        sections = [Section(root: root, file: file, header: 0, collapsed: false, display: source,
+            message: source.lines.isEmpty ? "Empty file" : nil, stats: nil, canExpand: false, expanded: false)]
+        columns = source.lines.lazy.map { $0.displayText.utf8.count }.max() ?? 0
+        hunks = source.hunks.map { $0 + 1 }
+    }
+
+    func anchor(at row: Int, file: UUID, preferring side: ReviewSource.Side) -> Anchor? {
+        guard let section = sections.first(where: { $0.file.id == file }) else { return nil }
+        let start = section.lines.contains(row) ? row : section.lines.lowerBound
+        for row in start..<section.lines.upperBound {
+            guard let line = section.line(at: row) else { continue }
+            if let number = side.number(line) { return Anchor(file: file, side: side, line: number) }
+            let other: ReviewSource.Side = side == .before ? .after : .before
+            if let number = other.number(line) { return Anchor(file: file, side: other, line: number) }
+        }
+        return nil
+    }
+
+    func row(for anchor: Anchor) -> Int? {
+        guard let section = sections.first(where: { $0.file.id == anchor.file }) else { return nil }
+        let side = sourceSide ?? anchor.side
+        var best: Int?
+        var distance = Int.max
+        for (offset, line) in section.display.lines.enumerated() {
+            guard let number = side.number(line) else { continue }
+            let delta = abs(number - anchor.line)
+            if delta < distance {
+                best = section.lines.lowerBound + offset
+                distance = delta
+                if delta == 0 { break }
+            }
+        }
+        return best
+    }
 
     mutating func append(
         root: String, file: ReviewFile, patch: ReviewPatch?, collapsed: Bool, expanded: Bool

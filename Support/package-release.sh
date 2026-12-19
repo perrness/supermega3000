@@ -39,6 +39,10 @@ rsync -a Sources/AgentWorkspace/Resources/ "$bin/GhosttyKit_GhosttyTerminal.bund
     "$scratch"/artifacts/libghostty-spm/libghostty/GhosttyKit.xcframework/macos-*/Headers/Licenses "$contents/Resources/"
 install -m 644 "$scratch/checkouts/DisplayLink/LICENSE" "$contents/Resources/Licenses/DisplayLink.txt"
 install -m 644 "$scratch/checkouts/Yams/LICENSE" "$contents/Resources/Licenses/Yams.txt"
+for parser in tree-sitter tree-sitter-java tree-sitter-kotlin tree-sitter-c-sharp; do
+    install -m 644 "$scratch/checkouts/$parser/LICENSE" "$contents/Resources/Licenses/$parser.txt"
+done
+install -m 644 "$scratch/checkouts/tree-sitter/lib/src/unicode/LICENSE" "$contents/Resources/Licenses/tree-sitter-icu.txt"
 
 /usr/bin/codesign --force --sign - "$contents/MacOS/AgentWorkspaceUpdateInstaller"
 /usr/bin/codesign --force --sign - "$bundle"

@@ -734,6 +734,15 @@ after 30 days, and removes expired entries on the next write. Use **Review
 options → Clear all local review checkpoints** to delete saved versions
 and reset progress.
 
+Use **Before** or **After** to read one verified version of the selected change
+with original line numbers and change markers. **Affected Methods** lists
+changed Java, Kotlin and C# methods and constructors by side. Click a method
+to jump to its change in the diff, or choose **Focus** to read its complete
+source. **Diff** returns to the review with its full-context setting and
+viewed marks intact. If source cannot be verified or a side is absent, Review
+shows the diff. If method parsing is unavailable, you can still read eligible
+source or use the diff.
+
 ### Ask about a selection
 
 1. Click a line, drag over several lines or Shift-click to extend the range.

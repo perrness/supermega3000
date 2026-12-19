@@ -7,6 +7,8 @@ struct ReviewCodeTable: NSViewRepresentable {
     let controller: ReviewController
     let diff: ReviewDiff
     let navigation: UUID
+    var modeNavigation: UUID? = nil
+    var landing: Int? = nil
     let position: ReviewPosition
     let width: CGFloat
     let wrap: Bool
@@ -73,7 +75,7 @@ struct ReviewCodeTable: NSViewRepresentable {
         scroll.drawsBackground = false
         scroll.clipsToBounds = true
         let table = Table()
-        table.setAccessibilityLabel("Code changes, old and new line numbers")
+        table.setAccessibilityLabel("Review code with original line numbers")
         table.headerView = nil
         table.style = .plain
         table.floatsGroupRows = true
@@ -119,6 +121,7 @@ struct ReviewCodeTable: NSViewRepresentable {
         private var pendingScroll = false
         private var scrollTarget: Int?
         private var trackScroll = false
+        private var waitingForPreview: UUID?
 
         init(_ source: ReviewCodeTable) {
             self.source = source
@@ -138,8 +141,20 @@ struct ReviewCodeTable: NSViewRepresentable {
             source = next
             let reload = old.diff.id != next.diff.id || old.wrap != next.wrap
             let resize = old.width != next.width
-            let navigate = old.navigation != next.navigation
-            guard reload || navigate || resize else { return }
+            let modeChanged = old.modeNavigation != next.modeNavigation
+            let navigate = old.navigation != next.navigation || modeChanged
+            let sourceChanged = old.diff.id != next.diff.id && (old.diff.sourceSide != nil || next.diff.sourceSide != nil)
+            let file = next.controller.browser.selection
+            let target = next.diff.sections.first { $0.file.id == file }
+            if modeChanged {
+                waitingForPreview = target?.message == "Loading diff…" && next.landing == nil ? file : nil
+            } else if old.navigation != next.navigation || waitingForPreview != file {
+                waitingForPreview = nil
+            }
+            let landing = modeChanged || sourceChanged || (waitingForPreview != nil && target?.message != "Loading diff…")
+                ? next.landing : nil
+            if landing != nil || target?.message != "Loading diff…" { waitingForPreview = nil }
+            guard reload || navigate || resize || landing != nil else { return }
             updating = true
             defer { updating = false }
 
@@ -160,8 +175,10 @@ struct ReviewCodeTable: NSViewRepresentable {
                     }
                 }
             }
-            let target = next.diff.sections.first { $0.file.id == next.controller.browser.selection }
-            if navigate {
+            if let row = landing {
+                reveal(row, selecting: false)
+                return
+            } else if navigate || sourceChanged {
                 table.deselectAll(nil)
                 if let target { table.scroll(table.rect(ofRow: target.header).origin) }
             } else if let row = next.diff.remap(first, from: old.diff) {
@@ -181,6 +198,13 @@ struct ReviewCodeTable: NSViewRepresentable {
 
         // Keep the intended destination even when there isn't enough content below it to
         // scroll it to the top. Several short changes may share the same viewport.
+        var visibleAnchor: Int? {
+            guard let table = source.position.table else { return nil }
+            let visible = table.visibleRect
+            let content = table.row(at: NSPoint(x: visible.minX, y: visible.minY + ReviewCodeTable.headerHeight))
+            return content >= 0 ? content : table.rows(in: visible).location
+        }
+
         func reveal(_ row: Int, selecting: Bool) {
             guard let table = source.position.table, let section = source.diff.section(at: row) else { return }
             updating = true
@@ -195,7 +219,9 @@ struct ReviewCodeTable: NSViewRepresentable {
             if !selecting || rect.minY < top || rect.maxY > table.visibleRect.maxY {
                 table.scroll(NSPoint(x: 0, y: max(0, rect.minY - ReviewCodeTable.headerHeight)))
             }
-            if section.file.id != source.controller.browser.selection { source.controller.browser.track(section.file.id) }
+            if source.diff.sourceSide == nil, section.file.id != source.controller.browser.selection {
+                source.controller.browser.track(section.file.id)
+            }
             syncPosition(target: row)
         }
 
@@ -271,7 +297,8 @@ struct ReviewCodeTable: NSViewRepresentable {
                 default: label.textColor = .secondaryLabelColor
                 }
             } else {
-                label.attributedStringValue = ReviewCodeStyle.attributed(line, path: section.file.name, font: font)
+                let path = section.display.sourceSide?.path(section.file) ?? section.file.name
+                label.attributedStringValue = ReviewCodeStyle.attributed(line, path: path, font: font)
             }
             return label
         }
@@ -286,7 +313,9 @@ struct ReviewCodeTable: NSViewRepresentable {
             source.position.document = source.diff.id
             source.position.receipt = nil
             if let section = source.diff.section(at: table.selectedRow) {
-                if section.file.id != source.controller.browser.selection { source.controller.browser.track(section.file.id) }
+                if source.diff.sourceSide == nil, section.file.id != source.controller.browser.selection {
+                    source.controller.browser.track(section.file.id)
+                }
                 source.position.hunk = source.diff.hunks.lastIndex { $0 <= table.selectedRow } ?? 0
             }
         }
@@ -305,7 +334,9 @@ struct ReviewCodeTable: NSViewRepresentable {
             Task { @MainActor [weak self] in
                 guard let self, let table = source.position.table else { return }
                 pendingScroll = false
-                guard source.diff.id == source.controller.browser.diff.id else { return }
+                let isDiff = source.diff.sourceSide == nil
+                guard table.coordinator === self,
+                    !isDiff || source.diff.id == source.controller.browser.diff.id else { return }
                 let visible = table.visibleRect
                 table.enumerateAvailableRowViews { view, _ in
                     for case let header as FileHeaderCell in view.subviews { header.align(to: visible) }
@@ -315,12 +346,12 @@ struct ReviewCodeTable: NSViewRepresentable {
                 let first = rows.location
                 let content = table.row(at: NSPoint(x: visible.minX, y: visible.minY + ReviewCodeTable.headerHeight))
                 let anchor = scrollTarget ?? (atEnd ? source.diff.count - 1 : max(first, content))
-                if self.trackScroll, let section = source.diff.section(at: atEnd ? anchor : first),
+                if isDiff, self.trackScroll, let section = source.diff.section(at: atEnd ? anchor : first),
                     section.file.id != source.controller.browser.selection
                 {
                     source.controller.browser.track(section.file.id)
                 }
-                if let viewport = source.controller.browser.viewport, rows.length > 0,
+                if isDiff, let viewport = source.controller.browser.viewport, rows.length > 0,
                     let start = source.diff.sectionIndex(at: first),
                     let end = source.diff.sectionIndex(at: NSMaxRange(rows) - 1),
                     viewport != start..<(end + 1)
@@ -384,50 +415,58 @@ private struct ReviewFileHeader: View {
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
             .help(file.group.explanation)
         HStack(spacing: 8) {
-            Button {
-                controller.browser.toggleFile(file.id)
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: section.collapsed ? "chevron.right" : "chevron.down")
-                        .font(.caption.weight(.semibold)).foregroundStyle(.secondary).frame(width: 12)
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) {
-                            name
-                            status
-                            Spacer(minLength: 0)
-                            if let stats = section.stats { ReviewLineCounts(stats: stats) }
-                        }
-                        VStack(alignment: .leading, spacing: 1) {
-                            name
+            if let side = section.display.sourceSide {
+                Text(verbatim: ReviewFile.display(side.path(file))).font(.callout.monospaced().weight(.medium))
+                    .lineLimit(1).truncationMode(.head)
+                Text(side == .before ? file.beforeReference : file.afterReference)
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Spacer(minLength: 0)
+            } else {
+                Button {
+                    controller.browser.toggleFile(file.id)
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: section.collapsed ? "chevron.right" : "chevron.down")
+                            .font(.caption.weight(.semibold)).foregroundStyle(.secondary).frame(width: 12)
+                        ViewThatFits(in: .horizontal) {
                             HStack(spacing: 8) {
+                                name
                                 status
+                                Spacer(minLength: 0)
                                 if let stats = section.stats { ReviewLineCounts(stats: stats) }
                             }
+                            VStack(alignment: .leading, spacing: 1) {
+                                name
+                                HStack(spacing: 8) {
+                                    status
+                                    if let stats = section.stats { ReviewLineCounts(stats: stats) }
+                                }
+                            }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain).help(path)
-            .accessibilityValue(section.collapsed ? "Collapsed" : "Expanded")
-            if section.canExpand && !section.collapsed {
-                Button("Full context", systemImage: section.expanded
-                    ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
-                ) { controller.browser.toggleContext(file.id) }
-                .help(section.expanded ? "Show changes only" : "Show full context")
-            }
-            Button("File details", systemImage: "info.circle") { details.toggle() }
-                .help("File paths, modes and object IDs")
-                .popover(isPresented: $details) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(verbatim: file.label).bold()
-                        Text(verbatim: "\(file.change) · \(file.group.explanation)")
-                        if let before = file.before { Text(verbatim: "Before  \(before.mode)  \(before.oid)") }
-                        if let after = file.after { Text(verbatim: "After   \(after.mode)  \(after.oid)") }
+                .buttonStyle(.plain).help(path)
+                .accessibilityValue(section.collapsed ? "Collapsed" : "Expanded")
+                if section.canExpand && !section.collapsed {
+                    Button("Full context", systemImage: section.expanded
+                        ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
+                    ) { controller.browser.toggleContext(file.id) }
+                    .help(section.expanded ? "Show changes only" : "Show full context")
+                }
+                Button("File details", systemImage: "info.circle") { details.toggle() }
+                    .help("File paths, modes and object IDs")
+                    .popover(isPresented: $details) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(verbatim: file.label).bold()
+                            Text(verbatim: "\(file.change) · \(file.group.explanation)")
+                            if let before = file.before { Text(verbatim: "Before  \(before.mode)  \(before.oid)") }
+                            if let after = file.after { Text(verbatim: "After   \(after.mode)  \(after.oid)") }
+                        }
+                        .font(.callout.monospaced()).textSelection(.enabled).padding().frame(width: 460)
                     }
-                    .font(.callout.monospaced()).textSelection(.enabled).padding().frame(width: 460)
-                }
+            }
             if controller.browser.changedSinceViewed.contains(file.id) {
                 Text("Changed since viewed").font(.caption).foregroundStyle(.orange)
             }

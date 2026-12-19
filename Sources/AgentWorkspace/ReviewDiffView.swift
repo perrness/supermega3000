@@ -8,11 +8,44 @@ struct ReviewDiffView: View {
     @Binding var finding: Bool
     @ViewState private var position = ReviewPosition()
     @State private var expandedCheckpoint: UUID?
+    @State private var side: ReviewSource.Side?
+    @State private var showMethods = false
+    @State private var loaded: LoadedSource?
+    @State private var failure: SourceFailure?
+    @State private var sourceDocument: ReviewDiff?
+    @State private var focusedMethod: ReviewSource.Method?
+    @State private var diffAnchor: ReviewDiff.Anchor?
+    @State private var sourceAnchor: ReviewDiff.Anchor?
+    @State private var navigation = UUID()
+
+    private struct LoadedSource {
+        let request: ReviewController.SourceRequest
+        let source: ReviewSource
+    }
+
+    private struct SourceFailure {
+        let request: ReviewController.SourceRequest
+        let message: String
+    }
+
+    private struct SourceLoad: Equatable {
+        let request: ReviewController.SourceRequest?
+        let needed: Bool
+    }
 
     var body: some View {
         let browser = controller.browser
-        let diff = browser.diff
+        let request = controller.sourceRequest
+        let current = loaded.flatMap { $0.request == request ? $0 : nil }
+        let diff = side != nil && current != nil ? sourceDocument ?? browser.diff : browser.diff
+        let source = diff.sourceSide == nil ? nil : current?.request
+        let anchor = diff.sourceSide == nil ? diffAnchor : sourceAnchor
+        let load = SourceLoad(request: request, needed: side != nil || showMethods)
         VStack(spacing: 0) {
+            if request != nil {
+                sourceControls(current?.source, problem: failure?.request == request ? failure?.message : nil)
+                Divider()
+            }
             if finding {
                 ReviewFindBar(diff: diff, position: position) { finding = false }
                 Divider()
@@ -32,17 +65,179 @@ struct ReviewDiffView: View {
             }
             GeometryReader { space in
                 ReviewCodeTable(
-                    controller: controller, diff: diff, navigation: browser.navigation, position: position,
+                    controller: controller, diff: diff, navigation: browser.navigation, modeNavigation: navigation,
+                    landing: anchor.flatMap { $0.file == browser.selection ? diff.row(for: $0) : nil },
+                    position: position,
                     width: space.size.width, wrap: wrap,
-                    copy: { copy($0, in: diff) }, ask: chat == nil ? nil : { insert($0, in: diff) })
+                    copy: { copy($0, in: diff, source: source) },
+                    ask: chat == nil ? nil : { insert($0, in: diff, source: source) })
             }
             .clipped()
             Divider()
-            controls(diff)
+            controls(diff, source: source)
+        }
+        .task(id: load) { await loadSource(load) }
+    }
+
+    private func sourceControls(_ source: ReviewSource?, problem: String?) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Picker("Review display", selection: Binding(get: { side }, set: { changeMode($0) })) {
+                    Text("Diff").tag(nil as ReviewSource.Side?)
+                    ForEach(ReviewSource.Side.allCases) { side in
+                        Text(side.rawValue).tag(side as ReviewSource.Side?)
+                    }
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+                Button("Affected Methods", systemImage: "list.bullet.indent") { showMethods.toggle() }
+                    .popover(isPresented: $showMethods, arrowEdge: .bottom) { methodsPanel(source, problem: problem) }
+                if let focusedMethod {
+                    Button("Show whole file", systemImage: "xmark") { changeMode(side) }
+                        .help("Leave \(focusedMethod.name) and show the complete source")
+                }
+                Spacer(minLength: 0)
+            }
+            if let side {
+                if let problem {
+                    Label { Text(verbatim: problem + " Showing diff.") } icon: {
+                        Image(systemName: "info.circle")
+                    }
+                    .foregroundStyle(.secondary)
+                } else if let source, source[side] == nil {
+                    Label("The \(side.rawValue.lowercased()) side is absent. Showing diff.",
+                        systemImage: "info.circle").foregroundStyle(.secondary)
+                } else if source == nil {
+                    ProgressView("Verifying source…").controlSize(.small)
+                }
+            }
+        }
+        .font(.caption).controlSize(.small).padding(.horizontal, 12).padding(.vertical, 7)
+    }
+
+    private func methodsPanel(_ source: ReviewSource?, problem: String?) -> some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 10) {
+                if let source {
+                    ForEach(ReviewSource.Side.allCases) { side in
+                        Text(side.rawValue).font(.headline)
+                        if let version = source[side] {
+                            if let problem = version.methodProblem {
+                                Text(problem).foregroundStyle(.secondary)
+                            } else if version.methods.isEmpty {
+                                Text("No affected methods on this side.").foregroundStyle(.secondary)
+                            } else {
+                                ForEach(version.methods) { method in
+                                    HStack {
+                                        Button {
+                                            jump(to: version.change(in: method), side: side)
+                                        } label: {
+                                            Text(verbatim: "\(method.name) · \(method.lines.lowerBound)–\(method.lines.upperBound)")
+                                                .lineLimit(1).truncationMode(.middle)
+                                        }
+                                        .help("Show the corresponding diff")
+                                        Spacer()
+                                        Button("Focus", systemImage: "scope") {
+                                            changeMode(side, method: method, target: method.lines.lowerBound)
+                                            showMethods = false
+                                        }
+                                        .help("Read the complete method")
+                                    }
+                                    .buttonStyle(.borderless)
+                                }
+                            }
+                        } else {
+                            Text("This side is absent.").foregroundStyle(.secondary)
+                        }
+                    }
+                } else if let problem {
+                    Text(problem).foregroundStyle(.secondary)
+                } else {
+                    ProgressView("Finding affected methods…")
+                }
+            }
+            .padding(12)
+        }
+        .frame(width: 380, height: 260)
+    }
+
+    private func currentAnchor(_ diff: ReviewDiff, side: ReviewSource.Side) -> ReviewDiff.Anchor? {
+        guard let file = controller.browser.selection, let row = position.table?.coordinator?.visibleAnchor
+        else { return nil }
+        return diff.anchor(at: row, file: file, preferring: side)
+    }
+
+    private func changeMode(_ next: ReviewSource.Side?, method: ReviewSource.Method? = nil, target: Int? = nil) {
+        finding = false
+        let browser = controller.browser
+        if let document = sourceDocument, position.document == document.id {
+            sourceAnchor = currentAnchor(document, side: next ?? .after)
+        } else if let next {
+            diffAnchor = currentAnchor(browser.diff, side: next)
+            sourceAnchor = diffAnchor
+        }
+        if let next, let target, let file = browser.selection {
+            sourceAnchor = ReviewDiff.Anchor(file: file, side: next, line: target)
+        } else if let next, let anchor = sourceAnchor, anchor.side != next,
+            let patch = browser.previews[anchor.file]
+        {
+            let rows = (patch.fullFile ?? patch.changes).lines
+            var closest: (line: Int, distance: Int)?
+            for row in rows {
+                guard let from = anchor.side.number(row), let to = next.number(row) else { continue }
+                let distance = abs(from - anchor.line)
+                if distance < (closest?.distance ?? Int.max) {
+                    closest = (to, distance)
+                    if distance == 0 { break }
+                }
+            }
+            if let closest {
+                sourceAnchor = ReviewDiff.Anchor(file: anchor.file, side: next, line: closest.line)
+            }
+        }
+        side = next
+        focusedMethod = method
+        updateSourceDocument()
+        navigation = UUID()
+    }
+
+    private func jump(to line: Int, side: ReviewSource.Side) {
+        guard let file = controller.browser.selection else { return }
+        finding = false
+        diffAnchor = ReviewDiff.Anchor(file: file, side: side, line: line)
+        self.side = nil
+        focusedMethod = nil
+        sourceDocument = nil
+        showMethods = false
+        controller.browser.jump(to: file)
+        navigation = UUID()
+    }
+
+    private func updateSourceDocument() {
+        guard let side, let loaded, loaded.request == controller.sourceRequest,
+            let version = loaded.source[side], let file = controller.browser.current,
+            let root = controller.browser.root
+        else { sourceDocument = nil; return }
+        sourceDocument = ReviewDiff(root: root, file: file, source: version.focus(focusedMethod))
+    }
+
+    private func loadSource(_ load: SourceLoad) async {
+        guard let request = load.request, load.needed, loaded?.request != request else { return }
+        loaded = nil
+        focusedMethod = nil
+        sourceDocument = nil
+        failure = nil
+        do {
+            let source = try await controller.source(request)
+            loaded = LoadedSource(request: request, source: source)
+            updateSourceDocument()
+        } catch {
+            guard !Task.isCancelled, controller.sourceRequest == request else { return }
+            failure = SourceFailure(request: request, message:
+                (error as? WorkspaceError)?.message ?? "Source could not be verified. Refresh and use the diff.")
         }
     }
 
-    private func controls(_ diff: ReviewDiff) -> some View {
+    private func controls(_ diff: ReviewDiff, source: ReviewController.SourceRequest?) -> some View {
         let selection = position.document == diff.id ? position.selection : IndexSet()
         return HStack(spacing: 9) {
             if diff.hunks.count > 1 {
@@ -65,7 +260,7 @@ struct ReviewDiffView: View {
                 }
                 .foregroundStyle(.secondary)
             } else if selection.count < 1000,
-                let reference = controller.selectionText(selection, in: diff, visit: visit, includeCode: false)
+                let reference = controller.selectionText(selection, in: diff, visit: visit, includeCode: false, source: source)
             {
                 Text(verbatim: reference).font(.caption.monospaced())
                     .lineLimit(1).truncationMode(.middle).help(reference)
@@ -73,11 +268,11 @@ struct ReviewDiffView: View {
                 Text("\(selection.count) selected").monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 0)
-            Button("Copy with line numbers", systemImage: "doc.on.doc") { copy(selection, in: diff) }
+            Button("Copy with line numbers", systemImage: "doc.on.doc") { copy(selection, in: diff, source: source) }
                 .labelStyle(.iconOnly).buttonStyle(.borderless).disabled(selection.isEmpty)
                 .help("Copy code with file paths and line numbers (⌘C)")
             if chat != nil {
-                Button("Add to Chat", systemImage: "text.bubble") { insert(selection, in: diff) }
+                Button("Add to Chat", systemImage: "text.bubble") { insert(selection, in: diff, source: source) }
                     .buttonStyle(.borderedProminent).disabled(selection.isEmpty)
                     .workspaceShortcut(ContextShortcut.insertReference)
                     .help("Insert the selected paths and line numbers in the current prompt without submitting (⌘L)")
@@ -92,15 +287,15 @@ struct ReviewDiffView: View {
         }
     }
 
-    private func copy(_ rows: IndexSet, in diff: ReviewDiff) {
-        if controller.copyLines(rows, in: diff, visit: visit) { position.receipt = "Copied" }
+    private func copy(_ rows: IndexSet, in diff: ReviewDiff, source: ReviewController.SourceRequest?) {
+        if controller.copyLines(rows, in: diff, visit: visit, source: source) { position.receipt = "Copied" }
     }
 
-    private func insert(_ rows: IndexSet, in diff: ReviewDiff) {
+    private func insert(_ rows: IndexSet, in diff: ReviewDiff, source: ReviewController.SourceRequest?) {
         guard let chat else { return }
         Task {
             guard controller.context?.sessionID == chat.sessionID,
-                let text = controller.selectionText(rows, in: diff, visit: visit, includeCode: false)
+                let text = controller.selectionText(rows, in: diff, visit: visit, includeCode: false, source: source)
             else { return }
             let added = try? await chat.insert(text)
             guard controller.visit == visit else { return }

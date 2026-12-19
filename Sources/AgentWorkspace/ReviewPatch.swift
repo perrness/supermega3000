@@ -10,12 +10,14 @@ struct ReviewPatch: Sendable {
         let old: Int?
         let new: Int?
         let text: String
+        let sign: String
         let displayText: String
 
-        init(old: Int?, new: Int?, text: String) {
+        init(old: Int?, new: Int?, text: String, sign: String? = nil) {
             self.old = old
             self.new = new
             self.text = text
+            self.sign = sign ?? Self.diffSign(old: old, new: new)
             if text.contains(where: { $0 == "\t" || $0.isNewline }) {
                 displayText = text.replacingOccurrences(of: "\t", with: "    ")
                     .replacingOccurrences(of: "\r", with: "\\r")
@@ -28,7 +30,7 @@ struct ReviewPatch: Sendable {
 
         var isCode: Bool { old != nil || new != nil }
 
-        var sign: String {
+        private static func diffSign(old: Int?, new: Int?) -> String {
             switch (old, new) {
             case (nil, nil): ""
             case (nil, _): "+"
@@ -39,6 +41,7 @@ struct ReviewPatch: Sendable {
     }
 
     struct Display: Sendable {
+        var sourceSide: ReviewSource.Side?
         var lines: [Line] = []
         var hunks: [Int] = []
 
@@ -56,8 +59,8 @@ struct ReviewPatch: Sendable {
             guard !selected.isEmpty else { return nil }
             return selected.rangeView.map { range in
                 let rows = lines[range]
-                let hasOld = rows.contains { $0.new == nil }
-                let hasNew = rows.contains { $0.old == nil }
+                let hasOld = sourceSide.map { $0 == .before } ?? rows.contains { $0.new == nil }
+                let hasNew = sourceSide.map { $0 == .after } ?? rows.contains { $0.old == nil }
                 let mixed = hasOld && hasNew
                 var references: [String] = []
                 func reference(_ name: String, _ side: String, _ numbers: [Int]) {
@@ -100,7 +103,7 @@ struct ReviewPatch: Sendable {
         hasStats = false
     }
 
-    private static func lines(_ data: Data) throws -> [Data] {
+    static func lines(_ data: Data) throws -> [Data] {
         guard data.count <= limit else { throw tooLarge }
         guard let text = String(data: data, encoding: .utf8),
             (try? WorkflowText.check(text, limit: limit, field: "Preview", allowEmpty: true)) != nil
@@ -117,6 +120,10 @@ struct ReviewPatch: Sendable {
         return result
     }
 
+    static func checkLineCount(_ count: Int) throws {
+        guard count <= lineLimit else { throw tooLarge }
+    }
+
     init(_ before: Data, _ after: Data, statsOnly: Bool = false) throws {
         hasStats = true
         guard before != after else {
@@ -125,7 +132,7 @@ struct ReviewPatch: Sendable {
         }
         let left = try Self.lines(before)
         let right = try Self.lines(after)
-        guard left.count + right.count <= Self.lineLimit else { throw Self.tooLarge }
+        try Self.checkLineCount(left.count + right.count)
         var removed = IndexSet()
         var added = IndexSet()
         try Self.compare(left[...], right[...], removed: &removed, added: &added)
