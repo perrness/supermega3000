@@ -799,6 +799,24 @@ are inclusive, 1-based original source line numbers. An anchor must refer
 to a change in its own group. Only `version` and `request` are required at
 the top level. Within a group, `title` is required. Unknown fields are ignored.
 
+Optional **Execution flows** show statically inferred paths from entry points
+to effects. Nodes appear in reading order and can link to changed, new or
+unchanged source. Labeled edges identify branches, asynchronous work, errors,
+external boundaries, dynamic dispatch and unknown destinations. These are
+reading aids based on source evidence and do not trace execution.
+
+Include up to eight flows with 48 nodes and 96 edges total. Each flow has a
+`title`, a `nodes` array and an `edges` array. A node has a `label`, a `kind`
+(`changed`, `new` or `unchanged`) and an optional `anchor`. Nodes in listed
+files use the same change-and-side anchors as groups. New nodes use the
+After side. A node in an unchanged file uses `checkout`, `revision`, `path`, `start` and
+`end` inside its anchor. Use the exact listed checkout, its full flow baseline
+commit (HEAD for local changes or the merge base for branch review), and a
+tracked relative path. Review opens text from that pinned commit. An edge has
+`from` and optional `to` positions (1-based), a `label`, and a `kind` of
+`step`, `branch`, `async`, `error`, `external`, `dynamic` or `unknown`.
+Omit `to` when the destination is unresolved or external.
+
 ```json
 {
   "version": 1,

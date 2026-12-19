@@ -54,7 +54,9 @@ struct ReviewPatch: Sendable {
             return matches
         }
 
-        func excerpt(_ selection: IndexSet, file: ReviewFile, includeCode: Bool = true) -> String? {
+        func excerpt(
+            _ selection: IndexSet, file: ReviewFile, includeCode: Bool = true, sourceReference: String? = nil
+        ) -> String? {
             let selected = selection.filteredIndexSet { lines.indices.contains($0) && lines[$0].isCode }
             guard !selected.isEmpty else { return nil }
             return selected.rangeView.map { range in
@@ -69,10 +71,10 @@ struct ReviewPatch: Sendable {
                     references.append("\(ReviewFile.display(name)):\(span) (\(side))")
                 }
                 if hasOld {
-                    reference(file.oldName ?? file.name, file.beforeReference, rows.compactMap(\.old))
+                    reference(file.oldName ?? file.name, sourceReference ?? file.beforeReference, rows.compactMap(\.old))
                 }
                 if hasNew || !hasOld {
-                    reference(file.name, file.afterReference, rows.compactMap(\.new))
+                    reference(file.name, sourceReference ?? file.afterReference, rows.compactMap(\.new))
                 }
                 let location = references.joined(separator: " → ")
                 guard includeCode else { return location }

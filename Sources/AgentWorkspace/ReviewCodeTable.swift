@@ -457,7 +457,7 @@ private struct ReviewFileHeader: View {
             if let side = section.display.sourceSide {
                 Text(verbatim: ReviewFile.display(side.path(file))).font(.callout.monospaced().weight(.medium))
                     .lineLimit(1).truncationMode(.head)
-                Text(side == .before ? file.beforeReference : file.afterReference)
+                Text(verbatim: section.sourceReference ?? (side == .before ? file.beforeReference : file.afterReference))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 Spacer(minLength: 0)
             } else {

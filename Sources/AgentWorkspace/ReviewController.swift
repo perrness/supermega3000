@@ -441,6 +441,8 @@ final class ReviewController {
         let result = try ReviewGuide.decode(text, request: request.id)
         let token = visit
         let candidate = ReviewGuide(request: request, result: result, verified: [])
+        let flowSources = Set((result.flows ?? []).flatMap(\.nodes).compactMap(candidate.flowAnchor))
+        let offered = Dictionary(uniqueKeysWithValues: request.changes.map { ($0.id, $0) })
         var checks: [String: [UUID: [ReviewGuide.Anchor]]] = [:]
         for entry in candidate.groups {
             let members = Dictionary(uniqueKeysWithValues: entry.changes.map { ($0.id, $0) })
@@ -450,17 +452,32 @@ final class ReviewController {
                 if !valid.isEmpty { checks[change.root, default: [:]][file.id] = valid }
             }
         }
+        var trackedChecks: [Data: Set<ReviewGuide.TrackedAnchor>] = [:]
+        for source in flowSources {
+            switch source {
+            case .tracked(let anchor):
+                trackedChecks[Data(anchor.checkout.utf8), default: []].insert(anchor)
+            case .change(let anchor):
+                guard let change = offered[anchor.change], let (_, file) = guideFile(change),
+                    anchor.start > 0, anchor.end >= anchor.start else { continue }
+                checks[change.root, default: [:]][file.id, default: []].append(anchor)
+            }
+        }
         let snapshots = comparisons.compactMap(\.snapshot)
-        let read = Task.detached(priority: .utility) { [git, checks, snapshots] in
+        let read = Task.detached(priority: .utility) { [git, checks, snapshots, trackedChecks] in
             var verified = Set<ReviewGuide.Anchor>()
+            var tracked = Set<ReviewGuide.SourceAnchor>()
             for snapshot in snapshots {
                 try Task.checkCancellation()
-                let anchors = checks[snapshot.target.checkout.path] ?? [:]
+                let path = snapshot.target.checkout.path
+                let anchors = checks[path] ?? [:]
+                tracked.formUnion(try git.guideTrackedAnchors(trackedChecks[Data(path.utf8)] ?? [], in: snapshot)
+                    .map(ReviewGuide.SourceAnchor.tracked))
                 verified.formUnion(try git.guideAnchors(anchors, in: snapshot))
             }
-            return verified
+            return (verified, tracked)
         }
-        let verified = try await withTaskCancellationHandler {
+        let (verified, tracked) = try await withTaskCancellationHandler {
             try await read.value
         } onCancel: {
             read.cancel()
@@ -469,7 +486,8 @@ final class ReviewController {
         guard token == visit, request.id == guideRequest?.id, request.scope == guideScope else {
             throw WorkspaceError("The task or comparison changed. Regenerate the guide.")
         }
-        guide = ReviewGuide(request: request, result: result, verified: verified)
+        let available = tracked.union(verified.map(ReviewGuide.SourceAnchor.change)).intersection(flowSources)
+        guide = ReviewGuide(request: request, result: result, verified: verified, flowSources: available)
     }
 
     private func guideFile(_ change: ReviewGuideRequest.Change) -> (ReviewSnapshot, ReviewFile)? {
@@ -497,10 +515,49 @@ final class ReviewController {
     }
 
     func openGuideAnchor(_ anchor: ReviewGuide.Anchor) -> GuideLanding? {
-        guard let guide, guide.groups.contains(where: { $0.anchors.contains(anchor) && guide.isNavigable(anchor, in: $0) }),
-            openGuideChange(anchor.change), let file = browser.selection
+        guard let guide, guide.groups.contains(where: { $0.anchors.contains(anchor) && guide.isNavigable(anchor, in: $0) })
+            || guide.flowSources.contains(.change(anchor))
+        else { return nil }
+        return openGuideChangedSource(anchor)
+    }
+
+    func openGuideChangedSource(_ anchor: ReviewGuide.Anchor) -> GuideLanding? {
+        guard guide?.verified.contains(anchor) == true, openGuideChange(anchor.change), let file = browser.selection
         else { return nil }
         return GuideLanding(navigation: browser.navigation, file: file, side: anchor.side.source, line: anchor.start)
+    }
+
+    func isCurrentTrackedGuideSource(_ anchor: ReviewGuide.TrackedAnchor, request: UUID) -> Bool {
+        guard let guide, guide.request.id == request, guide.request.scope == guideScope else { return false }
+        return guide.flowSources.contains(.tracked(anchor))
+    }
+
+    func trackedGuideSource(_ anchor: ReviewGuide.TrackedAnchor, request: UUID) async throws -> ReviewDiff {
+        let token = visit
+        guard isCurrentTrackedGuideSource(anchor, request: request),
+            let snapshot = comparisons.first(where: { $0.id.utf8.elementsEqual(anchor.checkout.utf8) })?.snapshot
+        else { throw WorkspaceError.changed }
+        let read = Task.detached(priority: .utility) { [git] in try git.guideTrackedSource(anchor, in: snapshot) }
+        let source = try await withTaskCancellationHandler {
+            try await read.value
+        } onCancel: {
+            read.cancel()
+        }
+        try Task.checkCancellation()
+        guard token == visit, isCurrentTrackedGuideSource(anchor, request: request) else {
+            throw WorkspaceError.changed
+        }
+        return source
+    }
+
+    func copyTrackedGuideLines(
+        _ rows: IndexSet, in diff: ReviewDiff, anchor: ReviewGuide.TrackedAnchor, request: UUID
+    ) -> Bool {
+        guard isCurrentTrackedGuideSource(anchor, request: request), let section = diff.sections.first,
+            let text = section.excerpt(rows, includeCode: true)
+        else { return false }
+        let checkout = ReviewFile.display(anchor.checkout)
+        return copy("Checkout: \(checkout)\n" + text, failure: "Could not copy the selected lines.")
     }
 
     struct SourceRequest: Equatable {

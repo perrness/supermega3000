@@ -11,6 +11,7 @@ struct ReviewGuideTests {
             {"version":1,"request":"\(request)","futureSection":{"optional":true}}
             """
         #expect(try ReviewGuide.decode(envelope, request: request).groups == nil)
+        #expect(try ReviewGuide.decode(envelope, request: request).flows == nil)
         #expect(throws: WorkspaceError.self) { try ReviewGuide.decode(envelope, request: UUID()) }
         #expect(throws: WorkspaceError.self) {
             try ReviewGuide.decode(envelope.replacingOccurrences(of: "\"version\":1", with: "\"version\":2"),
@@ -19,6 +20,115 @@ struct ReviewGuideTests {
         #expect(throws: WorkspaceError.self) { try ReviewGuide.decode("not JSON", request: request) }
         #expect(throws: WorkspaceError.self) {
             try ReviewGuide.decode(String(repeating: " ", count: ReviewGuide.byteLimit) + envelope, request: request)
+        }
+    }
+
+    @Test func importsFlowsAndOpensOnlyVerifiedChangedAndTrackedSource() async throws {
+        let fixture = try GitFixture()
+        let root = fixture.repository
+        let repo = try LocalRepository(path: root.path)
+        let literal = ":(glob)*.txt"
+        for name in [literal, "before-rename", "deleted"] {
+            try Data("first\nverified line\n".utf8).write(to: root.appendingPathComponent(name))
+        }
+        try Data([0, 1]).write(to: root.appendingPathComponent("binary"))
+        try FileManager.default.createSymbolicLink(atPath: root.appendingPathComponent("link").path,
+            withDestinationPath: literal)
+        try fixture.git("add", "--all")
+        try fixture.git("commit", "-qm", "tracked flow sources")
+        try fixture.git("mv", "before-rename", "after-rename")
+        try fixture.git("rm", "deleted")
+        try Data("entry\ncall\n".utf8).write(to: root.appendingPathComponent("tracked"))
+        try Data("effect\n".utf8).write(to: root.appendingPathComponent("new"))
+
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let review = ReviewController(git: ReviewGit(store: WorkspaceStore(location: fixture.support)), pasteboard: board)
+        await review.open(ReviewContext(task: WorkspaceTask(repository: repo), repository: repo))
+        let draft = try #require(review.prepareGuide())
+        #expect(review.activateGuide(draft))
+        let request = draft.request
+        let snapshot = try #require(review.snapshot)
+        let entry = try #require(request.changes.first { $0.name == "tracked" })
+        let renamed = try #require(request.changes.first { $0.name == "after-rename" })
+        let deleted = try #require(request.changes.first { $0.name == "deleted" })
+        let effect = try #require(request.changes.first { $0.name == "new" })
+        #expect(request.prompt.contains(snapshot.flowRevision))
+
+        func change(_ id: String, kind: String = "changed", side: String = "after") -> [String: Any] {
+            ["label": id, "kind": kind,
+             "anchor": ["change": id, "side": side, "start": 1, "end": 1, "label": "location"]]
+        }
+        func tracked(_ path: String, end: Int = 2, revision: String? = nil, checkout: String? = nil) -> [String: Any] {
+            ["label": path, "kind": "unchanged", "anchor": ["checkout": checkout ?? repo.path,
+                "revision": revision ?? snapshot.flowRevision, "path": path, "start": 2, "end": end]]
+        }
+        let nodes = [change(entry.id), tracked(literal), change(effect.id, kind: "new"),
+            change(renamed.id, side: "before"), change(deleted.id, side: "before"), change(entry.id, kind: "new"),
+            change(entry.id, kind: "unchanged", side: "before"),
+            change(deleted.id), change(entry.id, kind: "new", side: "before"),
+            tracked("before-rename"), tracked("after-rename"), tracked("deleted"), tracked("link"), tracked("binary"),
+            tracked("missing"), tracked("../tracked"), tracked(root.path + "/tracked"), tracked(literal, end: 3),
+            tracked(literal, revision: "HEAD"), tracked(literal, checkout: fixture.root.path),
+            ["label": "Unknown handler", "kind": "unchanged"]]
+        let edges: [[String: Any]] = [
+            ["from": 1, "to": 2, "kind": "branch", "label": "accepted"],
+            ["from": 1, "to": 5, "kind": "error", "label": "throws"],
+            ["from": 2, "to": 3, "kind": "async", "label": "enqueues callback"],
+            ["from": 3, "kind": "external", "label": "sends a notification"],
+            ["from": 1, "kind": "dynamic", "label": "handler selected at runtime"],
+        ]
+        let payload: [String: Any] = ["version": 1, "request": request.id.uuidString,
+            "flows": [["title": "Entry to notification", "nodes": nodes, "edges": edges]]]
+        let json = String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
+        try await review.importGuide(json)
+        let guide = try #require(review.guide)
+        let flow = try #require(guide.result.flows?.first)
+        #expect(flow.edges.map(\.kind) == [.branch, .error, .async, .external, .dynamic])
+        #expect(flow.nodes.map(guide.isNavigable) == Array(repeating: true, count: 7)
+            + Array(repeating: false, count: nodes.count - 7))
+
+        guard case .change(let changed)? = flow.nodes[0].anchor,
+            case .tracked(let unchanged)? = flow.nodes[1].anchor,
+            case .change(let oldPath)? = flow.nodes[3].anchor
+        else { Issue.record("Expected changed and tracked anchors"); return }
+        let landing = try #require(review.openGuideAnchor(changed))
+        #expect(landing.side == .after && landing.line == 1)
+        #expect(review.openGuideAnchor(oldPath)?.side == .before)
+        let originalSelection = review.browser.selection
+        let source = try await review.trackedGuideSource(unchanged, request: request.id)
+        let section = try #require(source.sections.first)
+        let row = try #require(source.row(for: .init(file: section.file.id, side: .after, line: 2, exact: true)))
+        #expect(section.line(at: row)?.text == "verified line")
+        #expect(section.file.name == literal && section.sourceReference == "Commit " + snapshot.flowRevision)
+        #expect(review.browser.selection == originalSelection)
+        let selected = IndexSet(integersIn: (row - 1)...row)
+        #expect(review.copyTrackedGuideLines(selected, in: source, anchor: unchanged, request: request.id))
+        let copied = try #require(board.string(forType: .string))
+        #expect(copied.contains("\(literal):1-2 (Commit \(snapshot.flowRevision))"))
+        #expect(copied.contains("first\n") && copied.contains("verified line\n"))
+
+        try Data("edit after import\n".utf8).write(to: root.appendingPathComponent("tracked"))
+        await #expect(throws: WorkspaceError.self) { try await review.trackedGuideSource(unchanged, request: request.id) }
+        await review.refresh(visit: review.visit)
+        #expect(review.openGuideAnchor(changed) == nil)
+        #expect(!review.copyTrackedGuideLines(selected, in: source, anchor: unchanged, request: request.id))
+        await #expect(throws: WorkspaceError.self) { try await review.importGuide(json) }
+    }
+
+    @Test func rejectsOversizedFlowsAndInvalidEdgePositions() throws {
+        let request = UUID()
+        let node = "{\"label\":\"Entry\",\"kind\":\"changed\"}"
+        let invalidEdge = "{\"from\":1,\"to\":2,\"kind\":\"branch\",\"label\":\"invalid\"}"
+        func json(nodes: String, edges: String) -> String {
+            """
+            {"version":1,"request":"\(request)","flows":[{"title":"Flow","nodes":[\(nodes)],"edges":[\(edges)]}]}
+            """
+        }
+        #expect(throws: WorkspaceError.self) { try ReviewGuide.decode(json(nodes: node, edges: invalidEdge), request: request) }
+        #expect(throws: WorkspaceError.self) {
+            try ReviewGuide.decode(json(nodes: Array(repeating: node, count: 49).joined(separator: ","), edges: ""),
+                request: request)
         }
     }
 

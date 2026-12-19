@@ -90,6 +90,7 @@ struct ReviewSnapshot: Sendable {
 
 
     var complete: Bool { !files.contains { $0.problem != nil } }
+    var flowRevision: String { branch?.mergeBase ?? target.head }
 }
 
 struct ReviewGit: Sendable {
@@ -536,6 +537,58 @@ struct ReviewGit: Sendable {
             throw WorkspaceError("Couldn’t verify the requested comparison. Refresh and regenerate the guide.")
         }
         return verified
+    }
+
+    func guideTrackedAnchors(_ anchors: Set<ReviewGuide.TrackedAnchor>, in snapshot: ReviewSnapshot)
+        throws -> Set<ReviewGuide.TrackedAnchor>
+    {
+        guard !anchors.isEmpty else { return [] }
+        try verify(snapshot.target, branch: snapshot.branch)
+        return try Set(anchors.filter { anchor in
+            try Task.checkCancellation()
+            let source = try? trackedLines(anchor, in: snapshot)
+            try Task.checkCancellation()
+            return source != nil
+        })
+    }
+
+    func guideTrackedSource(_ anchor: ReviewGuide.TrackedAnchor, in snapshot: ReviewSnapshot) throws -> ReviewDiff {
+        try verify(snapshot.target, branch: snapshot.branch)
+        let lines = try trackedLines(anchor, in: snapshot)
+        _ = try guideAnchors([:], in: snapshot)
+        let file = ReviewFile(group: .committed, change: "Unchanged", name: anchor.path)
+        return ReviewDiff(root: anchor.checkout, file: file,
+            source: ReviewSource.unchangedDisplay(lines), reference: "Commit " + anchor.revision)
+    }
+
+    // Look up the immutable tree entry. Never resolve the supplied path on disk.
+    private func trackedLines(_ anchor: ReviewGuide.TrackedAnchor, in snapshot: ReviewSnapshot)
+        throws -> [Data]
+    {
+        let root = snapshot.target.checkout.path
+        let path = Data(anchor.path.utf8)
+        let unavailable = WorkspaceError("Unchanged source could not be verified for this comparison.")
+        guard snapshot.complete, root.utf8.elementsEqual(anchor.checkout.utf8), !snapshot.target.unborn,
+            anchor.revision == snapshot.flowRevision, anchor.start > 0, anchor.end >= anchor.start,
+            !path.contains(0), anchor.path.split(separator: "/", omittingEmptySubsequences: false)
+                .allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
+            !snapshot.files.contains(where: { $0.key.path == path || $0.oldName.map { Data($0.utf8) } == path })
+        else { throw unavailable }
+        let listing = try git.reviewData(["ls-tree", "-z", "--full-tree", anchor.revision, "--", anchor.path], in: root)
+        let entries = try ReviewFile.records(listing)
+        guard entries.count == 1, let entry = entries.first, let tab = entry.firstIndex(of: 9),
+            entry[(tab + 1)...].elementsEqual(path)
+        else { throw unavailable }
+        let fields = String(decoding: entry[..<tab], as: UTF8.self).split(separator: " ")
+        guard fields.count == 3, fields[1] == "blob", let version = try ReviewBlob.parse(mode: fields[0], oid: fields[2]),
+            version.isRegular
+        else { throw unavailable }
+        let bytes = try blob(version, at: root)
+        guard ReviewDisk.blobID(bytes, hashLength: version.oid.count) == version.oid else { throw unavailable }
+        let lines = try ReviewPatch.lines(bytes)
+        try ReviewPatch.checkLineCount(lines.count)
+        guard anchor.end <= lines.count else { throw unavailable }
+        return lines
     }
 
     func checkpoint(_ file: ReviewFile, in snapshot: ReviewSnapshot, scope: ReviewCheckpoint.Scope) throws -> ReviewCheckpoint {
