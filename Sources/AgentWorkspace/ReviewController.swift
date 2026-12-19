@@ -461,6 +461,31 @@ final class ReviewController {
         requirementDecisions[criterion] = decision
     }
 
+    func measureGuideComplexity(_ request: UUID) async throws -> [ReviewComplexity.Checkout] {
+        let token = visit
+        guard let guide, guide.request.id == request, guide.request.scope == guideScope else {
+            throw WorkspaceError.changed
+        }
+        let snapshots = comparisons.compactMap(\.snapshot)
+        let stats = Dictionary(uniqueKeysWithValues: snapshots.flatMap(\.files).compactMap { file in
+            browser.stats(for: file).map { (file.id, $0) }
+        })
+        let read = Task.detached(priority: .utility) { [git] in
+            var budget = ReviewComplexity.Budget()
+            return try snapshots.map { try git.guideComplexity(in: $0, stats: stats, budget: &budget) }
+        }
+        let result = try await withTaskCancellationHandler {
+            try await read.value
+        } onCancel: {
+            read.cancel()
+        }
+        try Task.checkCancellation()
+        guard token == visit, self.guide?.request.id == request, guide.request.scope == guideScope else {
+            throw WorkspaceError.changed
+        }
+        return result
+    }
+
     func importGuide(_ text: String) async throws {
         guard let request = guideRequest, isCurrentGuideRequest(request) else {
             throw WorkspaceError("The task, criteria or comparison changed. Regenerate the guide.")
@@ -482,7 +507,9 @@ final class ReviewController {
             }
         }
         var trackedChecks: [Data: Set<ReviewGuide.TrackedAnchor>] = [:]
-        for source in flowSources.union(requirementSources) {
+        let complexitySources = Set((result.complexity ?? []).flatMap(\.anchors)
+            .filter { request.offered.contains($0.change) })
+        for source in flowSources.union(requirementSources).union(complexitySources.map(ReviewGuide.SourceAnchor.change)) {
             switch source {
             case .tracked(let anchor):
                 trackedChecks[Data(anchor.checkout.utf8), default: []].insert(anchor)
@@ -517,7 +544,8 @@ final class ReviewController {
         }
         let available = tracked.union(verified.map(ReviewGuide.SourceAnchor.change))
         guide = ReviewGuide(request: request, result: result, verified: verified,
-            flowSources: available.intersection(flowSources), requirementSources: available.intersection(requirementSources))
+            flowSources: available.intersection(flowSources), requirementSources: available.intersection(requirementSources),
+            complexitySources: verified.intersection(complexitySources))
         requirementDecisions = [:]
     }
 
@@ -552,7 +580,7 @@ final class ReviewController {
             return openGuideChangedSource(anchor)
         }
         guard let guide, guide.groups.contains(where: { $0.anchors.contains(anchor) && guide.isNavigable(anchor, in: $0) })
-            || guide.flowSources.contains(.change(anchor))
+            || guide.flowSources.contains(.change(anchor)) || guide.complexitySources.contains(anchor)
         else { return nil }
         return openGuideChangedSource(anchor)
     }

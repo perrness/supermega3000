@@ -12,6 +12,7 @@ struct ReviewGuideTests {
             """
         #expect(try ReviewGuide.decode(envelope, request: request).groups == nil)
         #expect(try ReviewGuide.decode(envelope, request: request).flows == nil)
+        #expect(try ReviewGuide.decode(envelope, request: request).complexity == nil)
         #expect(throws: WorkspaceError.self) { try ReviewGuide.decode(envelope, request: UUID()) }
         #expect(throws: WorkspaceError.self) {
             try ReviewGuide.decode(envelope.replacingOccurrences(of: "\"version\":1", with: "\"version\":2"),
@@ -114,6 +115,142 @@ struct ReviewGuideTests {
         #expect(review.openGuideAnchor(changed) == nil)
         #expect(!review.copyTrackedGuideLines(selected, in: source, anchor: unchanged, request: request.id))
         await #expect(throws: WorkspaceError.self) { try await review.importGuide(json) }
+    }
+
+    @Test func measuresVerifiedComplexityAndOpensAdvisoryEvidence() async throws {
+        let fixture = try GitFixture()
+        let root = fixture.repository
+        let repo = try LocalRepository(path: root.path)
+        func write(_ name: String, _ body: String) throws {
+            try Data(body.utf8).write(to: root.appendingPathComponent(name))
+        }
+        try write("Original.java", "class Original { void moved() {} void removed() {} }\n")
+        try write("Gone.java", "class Gone {}\n")
+        try write("Other.kt", "class Other\n")
+        try write("package.json", "{}\n")
+        try fixture.git("add", "--all")
+        try fixture.git("commit", "-qm", "initial declarations")
+        try write("Original.java", "class Original { void inserted() {} }\n")
+        try write("Destination.java", "class Destination { void moved() {} }\n")
+        try write("Other.kt", "interface /* retained comment */ Other {\n    fun member()\n}\n")
+        try write("Valid.cs", "interface I { void Run(); } record Item(int Count);\n")
+        try write("Unknown.swift", "struct Unknown {}\n")
+        try write("Broken.cs", "class Broken { void incomplete(\n")
+        try FileManager.default.createSymbolicLink(atPath: root.appendingPathComponent("manifest-link").path,
+            withDestinationPath: "package.json")
+        try fixture.git("rm", "Gone.java")
+        try fixture.git("mv", "package.json", "dependencies.txt")
+        try fixture.git("add", "--all")
+        try write("Destination.java", "class Destination { void moved() { return; } void working() {} }\n")
+
+        let review = ReviewController(git: ReviewGit(store: WorkspaceStore(location: fixture.support)))
+        await review.open(ReviewContext(task: WorkspaceTask(repository: repo), repository: repo))
+        let draft = try #require(review.prepareGuide())
+        #expect(review.activateGuide(draft))
+        let request = draft.request
+        let destination = try #require(request.changes.first { $0.name == "Destination.java" && $0.key.group == .staged })
+        let manifest = try #require(request.changes.first { $0.oldName == "package.json" })
+        let json = """
+            {"version":1,"request":"\(request.id)","complexity":[
+              {"observation":"Check the relocation","impact":"The call site may need to change","anchors":[
+                {"change":"\(destination.id)","side":"after","start":1,"end":1,"label":"Destination"},
+                {"change":"\(destination.id)","side":"after","start":2,"end":2,"label":"Missing line"},
+                {"change":"unknown","side":"after","start":1,"end":1,"label":"Missing change"}]}]}
+            """
+        try await review.importGuide(json)
+        let guide = try #require(review.guide)
+        let observation = try #require(guide.result.complexity?.first)
+        #expect(guide.complexitySources == [observation.anchors[0]])
+        #expect(review.openGuideAnchor(observation.anchors[0])?.line == 1)
+        #expect(review.openGuideAnchor(observation.anchors[1]) == nil)
+        #expect(review.openGuideAnchor(observation.anchors[2]) == nil)
+
+        let complexity = try await review.measureGuideComplexity(request.id)
+        let checkout = try #require(complexity.first)
+        #expect(checkout.id == repo.path)
+        let staged = try #require(checkout.groups.first { $0.id == .staged })
+        #expect(staged.lines == .init(added: 9, removed: 3))
+        #expect(staged.linesUnavailable == 0)
+        #expect(staged.declarationsAnalyzed == 5)
+        #expect(staged.declarationsUnavailable == 4)
+        #expect(staged.added == [.type: 2, .interface: 2, .method: 3])
+        #expect(staged.removed == [.type: 2, .method: 1])
+        #expect(staged.manifests == [manifest.key])
+        #expect(review.openGuideChange(manifest.id))
+        let unstaged = try #require(checkout.groups.first { $0.id == .unstaged })
+        #expect(unstaged.lines == .init(added: 1, removed: 1))
+        #expect(unstaged.added == [.method: 1])
+        #expect(unstaged.removed.isEmpty)
+
+        try write("Destination.java", "class Destination {}\n")
+        await #expect(throws: WorkspaceError.self) { try await review.measureGuideComplexity(request.id) }
+        await review.refresh(visit: review.visit)
+        #expect(review.openGuideAnchor(observation.anchors[0]) == nil)
+        #expect(!review.openGuideChange(manifest.id))
+        await #expect(throws: WorkspaceError.self) { try await review.measureGuideComplexity(request.id) }
+    }
+
+    @Test(arguments: [false, true])
+    func matchesMovedOverloadBeforeEditedOverload(movedFirst: Bool) throws {
+        let moved = "void run(int value) { movedBody(); }"
+        let edited = "void run() { oldBody(); }"
+        let order = movedFirst ? [moved, edited] : [edited, moved]
+        let before = "class Source { \(order.joined(separator: " ")) }"
+        let after = "class Source { void run() { newBody(); } }"
+        let destination = "class Destination { \(moved) }"
+        func inventory(_ source: String) throws -> [ReviewComplexity.Declaration] {
+            try ReviewMethodParser.inventory(Data(source.utf8), path: "Source.java")
+        }
+        var group = ReviewComplexity.Group(id: .committed)
+        ReviewComplexity.count([
+            .init(before: try inventory(before), after: try inventory(after)),
+            .init(before: [], after: try inventory(destination)),
+        ], in: &group)
+        #expect(group.added == [.type: 1])
+        #expect(group.removed.isEmpty)
+    }
+
+    @Test func matchingBodiesInOtherClassesDoNotTurnEditsIntoMoves() throws {
+        func source(_ name: String, _ version: Int) throws -> [ReviewComplexity.Declaration] {
+            let text = "class \(name) { int version() { return \(version); } }"
+            return try ReviewMethodParser.inventory(Data(text.utf8), path: name + ".java")
+        }
+        var group = ReviewComplexity.Group(id: .committed)
+        ReviewComplexity.count([
+            .init(before: try source("A", 1), after: try source("A", 2)),
+            .init(before: try source("B", 2), after: try source("B", 3)),
+        ], in: &group)
+        #expect(group.added.isEmpty && group.removed.isEmpty)
+    }
+
+    @Test func measuresChangedOperatorsAndAnnotationElements() throws {
+        func changes(_ before: String, _ after: String, path: String) throws -> ReviewComplexity.Group {
+            let left = try ReviewMethodParser.inventory(Data(before.utf8), path: path)
+            let right = try ReviewMethodParser.inventory(Data(after.utf8), path: path)
+            var group = ReviewComplexity.Group(id: .staged)
+            ReviewComplexity.count([.init(before: left, after: right)], in: &group)
+            return group
+        }
+
+        let plus = "class Number { public static Number operator +(Number left, Number right) => left; }"
+        let minus = plus.replacingOccurrences(of: "operator +", with: "operator -")
+        let bodyEdit = plus.replacingOccurrences(of: "=> left", with: "=> right")
+        let body = try changes(plus, bodyEdit, path: "Number.cs")
+        #expect(body.added.isEmpty && body.removed.isEmpty)
+        let replacement = try changes(plus, minus, path: "Number.cs")
+        #expect(replacement.added == [.method: 1] && replacement.removed == [.method: 1])
+
+        let conversion = "class Number { public static explicit operator int(Number value) => 1; }"
+        let target = try changes(conversion, conversion.replacingOccurrences(of: "operator int", with: "operator long"),
+            path: "Number.cs")
+        #expect(target.added == [.method: 1] && target.removed == [.method: 1])
+
+        let annotation = "@interface Flag { String value(); }"
+        let empty = "@interface Flag {}"
+        let added = try changes(empty, annotation, path: "Flag.java")
+        let removed = try changes(annotation, empty, path: "Flag.java")
+        #expect(added.added == [.method: 1] && added.removed.isEmpty)
+        #expect(removed.added.isEmpty && removed.removed == [.method: 1])
     }
 
     @Test func rejectsOversizedFlowsAndInvalidEdgePositions() throws {
@@ -240,6 +377,28 @@ struct ReviewGuideTests {
         let guide = ReviewGuide(request: request, result: result, verified: [])
         #expect(guide.groups.first?.changes.isEmpty == true)
         #expect(guide.ungrouped.map(\.id).contains(tail.id))
+    }
+
+    @Test func complexityAndLargeRequirementsFitTheGuidePrompt() throws {
+        let fixture = try GitFixture()
+        let repo = try LocalRepository(path: fixture.repository.path)
+        let task = WorkspaceTask(repository: repo)
+        let checkout = ReviewCheckout(task: task, repository: repo, managed: nil)
+        let file = ReviewFile(group: .untracked, change: "Added", name: "Source.java")
+        let snapshot = ReviewSnapshot(target: ReviewTarget(checkout: checkout, branch: "main", head: "123"),
+            files: [file], digest: "test")
+        let comparisons = [ReviewComparison(checkout: checkout, snapshot: snapshot)]
+        let scope = try #require(ReviewGuideRequest.Scope(task: task, comparisons: comparisons))
+        let criteria = (1...24).map { "Criterion \($0) " + String(repeating: "x", count: 123) }.joined(separator: "\n")
+        let requirements = try #require(ReviewRequirements.manual(criteria))
+        #expect(requirements.criteria.count == 24)
+        let context = ReviewPrompt.TaskContext(task: task, reference: String(repeating: "r", count: 180),
+            title: String(repeating: "t", count: 380), description: String(repeating: "d", count: 1220))
+        let request = ReviewGuideRequest(scope: scope, comparisons: comparisons, task: context, requirements: requirements)
+        #expect(ReviewPrompt.accepts(request.prompt))
+        #expect(request.offered == ["C1"])
+        #expect(request.prompt.contains("R24"))
+        #expect(request.prompt.contains("\"complexity\""))
     }
 
     @Test func regenerateKeepsPriorRequestUntilCapturedChatAcceptsPrompt() async throws {

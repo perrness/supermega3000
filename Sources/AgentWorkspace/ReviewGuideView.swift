@@ -141,6 +141,9 @@ struct ReviewGuideView: View {
         passage("After", guide.result.after)
         items("Reported evidence", guide.result.evidence)
         items("AI hypotheses", guide.result.hypotheses)
+        ReviewGuideComplexityView(controller: controller, guide: guide, fresh: fresh,
+            showChange: showChange, showAnchor: { showAnchor($0, nil) })
+            .id(guide.request.id)
         if let flows = guide.result.flows, !flows.isEmpty {
             Text("Execution flows").font(.headline)
             Text("The guide infers node classifications and edges from source. Dynamic and unknown edges need verification.")
@@ -353,6 +356,130 @@ struct ReviewGuideView: View {
             Text(verbatim: location).font(.caption).foregroundStyle(.secondary)
             if let problem = change.problem {
                 Text(verbatim: problem).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+private struct ReviewGuideComplexityView: View {
+    let controller: ReviewController
+    let guide: ReviewGuide
+    let fresh: Bool
+    let showChange: (String) -> Void
+    let showAnchor: (ReviewGuide.Anchor) -> Void
+
+    @State private var measurement: [ReviewComplexity.Checkout]?
+    @State private var attempt: UUID?
+    @State private var measuring = false
+    @State private var failed = false
+
+    var body: some View {
+        DisclosureGroup("Complexity") {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Measured change size").font(.headline)
+                if !fresh {
+                    Text("Stale analysis. Regenerate the guide for the current comparison.").foregroundStyle(.orange)
+                } else if let measurement {
+                    measured(measurement)
+                } else if measuring {
+                    ProgressView("Measuring changes…").controlSize(.small)
+                } else {
+                    if failed {
+                        Text("The comparison could not be verified. Refresh Review and try again.")
+                            .foregroundStyle(.orange)
+                    } else {
+                        Text("Local measurements are optional.").foregroundStyle(.secondary)
+                    }
+                    Button("Measure Changes") {
+                        measuring = true
+                        failed = false
+                        attempt = UUID()
+                    }
+                }
+                if let observations = guide.result.complexity, !observations.isEmpty {
+                    Text("Advisory AI observations").font(.headline)
+                    ForEach(Array(observations.enumerated()), id: \.offset) { _, item in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(verbatim: item.observation).textSelection(.enabled)
+                            Text(verbatim: item.impact).foregroundStyle(.secondary).textSelection(.enabled)
+                            ForEach(Array(item.anchors.enumerated()), id: \.offset) { _, anchor in
+                                let label = "\(anchor.label) · \(anchor.change) · \(anchor.side.rawValue) \(anchor.start)–\(anchor.end)"
+                                if fresh && guide.complexitySources.contains(anchor) {
+                                    Button { showAnchor(anchor) } label: {
+                                        Label { Text(verbatim: label) } icon: { Image(systemName: "scope") }
+                                    }.buttonStyle(.link)
+                                } else {
+                                    Text(verbatim: label + (fresh ? " · Source unavailable" : " · Stale source"))
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.vertical, 6)
+        }
+        .task(id: attempt) {
+            guard attempt != nil else { return }
+            defer { measuring = false }
+            do {
+                measurement = try await controller.measureGuideComplexity(guide.request.id)
+            } catch is CancellationError {
+            } catch {
+                failed = true
+            }
+        }
+    }
+
+    private func measured(_ result: [ReviewComplexity.Checkout]) -> some View {
+        let changes = Dictionary(grouping: guide.request.changes, by: \.root).mapValues { files in
+            Dictionary(uniqueKeysWithValues: files.map { ($0.key, $0) })
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            ForEach(result) { checkout in
+                Text(verbatim: ReviewFile.display(checkout.id)).font(.subheadline.weight(.medium))
+                ForEach(checkout.groups) { group in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(group.id.rawValue).font(.subheadline)
+                        if group.linesUnavailable > 0 && group.linesUnavailable == group.declarationsAnalyzed + group.declarationsUnavailable {
+                            Text("Line totals unavailable").foregroundStyle(.secondary)
+                        } else {
+                            HStack {
+                                Text(group.linesUnavailable == 0 ? "Lines" : "Known lines")
+                                ReviewLineCounts(stats: group.lines)
+                            }
+                        }
+                        if group.linesUnavailable > 0 {
+                            Text("Line totals missing for \(group.linesUnavailable) files").foregroundStyle(.secondary)
+                        }
+                        if group.declarationsAnalyzed == 0 {
+                            Text("Declaration counts unavailable").foregroundStyle(.secondary)
+                        } else {
+                            ForEach(ReviewComplexity.Kind.allCases, id: \.self) { kind in
+                                HStack {
+                                    Text(kind.rawValue)
+                                    ReviewLineCounts(stats: .init(added: group.added[kind, default: 0],
+                                        removed: group.removed[kind, default: 0]))
+                                }
+                            }
+                        }
+                        if group.declarationsUnavailable > 0 {
+                            Text("Syntax unavailable for \(group.declarationsUnavailable) files (unsupported, unverified or beyond analysis limits).")
+                                .foregroundStyle(.secondary)
+                        }
+                        if !group.manifests.isEmpty {
+                            Text("Dependency manifests").font(.subheadline)
+                            ForEach(group.manifests, id: \.self) { key in
+                                if let change = changes[checkout.id]?[key] {
+                                    Button { showChange(change.id) } label: {
+                                        Text(verbatim: change.label)
+                                    }.buttonStyle(.link)
+                                }
+                            }
+                        }
+                    }
+                    .padding(.leading, 8)
+                }
             }
         }
     }

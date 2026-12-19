@@ -117,9 +117,24 @@ enum ReviewMethodParser {
         let fileExtension: String
         let methods: [ReviewSource.Method]
         let syntax: ReviewStructure.Syntax
+        let inventory: [ReviewComplexity.Declaration]
     }
 
-    static func parse(_ data: Data, path: String, lineStarts: [Int]) throws -> Parsed {
+    static func supports(_ path: String) -> Bool {
+        ["java", "kt", "kts", "cs"].contains((path as NSString).pathExtension.lowercased())
+    }
+
+    static func inventory(_ data: Data, path: String) throws -> [ReviewComplexity.Declaration] {
+        try ReviewPatch.checkLineCount(ReviewPatch.lines(data).count)
+        let parsed = try parse(data, path: path, lineStarts: [], collectInventory: true)
+        if let reason = parsed.syntax.problem { throw WorkspaceError(reason) }
+        return parsed.inventory
+    }
+
+    private static let types: Set<String> = ["class_declaration", "struct_declaration", "record_declaration",
+        "enum_declaration", "delegate_declaration", "object_declaration", "companion_object", "enum_class_declaration"]
+
+    static func parse(_ data: Data, path: String, lineStarts: [Int], collectInventory: Bool = false) throws -> Parsed {
         let language: OpaquePointer?
         let declarations: Set<String>
         let fileExtension = (path as NSString).pathExtension.lowercased()
@@ -188,6 +203,9 @@ enum ReviewMethodParser {
 
         var syntax = ReviewStructure.Syntax(data: data, fileExtension: fileExtension)
         var methods: [ReviewSource.Method] = []
+        var inventory: [ReviewComplexity.Declaration] = []
+        var owners: [(depth: Int, name: Data)] = []
+        var inventoryBytes = 0
         var visited = 0
         var depth = 0
         repeat {
@@ -202,9 +220,37 @@ enum ReviewMethodParser {
                 syntax.record(kind: kind, depth: depth, span: Int(ts_node_start_byte(node))..<Int(ts_node_end_byte(node)),
                     leaf: ts_node_child_count(node) == 0)
             } else { nil }
-            let endByte = declarations.contains(kind) ? ts_node_end_byte(node)
-                : try primaryConstructorEnd(node, kind: kind, fileExtension: fileExtension, deadline: deadline)
-            if let endByte {
+            if collectInventory {
+                while let owner = owners.last, owner.depth >= depth { owners.removeLast() }
+                let category = try inventoryKind(node, kind: kind, fileExtension: fileExtension,
+                    method: declarations.contains(kind), deadline: deadline)
+                if let category {
+                    let start = Int(ts_node_start_byte(node))
+                    let end = Int(ts_node_end_byte(node))
+                    let field: TSNode
+                    switch kind {
+                    case "operator_declaration": field = ts_node_child_by_field_name(node, "operator", 8)
+                    case "conversion_operator_declaration": field = ts_node_child_by_field_name(node, "type", 4)
+                    default: field = ts_node_child_by_field_name(node, "name", 4)
+                    }
+                    guard start < end, end <= data.count, owners.count < 64 else { throw incomplete }
+                    let name: Data
+                    if ts_node_is_null(field) {
+                        name = Data(kind.utf8)
+                    } else {
+                        let first = Int(ts_node_start_byte(field))
+                        let last = Int(ts_node_end_byte(field))
+                        guard first >= start, first < last, last <= end else { throw incomplete }
+                        name = data[first..<last]
+                    }
+                    inventoryBytes += end - start + name.count + owners.reduce(0) { $0 + $1.name.count }
+                    guard inventoryBytes <= 4 * 1024 * 1024 else { throw incomplete }
+                    inventory.append(.init(identity: .init(kind: category, owners: owners.map(\.name), name: name),
+                        content: .init(kind: category, language: fileExtension, bytes: data[start..<end])))
+                    owners.append((depth, name))
+                }
+            } else if let endByte = declarations.contains(kind) ? ts_node_end_byte(node)
+                : try primaryConstructorEnd(node, kind: kind, fileExtension: fileExtension, deadline: deadline) {
                 let start = Int(ts_node_start_byte(node))
                 let end = Int(endByte)
                 guard start < end, end <= data.count else { throw incomplete }
@@ -230,11 +276,45 @@ enum ReviewMethodParser {
                     try Task.checkCancellation()
                     guard ContinuousClock.now < deadline else { throw incomplete }
                     syntax.finish()
-                    return Parsed(fileExtension: fileExtension, methods: methods, syntax: syntax)
+                    return Parsed(fileExtension: fileExtension, methods: methods, syntax: syntax, inventory: inventory)
                 }
                 depth -= 1
             }
         } while true
+    }
+
+    private static func inventoryKind(
+        _ node: TSNode, kind: String, fileExtension: String, method: Bool, deadline: ContinuousClock.Instant
+    ) throws -> ReviewComplexity.Kind? {
+        switch kind {
+        case "interface_declaration", "annotation_type_declaration":
+            return .interface
+        case "annotation_type_element_declaration":
+            return .method
+        case "class_declaration" where fileExtension == "kt" || fileExtension == "kts":
+            var cursor = ts_tree_cursor_new(node)
+            defer { ts_tree_cursor_delete(&cursor) }
+            guard ts_tree_cursor_goto_first_child(&cursor) else { throw incomplete }
+            var visited = 0
+            repeat {
+                if visited.isMultiple(of: 256) {
+                    try Task.checkCancellation()
+                    guard ContinuousClock.now < deadline else { throw incomplete }
+                }
+                visited += 1
+                let child = ts_tree_cursor_current_node(&cursor)
+                if ts_node_is_extra(child) { continue }
+                switch String(cString: ts_node_type(child)) {
+                case "interface": return .interface
+                case "class": return .type
+                default: continue
+                }
+            } while ts_tree_cursor_goto_next_sibling(&cursor)
+            throw incomplete
+        default:
+            if types.contains(kind) { return .type }
+            return method && !kind.contains("constructor") && kind != "destructor_declaration" ? .method : nil
+        }
     }
 
     private static func primaryConstructorEnd(
