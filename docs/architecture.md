@@ -748,11 +748,13 @@ A gap or exit clears live status. Done reflects an explicit CLI stop.
 History survives tab switches and observation gaps and is removed when
 the tab or session closes or the app quits.
 
-The highest-ranked live worker has its own button. The chevron opens a
-list of recent workers and provisional hook notices. A worker choice pins
-the identity in the popover. The terminal keeps its full size and the
-overlay sits below the tab bar without changing terminal focus when reports
-arrive.
+Working and waiting specialists appear as individual buttons in a vertical
+stack. The stack uses compact rows in small panes and scrolls when those
+rows exceed the available space. When work is quiet, the latest specialist
+has a single compact button. The chevron opens a list of recent workers and
+provisional hook notices. A worker choice pins the identity in the popover.
+The terminal keeps its full size and the overlay sits below the tab bar
+without changing terminal focus when reports arrive.
 
 Opening worker output starts a cancellable local reader. Codex rows can
 carry validated child and turn hashes whose combined digest matches the
