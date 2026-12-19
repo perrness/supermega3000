@@ -1244,7 +1244,9 @@ final class TerminalController {
         pane.resize(to: size)
         do {
             let process = try await manager.attachment(to: session)
+            let directAgent = session.program == .shell ? nil : try? await manager.directReviewAgent(in: session)
             guard pane.phase == .connecting else { return }
+            pane.directReviewAgent = directAgent
             try pane.attach(
                 process, size: size,
                 render: { [weak self] bytes in

@@ -311,12 +311,26 @@ final class TerminalDisplay: AppTerminalView, TerminalSurfaceLifecycleDelegate {
     }
 }
 
-// Capture the attachment the button was shown for. A delayed click must never reach a
-// different pane, a reconnected client or a shell. Only a single printable reference is pasted.
+// Keep the intended attachment throughout prompt editing and verify it again before pasting.
 @MainActor
 struct ReviewChat {
     let sessionID: UUID
-    let insert: (String) async throws -> Bool
+    let isAvailable: () async throws -> Bool
+    private let paste: (String, @MainActor () -> Bool) async throws -> Bool
+
+    init(
+        sessionID: UUID, isAvailable: @escaping () async throws -> Bool,
+        paste: @escaping (String, @MainActor () -> Bool) async throws -> Bool
+    ) {
+        self.sessionID = sessionID
+        self.isAvailable = isAvailable
+        self.paste = paste
+    }
+
+    func insert(_ text: String, asPrompt: Bool = false, isCurrent: @MainActor () -> Bool = { true }) async throws -> Bool {
+        guard asPrompt ? ReviewPrompt.accepts(text) : ReviewPrompt.isPrintable(text) else { return false }
+        return try await paste(asPrompt ? text : "[\(text)] ", isCurrent)
+    }
 }
 
 extension TerminalController {
@@ -324,23 +338,41 @@ extension TerminalController {
         guard let session = selected, phase == .attached, operation == nil, reviewContext.checkout != nil
         else { return nil }
         let tab = activeTab(in: session)
-        guard session.program != .shell || tab?.agent != nil else { return nil }
-        return ReviewChat(sessionID: session.id) { [weak self, connectionID, reviewContext] text in
-            guard let self, !text.isEmpty, text.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil
-            else { return false }
-            // The sidebar may be up to one poll behind the actual foreground job.
-            // Check tmux even if the user switched tabs from an external client.
-            if let tab {
-                guard let live = try await self.manager.terminalSnapshot(session),
-                    live.tabs.first(where: \.active) == tab, tab.agent?.isForeground == true
-                else { return false }
-            }
-            guard self.connectionID == connectionID, self.reviewContext == reviewContext,
-                self.selected?.matches(session) == true, self.phase == .attached, self.operation == nil,
-                self.activeTab(in: session) == tab, let display = self.display
-            else { return false }
-            return display.insertReviewReference("[\(text)] ")
+        let directAgent = activePane.directReviewAgent
+        guard tab?.agent?.isForeground == true || directAgent != nil else { return nil }
+
+        @MainActor func destination(
+            _ controller: TerminalController, connection: UUID, context: ReviewContext
+        ) -> TerminalDisplay? {
+            guard !Task.isCancelled, controller.connectionID == connection, controller.reviewContext == context,
+                controller.selected?.matches(session) == true, controller.phase == .attached, controller.operation == nil,
+                controller.activeTab(in: session) == tab, let display = controller.display, !display.isHidden
+            else { return nil }
+            return display
         }
+
+        @MainActor func foreground(in controller: TerminalController) async throws -> Bool {
+            if let tab {
+                let tabs = try await controller.manager.sessionTabs(session)
+                return tabs?.first(where: \.active) == tab && tab.agent?.isForeground == true
+            }
+            guard let directAgent else { return false }
+            let live = try await controller.manager.directReviewAgent(in: session)
+            return directAgent.sameProcess(as: live) && live?.foreground == true
+        }
+
+        return ReviewChat(sessionID: session.id, isAvailable: { [weak self, connectionID, reviewContext] in
+            guard let self, destination(self, connection: connectionID, context: reviewContext) != nil,
+                try await foreground(in: self)
+            else { return false }
+            return destination(self, connection: connectionID, context: reviewContext) != nil
+        }, paste: { [weak self, connectionID, reviewContext] text, isCurrent in
+            guard let self, destination(self, connection: connectionID, context: reviewContext) != nil,
+                try await foreground(in: self),
+                let display = destination(self, connection: connectionID, context: reviewContext), isCurrent()
+            else { return false }
+            return display.insertReviewReference(text)
+        })
     }
 }
 

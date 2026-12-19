@@ -4,6 +4,7 @@ struct ReviewDiffView: View {
     let controller: ReviewController
     let visit: UUID
     let chat: ReviewChat?
+    var task: ReviewPrompt.TaskContext?
     let wrap: Bool
     @Binding var finding: Bool
     @ViewState private var position = ReviewPosition()
@@ -17,6 +18,17 @@ struct ReviewDiffView: View {
     @State private var diffAnchor: ReviewDiff.Anchor?
     @State private var sourceAnchor: ReviewDiff.Anchor?
     @State private var navigation = UUID()
+    @State private var draft: Draft?
+    @State private var pendingInsert: Draft?
+    @State private var promptID: UUID?
+
+    private struct Draft: Identifiable {
+        let id = UUID()
+        let intent: ReviewIntent
+        var text: String
+        var chat: ReviewChat?
+        let isCurrent: @MainActor () -> Bool
+    }
 
     private struct LoadedSource {
         let request: ReviewController.SourceRequest
@@ -70,13 +82,27 @@ struct ReviewDiffView: View {
                     position: position,
                     width: space.size.width, wrap: wrap,
                     copy: { copy($0, in: diff, source: source) },
-                    ask: chat == nil ? nil : { insert($0, in: diff, source: source) })
+                    ask: chat == nil ? nil : { insert($0, in: diff, source: source) },
+                    preparePrompt: { prepare($0, rows: $1, in: diff, source: source) })
             }
             .clipped()
             Divider()
             controls(diff, source: source)
         }
         .task(id: load) { await loadSource(load) }
+        .sheet(item: $draft, onDismiss: insertDraft) { draft in
+            ReviewPromptEditor(title: draft.intent.rawValue, text: draft.text, chat: draft.chat, isCurrent: draft.isCurrent) { text in
+                var ready = draft
+                ready.text = text
+                pendingInsert = ready
+                self.draft = nil
+            } copy: { text in
+                if controller.copyPrompt(text) {
+                    position.receipt = "Copied prompt"
+                    self.draft = nil
+                }
+            }
+        }
     }
 
     private func sourceControls(_ source: ReviewSource?, problem: String?) -> some View {
@@ -271,6 +297,13 @@ struct ReviewDiffView: View {
             Button("Copy with line numbers", systemImage: "doc.on.doc") { copy(selection, in: diff, source: source) }
                 .labelStyle(.iconOnly).buttonStyle(.borderless).disabled(selection.isEmpty)
                 .help("Copy code with file paths and line numbers (⌘C)")
+            Menu("Review Actions", systemImage: "ellipsis.bubble") {
+                ForEach(ReviewIntent.allCases) { intent in
+                    Button(intent.rawValue) { prepare(intent, rows: selection, in: diff, source: source) }
+                }
+            }
+            .fixedSize().disabled(selection.isEmpty)
+            .help("Prepare a prompt about the selection (⇧⌘L)")
             if chat != nil {
                 Button("Add to Chat", systemImage: "text.bubble") { insert(selection, in: diff, source: source) }
                     .buttonStyle(.borderedProminent).disabled(selection.isEmpty)
@@ -291,14 +324,64 @@ struct ReviewDiffView: View {
         if controller.copyLines(rows, in: diff, visit: visit, source: source) { position.receipt = "Copied" }
     }
 
-    private func insert(_ rows: IndexSet, in diff: ReviewDiff, source: ReviewController.SourceRequest?) {
-        guard let chat else { return }
+    private func selectionGuard(
+        _ rows: IndexSet, in diff: ReviewDiff, source: ReviewController.SourceRequest?
+    ) -> @MainActor () -> Bool {
+        let revision = position.selectionRevision
+        let browserNavigation = controller.browser.navigation
+        let modeNavigation = navigation
+        return {
+            !Task.isCancelled && position.selectionRevision == revision
+                && position.table?.selectedRowIndexes == rows
+                && position.table?.reviewDocument == diff.id
+                && controller.browser.navigation == browserNavigation && navigation == modeNavigation
+                && controller.isCurrentSelectionDocument(diff, visit: visit, source: source)
+        }
+    }
+
+    private func prepare(
+        _ intent: ReviewIntent, rows: IndexSet, in diff: ReviewDiff, source: ReviewController.SourceRequest?
+    ) {
+        let isCurrent = selectionGuard(rows, in: diff, source: source)
+        guard isCurrent() else { return }
+        guard let text = controller.selectionPrompt(intent, rows: rows, in: diff, visit: visit, source: source, task: task)
+        else {
+            controller.error = "Couldn’t prepare the selected lines. Try a smaller selection or refresh the comparison."
+            return
+        }
+        let prepared = Draft(intent: intent, text: text, chat: chat, isCurrent: isCurrent)
+        promptID = prepared.id
+        draft = prepared
+    }
+
+    private func insertDraft() {
+        guard let outgoing = pendingInsert else { return }
+        pendingInsert = nil
         Task {
-            guard controller.context?.sessionID == chat.sessionID,
+            guard promptID == outgoing.id, outgoing.isCurrent(), let chat = outgoing.chat,
+                controller.context?.sessionID == chat.sessionID
+            else { return }
+            let added = try? await chat.insert(outgoing.text, asPrompt: true) {
+                promptID == outgoing.id && outgoing.isCurrent()
+            }
+            guard promptID == outgoing.id, outgoing.isCurrent() else { return }
+            if added == true {
+                position.receipt = "Added prompt to chat"
+            } else if draft == nil {
+                draft = Draft(intent: outgoing.intent, text: outgoing.text, chat: nil, isCurrent: outgoing.isCurrent)
+            }
+        }
+    }
+
+    private func insert(_ rows: IndexSet, in diff: ReviewDiff, source: ReviewController.SourceRequest?) {
+        let isCurrent = selectionGuard(rows, in: diff, source: source)
+        guard let chat, isCurrent() else { return }
+        Task {
+            guard isCurrent(), controller.context?.sessionID == chat.sessionID,
                 let text = controller.selectionText(rows, in: diff, visit: visit, includeCode: false, source: source)
             else { return }
-            let added = try? await chat.insert(text)
-            guard controller.visit == visit else { return }
+            let added = try? await chat.insert(text, isCurrent: isCurrent)
+            guard isCurrent() else { return }
             if added == true {
                 position.receipt = "Added to chat"
             } else {
@@ -431,7 +514,10 @@ private struct ReviewFindBar: View {
 
 @MainActor @Observable
 final class ReviewPosition {
-    var selection = IndexSet()
+    var selection = IndexSet() {
+        didSet { if selection != oldValue { selectionRevision = UUID() } }
+    }
+    private(set) var selectionRevision = UUID()
     var document: UUID?
     var hunk = 0
     var receipt: String?

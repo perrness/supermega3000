@@ -433,15 +433,34 @@ final class ReviewController {
         return result
     }
 
+    func isCurrentSelectionDocument(_ diff: ReviewDiff, visit: UUID, source: SourceRequest?) -> Bool {
+        guard self.visit == visit else { return false }
+        if diff.sourceSide != nil {
+            guard let source else { return false }
+            return source == sourceRequest && diff.sections.first?.file.id == source.file
+        }
+        return browser.diff.id == diff.id
+    }
+
+    func selectionPrompt(
+        _ intent: ReviewIntent, rows: IndexSet, in diff: ReviewDiff, visit: UUID,
+        source: SourceRequest?, task: ReviewPrompt.TaskContext?
+    ) -> String? {
+        guard isCurrentSelectionDocument(diff, visit: visit, source: source) else { return nil }
+        let snapshots = Dictionary(uniqueKeysWithValues: comparisons.compactMap { comparison in
+            comparison.problem == nil ? comparison.snapshot.map { (comparison.id, $0) } : nil
+        })
+        let includesTaskCheckout = diff.sections.contains {
+            $0.root == primaryCheckout?.path && rows.intersects(integersIn: $0.lines)
+        }
+        return ReviewPrompt.make(intent, rows: rows, diff: diff, snapshots: snapshots,
+            task: includesTaskCheckout && task?.task == context?.task.source ? task : nil)
+    }
+
     func selectionText(
         _ rows: IndexSet, in diff: ReviewDiff, visit: UUID, includeCode: Bool, source: SourceRequest? = nil
     ) -> String? {
-        guard self.visit == visit, !rows.isEmpty else { return nil }
-        if diff.sourceSide != nil {
-            guard let source, source == sourceRequest, diff.sections.first?.file.id == source.file else { return nil }
-        } else {
-            guard browser.diff.id == diff.id else { return nil }
-        }
+        guard !rows.isEmpty, isCurrentSelectionDocument(diff, visit: visit, source: source) else { return nil }
         var parts = [String]()
         for section in diff.sections where rows.intersects(integersIn: section.lines) {
             guard let comparison = comparisons.first(where: { $0.id == section.root }),
@@ -463,13 +482,22 @@ final class ReviewController {
         return parts.joined(separator: includeCode ? "\n\n" : ", ")
     }
 
+    func copyPrompt(_ text: String) -> Bool {
+        guard ReviewPrompt.accepts(text) else { return false }
+        return copy(text, failure: "Could not copy the prompt.")
+    }
+
     func copyLines(_ rows: IndexSet, in diff: ReviewDiff, visit: UUID, source: SourceRequest? = nil) -> Bool {
         guard let text = selectionText(rows, in: diff, visit: visit, includeCode: true, source: source)
         else { return false }
+        return copy(text, failure: "Could not copy the selected lines.")
+    }
+
+    private func copy(_ text: String, failure: String) -> Bool {
         let board = pasteboard ?? .general
         board.clearContents()
         guard board.setString(text, forType: .string) else {
-            error = "Could not copy the selected lines."
+            error = failure
             return false
         }
         return true

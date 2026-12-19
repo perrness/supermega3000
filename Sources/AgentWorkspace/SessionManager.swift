@@ -397,6 +397,28 @@ actor SessionManager {
         return try TerminalTab.parse(String(result[result.index(after: end)...]), session: live)
     }
 
+    func directReviewAgent(in session: WorkspaceSession) throws -> TerminalProcessScanner.Identity? {
+        guard session.program != .shell,
+            let result = try query(session.socket, WorkspaceSession.query + [";"] + [
+                "list-panes", "-s", "-t", "=workspace:", "-F",
+                "#{window_id}\t#{pane_id}\t#{pane_pid}\t#{pid}\t#{\(TerminalLaunch.directAgentPIDOption)}\t#{pane_start_command}",
+            ]),
+            result.last == "\n", let separator = result.firstIndex(of: "\n"),
+            separator < result.index(before: result.endIndex),
+            let live = WorkspaceSession.parse(socket: session.socket, output: String(result[...separator])),
+            live.matches(session), live.observation == session.observation
+        else { return nil }
+        let pane = result[result.index(after: separator)..<result.index(before: result.endIndex)]
+        let fields = pane.split(separator: "\t", omittingEmptySubsequences: false)
+        guard !pane.contains("\n"), fields.count == 6, fields[0] == "@0", fields[1] == "%0",
+            let pid = Int32(fields[2]), pid > 1, let server = Int32(fields[3]), server > 1,
+            fields[4].isEmpty || Int32(fields[4]) == pid,
+            TerminalLaunch.isDirectAgentCommand(fields[5], in: session),
+            let identity = TerminalProcessScanner.Identity(pid), identity.parent == server
+        else { return nil }
+        return identity
+    }
+
     func terminalSnapshot(_ session: WorkspaceSession) throws -> TerminalSnapshot? {
         guard session.program == .shell, let current = try sessionTabs(session) else { return nil }
         var snapshot = TerminalSnapshot(tabs: current)

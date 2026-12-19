@@ -234,9 +234,9 @@ Markdown description, or open **Issue Details** in a running session.
 The reader shows headings, emphasis, lists, checklists, quotes, code and
 tables. Web links open on click. Images appear as text and the app never
 loads embedded content. **View on GitHub** opens the original in your
-browser. The app keeps issue text in memory and never submits it to an
-agent. Check the suggested Git names before starting because they can
-include words from the title.
+browser. Review Actions can include an excerpt from a linked issue in an
+editable prompt you can insert and submit manually. Check the suggested Git
+names before starting because they can include words from the title.
 
 ## Connect Jira Cloud (optional)
 
@@ -270,7 +270,8 @@ not an authentication scheme for distribution to customers.
    Select an issue to read the formatted description, acceptance criteria
    and newest visible comments. **Load Older Comments** pages back.
    Use **Issue Details** while working in a session or **View in Jira** to
-   open the original. The app never sends issue text to a shell or agent.
+   open the original. Review Actions can include an excerpt from the linked
+   issue in an editable prompt you can insert and submit manually.
 
 From **Jira Account**, choose **Disconnect and Forget** to clear the local
 connection and issue data without stopping sessions. This does not revoke the token at
@@ -746,16 +747,22 @@ source or use the diff.
 ### Ask about a selection
 
 1. Click a line, drag over several lines or Shift-click to extend the range.
-2. With a recognized Codex or Copilot command in the active tab, choose **Add to Chat**
-   or press **Command-L**. The app pastes the selected paths and line
-   ranges at the agent’s cursor and focuses the same terminal. For example,
-   you can follow `[Sources/Editor.swift:42-46 (working tree)]` with
-   “What happens here if the file disappears?” Check that your agent is
-   at its prompt before inserting. The app never presses Return for you.
-3. To copy the code too, use **Command-C** or the copy button. Removed
-   lines reference the original path and line numbers. Mixed selections
-   include both ranges and the diff signs. With no attached foreground
-   agent, use Copy.
+2. Open **Review Actions** from the selection’s context menu or the toolbar.
+   With the code table focused, **Shift-Command-L** opens the selection menu.
+   Choose **Explain**, **Why changed**, **Check for bugs/regressions**,
+   **Show affected callers**, **Show relevant tests**, **Suggest simplification**,
+   or **Request change**.
+3. Review and edit the prompt. It includes checked review locations, selected
+   text within a size limit, and linked issue context when available. The first
+   six actions ask for analysis only. With **Request change**, fill in the
+   requested edit before inserting.
+4. Choose **Insert into Chat** to paste into the verified Codex or Copilot
+   terminal, then submit manually. Use **Copy Prompt** when no eligible agent
+   is available or to copy your draft.
+
+Use **Add to Chat** or **Command-L** to insert only the selected paths and line
+ranges. Use **Copy with Line Numbers** or **Command-C** to copy the selection
+with code. Removed lines keep their original paths and line numbers.
 
 Use the folder-plus button beside **Files changed** to include more
 repositories or saved worktrees. The session stays in its own checkout.

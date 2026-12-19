@@ -214,7 +214,20 @@ struct ReviewSessionTests {
         #expect(try await !chat.insert("\u{1b}"))
         #expect(try Data(contentsOf: input) == prefix)
         #expect(try await chat.insert(reference))
-        let expected = prefix + Data("[\(reference)] ".utf8)
+        let referenced = prefix + Data("[\(reference)] ".utf8)
+        try await wait { (try? Data(contentsOf: input)) == referenced }
+
+        let prompt = "Explain the selection. Respond with analysis only. Source data: [1,2,4,\"let x = 1\"]"
+        #expect(try await chat.isAvailable())
+        var checked = false
+        #expect(try await !chat.insert(prompt, asPrompt: true) {
+            checked = true
+            return false
+        })
+        #expect(checked)
+        #expect(try Data(contentsOf: input) == referenced)
+        #expect(try await chat.insert(prompt, asPrompt: true))
+        let expected = referenced + Data(prompt.utf8)
         try await wait { (try? Data(contentsOf: input)) == expected }
 
         host.rootView = detail(reviewing: true, panel: false)
@@ -230,6 +243,10 @@ struct ReviewSessionTests {
         terminal.detach()
         #expect(terminal.reviewChat == nil)
         #expect(try await !chat.insert(reference))
+        if program == .copilot {
+            // An existing session without a launch pin can still verify its original CLI startup.
+            try tmux.command(session.socket, ["set-option", "-u", "-t", "=workspace:", TerminalLaunch.directAgentPIDOption])
+        }
         terminal.resume(session)
         try await wait { terminal.phase == .attached }
         #expect(terminal.reviewChat != nil && terminal.connectionID != connection)
@@ -248,10 +265,23 @@ struct ReviewSessionTests {
         try await wait { terminal.pane(showing: shell)?.phase == .attached }
         terminal.resume(shell)
         #expect(terminal.reviewChat == nil && agent.phase == .attached)
-        #expect(try await !reconnected.insert(reference))
+        #expect(try await !reconnected.insert(prompt, asPrompt: true))
         terminal.focus(agent)
         #expect(try await reconnected.insert(reference))
         try await wait { (try? Data(contentsOf: input)) == expected + Data("[\(reference)] ".utf8) }
+
+        // Respawning the original pane preserves its IDs, but a new shell must not receive a draft.
+        let replacement = tmux.folder.appendingPathComponent("replacement-input")
+        try tmux.command(session.socket, ["respawn-pane", "-k", "-t", "%0",
+            "/bin/sh", "-c", #"stty raw -echo; exec /bin/cat > "$HOME/replacement-input""#])
+        try await wait { FileManager.default.fileExists(atPath: replacement.path) }
+        #expect(try await !reconnected.isAvailable())
+        #expect(try await !reconnected.insert(prompt, asPrompt: true))
+        terminal.detach()
+        terminal.resume(session)
+        try await wait { terminal.phase == .attached }
+        #expect(terminal.reviewChat == nil)
+        #expect(try Data(contentsOf: replacement).isEmpty)
     }
 
     @Test func shellSessionDoesNotAcceptReviewReferences() async throws {

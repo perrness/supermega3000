@@ -557,7 +557,15 @@ struct ReviewControllerTests {
         let session = WorkspaceSession(id: UUID(), task: task, program: .codex, directory: repository.url, worktreeID: nil)
         let context = ReviewContext(task: task, repository: repository, session: session)
         var inserted: String?
-        let chat = ReviewChat(sessionID: session.id) { text in
+        var waitForSelectionChange = false
+        var pasteGate: CheckedContinuation<Void, Never>?
+        var passedGuard: Bool?
+        let chat = ReviewChat(sessionID: session.id, isAvailable: { true }) { text, isCurrent in
+            if waitForSelectionChange {
+                await withCheckedContinuation { pasteGate = $0 }
+                passedGuard = isCurrent()
+            }
+            guard isCurrent() else { return false }
             inserted = text
             return true
         }
@@ -609,8 +617,32 @@ struct ReviewControllerTests {
         table.selectRowIndexes(IndexSet(integer: 5004), byExtendingSelection: true)
         table.addToChat(nil)
         try await waitUntil { inserted != nil }
-        #expect(inserted == "Values.swift:4999-5000 (working tree), Z.txt:1 (working tree)")
+        #expect(inserted == "[Values.swift:4999-5000 (working tree), Z.txt:1 (working tree)] ")
+        let key = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.command, .shift],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            characters: "L", charactersIgnoringModifiers: "L", isARepeat: false, keyCode: 37))
+        let menu = try #require(table.keyboardSelectionMenu(for: key))
+        #expect(menu.items.filter { !$0.isSeparatorItem }.map(\.title)
+            == ReviewIntent.allCases.map(\.rawValue) + ["Add to Chat", "Copy with Line Numbers"])
+        let prompt = try #require(controller.selectionPrompt(
+            .explain, rows: table.selectedRowIndexes, in: controller.browser.diff,
+            visit: controller.visit, source: nil, task: nil))
+        #expect(prompt.contains("after \"Values.swift\" (working tree)"))
+        #expect(prompt.contains("lines 4999-5000"))
+        #expect(prompt.contains("[2,null,1,\"second file\"]"))
+
         #expect(board.string(forType: .string) == copied)
+        waitForSelectionChange = true
+        inserted = nil
+        table.addToChat(nil)
+        try await waitUntil { pasteGate != nil }
+        let originalRows = table.selectedRowIndexes
+        table.deselectAll(nil)
+        table.selectRowIndexes(originalRows, byExtendingSelection: false)
+        pasteGate?.resume()
+        try await waitUntil { passedGuard != nil }
+        #expect(passedGuard == false && inserted == nil)
         controller.browser.jump(to: controller.browser.matches[0].file.id)
         try await waitUntil { table.visibleRect.minY == 0 }
         #expect(table.selectedRowIndexes.isEmpty)

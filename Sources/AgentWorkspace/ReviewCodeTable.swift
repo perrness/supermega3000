@@ -14,9 +14,35 @@ struct ReviewCodeTable: NSViewRepresentable {
     let wrap: Bool
     let copy: (IndexSet) -> Void
     let ask: ((IndexSet) -> Void)?
+    var preparePrompt: ((ReviewIntent, IndexSet) -> Void)?
 
     final class Table: NSTableView {
         weak var coordinator: Coordinator?
+
+        var reviewDocument: UUID? { coordinator?.source.diff.id }
+
+        @objc private func preparePrompt(_ sender: NSMenuItem) {
+            guard let intent = sender.representedObject as? ReviewIntent else { return }
+            coordinator?.source.preparePrompt?(intent, selectedRowIndexes)
+        }
+
+        func keyboardSelectionMenu(for event: NSEvent) -> NSMenu? {
+            let shortcut = ContextShortcut.reviewActions
+            let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
+            guard modifiers == shortcut.appKitModifiers,
+                event.charactersIgnoringModifiers?.uppercased() == shortcut.appKitKey,
+                window?.firstResponder === self
+            else { return nil }
+            return selectionMenu()
+        }
+
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            guard let menu = keyboardSelectionMenu(for: event) else { return super.performKeyEquivalent(with: event) }
+            let rect = visibleRect.intersection(rect(ofRow: selectedRow))
+            let anchor = rect.isEmpty ? visibleRect : rect
+            menu.popUp(positioning: nil, at: NSPoint(x: anchor.minX + 80, y: anchor.maxY), in: self)
+            return true
+        }
 
         @objc func copy(_ sender: Any?) { coordinator?.source.copy(selectedRowIndexes) }
         @objc func addToChat(_ sender: Any?) { coordinator?.source.ask?(selectedRowIndexes) }
@@ -28,7 +54,20 @@ struct ReviewCodeTable: NSViewRepresentable {
             if !selectedRowIndexes.contains(row) {
                 selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
             }
+            return selectionMenu()
+        }
+
+        func selectionMenu() -> NSMenu? {
+            guard let source = coordinator?.source, !selectedRowIndexes.isEmpty else { return nil }
             let menu = NSMenu()
+            if source.preparePrompt != nil {
+                for intent in ReviewIntent.allCases {
+                    let item = menu.addItem(withTitle: intent.rawValue, action: #selector(preparePrompt(_:)), keyEquivalent: "")
+                    item.target = self
+                    item.representedObject = intent
+                }
+                menu.addItem(.separator())
+            }
             if source.ask != nil {
                 menu.addItem(withTitle: "Add to Chat", action: #selector(addToChat(_:)), keyEquivalent: "l").target = self
             }

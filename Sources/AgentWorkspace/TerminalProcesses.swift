@@ -75,7 +75,7 @@ struct TerminalProcessActivity: Equatable, Sendable {
 }
 
 enum TerminalProcessScanner {
-    private struct Identity: Equatable {
+    struct Identity: Equatable {
         let pid: pid_t
         let parent: pid_t
         let second: UInt64
