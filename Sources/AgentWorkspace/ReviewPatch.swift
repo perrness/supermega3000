@@ -66,10 +66,10 @@ struct ReviewPatch: Sendable {
                     references.append("\(ReviewFile.display(name)):\(span) (\(side))")
                 }
                 if hasOld {
-                    reference(file.oldName ?? file.name, file.group.before, rows.compactMap(\.old))
+                    reference(file.oldName ?? file.name, file.beforeReference, rows.compactMap(\.old))
                 }
                 if hasNew || !hasOld {
-                    reference(file.name, file.group.after, rows.compactMap(\.new))
+                    reference(file.name, file.afterReference, rows.compactMap(\.new))
                 }
                 let location = references.joined(separator: " → ")
                 guard includeCode else { return location }

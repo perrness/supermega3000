@@ -14,6 +14,144 @@ extension ReviewGit {
 }
 
 struct ReviewGitTests {
+    @Test func branchReviewPinsDivergentRemoteBaseAndDetachedHead() async throws {
+        let fixture = try GitFixture()
+        let common = try fixture.git("rev-parse", "HEAD")
+        let tree = try await fixture.create()
+        let reader = ReviewGit(store: WorkspaceStore(location: fixture.support))
+        let checkout = ReviewCheckout(task: tree.task, repository: tree.repository, managed: tree)
+        try Data("topic\n".utf8).write(to: tree.url.appendingPathComponent("tracked"))
+        try fixture.git("mv", "--", ".gitignore", "-renamed", at: tree.url)
+        try fixture.git("commit", "-qam", "topic commit", at: tree.url)
+        try fixture.git("switch", "--detach", at: tree.url)
+        let head = try fixture.git("rev-parse", "HEAD", at: tree.url)
+        try Data("main only\n".utf8).write(to: fixture.repository.appendingPathComponent("base-only"))
+        try fixture.git("add", "base-only")
+        try fixture.git("commit", "-qm", "divergent base")
+        try fixture.git("update-ref", "refs/remotes/upstream/stable", "main")
+        let request = ReviewBranchRequest(ref: Data("refs/remotes/upstream/stable".utf8))
+        #expect(try reader.baseRefs(checkout).contains(request.ref))
+        #expect(try reader.read(checkout).files.isEmpty)
+        let snapshot = try reader.read(checkout, branch: request)
+        #expect(snapshot.target.branch == nil)
+        #expect(snapshot.branch?.head == head && snapshot.branch?.mergeBase == common)
+        #expect(snapshot.files.allSatisfy { $0.group == .committed })
+        #expect(Set(snapshot.files.map(\.name)) == ["tracked", "-renamed"])
+        #expect(snapshot.files.first { $0.name == "-renamed" }?.oldName == ".gitignore")
+        let tracked = try #require(snapshot.files.first { $0.name == "tracked" })
+        let patch = try reader.patch(tracked, in: snapshot)
+        #expect(patch.unified.hasSuffix("-base\n+topic\n"))
+        let reference = patch.changes.excerpt(
+            IndexSet(integersIn: patch.changes.lines.indices), file: tracked, includeCode: false)
+        #expect(reference == "tracked:1 (commit \(common)) → tracked:1 (commit \(head))")
+
+        try fixture.git("commit", "--allow-empty", "-qm", "move base while preserving merge base")
+        try fixture.git("update-ref", "refs/remotes/upstream/stable", "main")
+        #expect(throws: WorkspaceError.changed) { try reader.patch(tracked, in: snapshot) }
+        let moved = try reader.read(checkout, branch: request, reusing: snapshot)
+        #expect(moved.branch?.mergeBase == common && moved.digest != snapshot.digest)
+        #expect(Set(moved.files.map(\.id)).isDisjoint(with: snapshot.files.map(\.id)))
+
+        try fixture.git("commit", "--allow-empty", "-qm", "move HEAD", at: tree.url)
+        #expect(throws: WorkspaceError.changed) { try reader.patches(Set(moved.files.map(\.id)), in: moved) }
+        let nextHead = try reader.read(checkout, branch: request, reusing: moved)
+        #expect(nextHead.branch?.head != moved.branch?.head)
+        #expect(Set(nextHead.files.map(\.id)).isDisjoint(with: moved.files.map(\.id)))
+
+        try fixture.git("update-ref", "-d", "refs/remotes/upstream/stable")
+        let missing = WorkspaceError("Base ref refs/remotes/upstream/stable is unavailable locally. Choose another base.")
+        #expect(throws: missing) { try reader.read(checkout, branch: request) }
+        #expect(throws: missing) { try reader.patches(Set(nextHead.files.map(\.id)), in: nextHead) }
+    }
+
+    @Test func branchWorkingTreeNetsIndexAndDiskAndUsesRealIndexAttributes() throws {
+        let fixture = try GitFixture()
+        func write(_ name: String, _ text: String) throws {
+            try Data(text.utf8).write(to: fixture.repository.appendingPathComponent(name))
+        }
+        try write("legacy", "legacy\r\n")
+        try write("migrated", "legacy index\r\n")
+        try write("rename", "move me\n")
+        try write("delete", "delete me\n")
+        try write("cancel", "base cancellation\n")
+        // Inject a legacy CRLF blob into the base under text=auto by first committing without the rule.
+        try fixture.git("add", "--", "legacy", "migrated", "rename", "delete", "cancel")
+        try write(".gitattributes", "tracked text=auto\nlegacy text=auto\nmigrated text=auto\n")
+        try fixture.git("add", ".gitattributes")
+        try fixture.git("commit", "-qm", "base files")
+        try fixture.git("switch", "-qc", "feature")
+        try write("tracked", "committed\n")
+        try write("cancel", "committed cancellation\n")
+        try fixture.git("commit", "-qam", "topic")
+        try write("tracked", "staged\n")
+        try write("cancel", "staged cancellation\n")
+        try write("temporary", "staged then removed\n")
+        try write("migrated", "new index\n")
+        try fixture.git("add", "--", "tracked", "cancel", "temporary", "migrated")
+        try write("migrated", "new index\r\n")
+        try write("tracked", "final\r\n")
+        try write("cancel", "base cancellation\n")
+        try write("legacy", "working legacy\r\n")
+        try fixture.git("mv", "rename", "renamed")
+        try fixture.git("rm", "delete")
+        try FileManager.default.removeItem(at: fixture.repository.appendingPathComponent("temporary"))
+        try write("extra", "untracked\n")
+        try write("intent", "intent\n")
+        try fixture.git("add", "-N", "intent")
+        let nested = fixture.repository.appendingPathComponent("nested")
+        try fixture.git("init", "-q", nested.path)
+
+        let reader = ReviewGit(store: WorkspaceStore(location: fixture.support))
+        let checkout = try reader.checkout(at: fixture.repository)
+        let request = ReviewBranchRequest(ref: Data("refs/heads/main".utf8), includeWorkingTree: true)
+        let state = try fixture.git("status", "--porcelain=v1")
+        let index = fixture.repository.appendingPathComponent(".git/index")
+        let indexBefore = try Data(contentsOf: index)
+        let snapshot = try reader.read(checkout, branch: request)
+        #expect(!snapshot.complete)
+        #expect(Set(snapshot.files.map(\.name)) == ["tracked", "legacy", "migrated", "renamed", "delete", "extra", "intent", "nested"])
+        let tracked = try #require(snapshot.files.first { $0.name == "tracked" })
+        #expect(tracked.group == .workingTree && tracked.afterReference == "working tree")
+        #expect(try reader.patch(tracked, in: snapshot).unified.hasSuffix("-base\n+final\n"))
+        let legacy = try #require(snapshot.files.first { $0.name == "legacy" })
+        #expect(legacy.disk?.normalizeCRLF == false)
+        let migrated = try #require(snapshot.files.first { $0.name == "migrated" })
+        #expect(migrated.disk?.normalizeCRLF == true)
+        #expect(try reader.patch(migrated, in: snapshot).changes.lines.last?.text == "new index")
+        let rename = try #require(snapshot.files.first { $0.name == "renamed" })
+        #expect(rename.oldName == "rename" && rename.stats == .init(added: 0, removed: 0))
+        let deletion = try #require(snapshot.files.first { $0.name == "delete" })
+        #expect(try reader.patch(deletion, in: snapshot).unified.hasSuffix("-delete me\n"))
+        #expect(snapshot.files.first { $0.name == "extra" }?.group == .untracked)
+        #expect(snapshot.files.first { $0.name == "nested" }?.problem != nil)
+        #expect(try Data(contentsOf: index) == indexBefore)
+        #expect(try fixture.git("status", "--porcelain=v1") == state)
+
+        try write("tracked", "edited after snapshot\n")
+        #expect(throws: WorkspaceError.changed) { try reader.patch(tracked, in: snapshot) }
+        let refreshed = try reader.read(checkout, branch: request, reusing: snapshot)
+        #expect(refreshed.digest != snapshot.digest)
+        #expect(refreshed.files.first { $0.name == "tracked" }?.id != tracked.id)
+        #expect(refreshed.files.first { $0.name == "delete" }?.id == deletion.id)
+    }
+
+    @Test func branchReviewReportsUnbornUnrelatedAndUnsafeCheckouts() throws {
+        let fixture = try GitFixture()
+        let reader = ReviewGit(store: WorkspaceStore(location: fixture.support))
+        let checkout = try reader.checkout(at: fixture.repository)
+        let request = ReviewBranchRequest(ref: Data("refs/heads/main".utf8))
+        try fixture.git("switch", "--orphan", "unrelated")
+        #expect(throws: WorkspaceError("Branch Review requires a commit at HEAD.")) {
+            try reader.read(checkout, branch: request)
+        }
+        try fixture.git("commit", "--allow-empty", "-qm", "unrelated history")
+        #expect(throws: WorkspaceError("The base ref and HEAD have no local common ancestor.")) {
+            try reader.read(checkout, branch: request)
+        }
+        try FileManager.default.moveItem(at: fixture.repository, to: fixture.root.appendingPathComponent("moved"))
+        #expect(throws: WorkspaceError.self) { try reader.read(checkout, branch: request) }
+    }
+
     @Test(arguments: [false, true])
     func readsPinnedExternalCoreWorktreeWithoutChangingConfig(worktreeConfig: Bool) throws {
         let fixture = try GitFixture()

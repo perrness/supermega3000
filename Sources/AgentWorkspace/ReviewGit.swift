@@ -58,11 +58,36 @@ struct ReviewTarget: Sendable {
     }
 }
 
+struct ReviewBranchRequest: Hashable, Sendable {
+    let ref: Data
+    var includeWorkingTree = false
+
+    var name: String { String(decoding: ref, as: UTF8.self) }
+}
+
+struct ReviewBranch: Equatable, Sendable {
+    let request: ReviewBranchRequest
+    let baseTip: String
+    let mergeBase: String
+    let head: String
+
+    var includeWorkingTree: Bool { request.includeWorkingTree }
+
+    var explanation: String {
+        includeWorkingTree
+            ? "Merge base to working tree, including non-ignored untracked files. Each path shows its net change."
+            : "Merge base to HEAD, including commits on this branch."
+    }
+}
+
 struct ReviewSnapshot: Sendable {
     let target: ReviewTarget
     let files: [ReviewFile]
     let digest: String
     let date = Date()
+    var branch: ReviewBranch?
+    var diskFingerprint: [String]?
+
 
     var complete: Bool { !files.contains { $0.problem != nil } }
 }
@@ -178,7 +203,8 @@ struct ReviewGit: Sendable {
             "Review requires ordinary local Git storage without config includes, redirected paths or external commands."
         )
         for name in [
-            "objects", "objects/info", "objects/pack", "refs", "refs/heads", "info", "HEAD", "index", "packed-refs",
+            "objects", "objects/info", "objects/pack", "refs", "refs/heads", "refs/remotes", "refs/tags",
+            "info", "HEAD", "index", "packed-refs",
             "info/exclude", "info/attributes", "config", "config.worktree", "shallow", "worktrees",
         ] {
             if let info = try fileInfo(path + "/" + name), info.st_mode & S_IFMT == S_IFLNK { throw unsafe }
@@ -217,61 +243,204 @@ struct ReviewGit: Sendable {
         }
     }
 
-    func read(_ checkout: ReviewCheckout, reusing previous: ReviewSnapshot? = nil) throws -> ReviewSnapshot {
+    private let flags = ["--no-ext-diff", "--no-textconv", "-O/dev/null", "--ita-invisible-in-index"]
+    private let indexArgs = ["ls-files", "--stage", "-v", "-z", "--"]
+    private let otherArgs = ["ls-files", "--others", "--exclude-standard", "-z", "--"]
+    private var intentArgs: [String] {
+        ["diff-files"] + flags
+            + ["--no-renames", "--ignore-submodules=all", "--name-only", "--diff-filter=A", "-z", "--"]
+    }
+    // This fixed attribute pathspec has no checkout paths or user input.
+    private let attributeArgs = [
+        "--no-literal-pathspecs", "ls-files", "-z", "--format=%(eolattr)%x09%(path)", "--",
+        ":(attr:!working-tree-encoding)", ":(attr:-working-tree-encoding)", ":(exclude,attr:ident)",
+    ]
+
+    func baseRefs(_ checkout: ReviewCheckout) throws -> [Data] {
+        let target = try inspect(checkout)
+        return try refs(in: target.checkout.path).map(\.name)
+    }
+
+    private func refs(in path: String, matching ref: String? = nil) throws -> [(name: Data, tip: String)] {
+        let output = try git.reviewData(
+            ["for-each-ref", "--format=%(refname)%00%(objectname)%00%(objecttype)%00%(*objecttype)", "--"]
+                + (ref.map { [$0] } ?? ["refs/heads", "refs/remotes", "refs/tags"]), in: path)
+        guard output.isEmpty || output.last == 10 else { throw WorkspaceError.uncertain }
+        let rows = output.split(separator: 10)
+        guard rows.count <= 16_384 else { throw WorkspaceError("Too many local base refs (limit 16,384).") }
+        return try rows.compactMap { row in
+            let fields = row.split(separator: 0, omittingEmptySubsequences: false)
+            guard fields.count == 4, let name = String(data: fields[0], encoding: .utf8),
+                ["refs/heads/", "refs/remotes/", "refs/tags/"].contains(where: name.hasPrefix)
+            else { throw WorkspaceError.uncertain }
+            guard fields[2] == Data("commit".utf8) || fields[3] == Data("commit".utf8) else { return nil }
+            return (fields[0], try objectID(fields[1]))
+        }
+    }
+
+    private func objectID(_ bytes: Data) throws -> String {
+        let id = String(decoding: bytes, as: UTF8.self)
+        guard id.wholeMatch(of: /[0-9a-f]{40}(?:[0-9a-f]{24})?/) != nil else { throw WorkspaceError.uncertain }
+        return id
+    }
+
+    private func branch(_ request: ReviewBranchRequest, at target: ReviewTarget) throws -> ReviewBranch {
+        guard !target.unborn else { throw WorkspaceError("Branch Review requires a commit at HEAD.") }
+        guard Data(request.name.utf8) == request.ref, !request.ref.contains(0),
+            ["refs/heads/", "refs/remotes/", "refs/tags/"].contains(where: request.name.hasPrefix),
+            let tip = try refs(in: target.checkout.path, matching: request.name)
+                .first(where: { $0.name == request.ref })?.tip
+        else { throw WorkspaceError("Base ref \(ReviewFile.display(request.name)) is unavailable locally. Choose another base.") }
+        let path = target.checkout.path
+        let commit = try git.reviewData(["rev-parse", "--verify", "--end-of-options", tip + "^{commit}"], in: path)
+        let baseTip = try objectID(commit.dropLast())
+        let base = try git.reviewData(["merge-base", baseTip, target.head], in: path, allowingOne: true)
+        guard !base.isEmpty else { throw WorkspaceError("The base ref and HEAD have no local common ancestor.") }
+        return ReviewBranch(request: request, baseTip: tip, mergeBase: try objectID(base.dropLast()), head: target.head)
+    }
+
+    func read(
+        _ checkout: ReviewCheckout, branch request: ReviewBranchRequest? = nil, reusing previous: ReviewSnapshot? = nil
+    ) throws -> ReviewSnapshot {
         let current = try inspect(checkout)
         let path = current.checkout.path
-        let flags = ["--no-ext-diff", "--no-textconv", "-O/dev/null", "--ita-invisible-in-index"]
-        let raw =
-            flags + [
-                "--raw", "--numstat", "-z", "--no-abbrev", "--find-renames", "-l256", "--ignore-submodules=none",
-            ]
-        let indexArgs = ["ls-files", "--stage", "-v", "-z", "--"]
+        let branch = try request.map { try self.branch($0, at: current) }
+        let raw = flags + ["--raw", "--numstat", "-z", "--no-abbrev", "--ignore-submodules=none"]
+        let renames = ["--find-renames", "-l256"]
+        if let branch, !branch.includeWorkingTree {
+            let changes = try git.reviewData(
+                ["diff"] + raw + renames + [branch.mergeBase, current.head, "--"], in: path)
+            var files = try ReviewFile.changes(changes, group: .committed)
+            for index in files.indices { files[index].branch = branch }
+            try verify(current, branch: branch)
+            return try snapshot(current, branch: branch, files: files, parts: [WorkflowText.hash(changes)], previous: previous)
+        }
+
         let index = try git.reviewData(indexArgs, in: path)
-        // This fixed attribute pathspec has no checkout paths or user input.
-        let attributeArgs = [
-            "--no-literal-pathspecs", "ls-files", "-z", "--format=%(eolattr)%x09%(path)", "--",
-            ":(attr:!working-tree-encoding)", ":(attr:-working-tree-encoding)", ":(exclude,attr:ident)",
-        ]
         let attributes = try git.reviewData(attributeArgs, in: path)
         // With no explicit revision, diff --cached also handles the first commit on an unborn branch.
-        let staged = try git.reviewData(["diff", "--cached"] + raw + ["--"], in: path)
-        let intent = try git.reviewData(
-            ["diff-files"] + flags
-                + ["--no-renames", "--ignore-submodules=all", "--name-only", "--diff-filter=A", "-z", "--"], in: path)
-        let others = try git.reviewData(["ls-files", "--others", "--exclude-standard", "-z", "--"], in: path)
+        let revision = branch.map { ["--no-renames", $0.mergeBase] } ?? renames
+        let staged = try git.reviewData(["diff", "--cached"] + raw + revision + ["--"], in: path)
+        let intent = try git.reviewData(intentArgs, in: path)
+        let others = try git.reviewData(otherArgs, in: path)
 
         var files = try ReviewFile.changes(staged, group: .staged)
+        let capturing = branch == nil ? Set<Data>() : Set(files.map { Data($0.name.utf8) })
         let disk = try ReviewDisk.scan(
             path: path, index: index, attributes: ReviewLineEndings.attributes(attributes), intent: intent, others: others,
-            files: &files)
-        let end = try inspect(current.checkout)
-        guard end.head == current.head, end.sameBranch(as: current.branch),
-            try git.reviewData(indexArgs, in: path) == index,
+            files: &files, capturing: capturing, hashLength: branch.map { $0.head.count },
+            indexBytes: branch.map { _ in { blob in try self.blob(blob, at: path, limit: 16 * 1024 * 1024) } })
+        try verify(current, branch: branch)
+        guard try git.reviewData(indexArgs, in: path) == index,
             try git.reviewData(attributeArgs, in: path) == attributes
         else { throw WorkspaceError.changed }
 
-        let parts = [
-            current.branch ?? "", current.head, WorkflowText.hash(index), WorkflowText.hash(staged),
-            WorkflowText.hash(attributes), WorkflowText.hash(intent), WorkflowText.hash(others), disk,
-        ]
-        if let previous, previous.target.checkout == checkout,
-            previous.target.sameBranch(as: current.branch), previous.target.head == current.head
+        if let branch {
+            guard try git.reviewData(intentArgs, in: path) == intent,
+                try git.reviewData(otherArgs, in: path) == others
+            else { throw WorkspaceError.changed }
+            files = try workingChanges(files, captured: disk.captured, branch: branch)
+        }
+        let fingerprint = [index, attributes, intent, others].map(WorkflowText.hash)
+        return try snapshot(
+            current, branch: branch, files: files, parts: fingerprint + [WorkflowText.hash(staged), disk.digest],
+            diskFingerprint: branch == nil ? nil : fingerprint, previous: previous)
+    }
+
+    private func verify(_ expected: ReviewTarget, branch: ReviewBranch?) throws {
+        let current = try inspect(expected.checkout)
+        guard current.head == expected.head, current.sameBranch(as: expected.branch) else { throw WorkspaceError.changed }
+        if let branch {
+            guard try self.branch(branch.request, at: current) == branch else { throw WorkspaceError.changed }
+        }
+    }
+
+    private func snapshot(
+        _ target: ReviewTarget, branch: ReviewBranch?, files: [ReviewFile], parts: [String],
+        diskFingerprint: [String]? = nil, previous: ReviewSnapshot?
+    ) throws -> ReviewSnapshot {
+        var files = files
+        if let previous, previous.target.checkout == target.checkout, previous.branch == branch,
+            previous.target.sameBranch(as: target.branch), previous.target.head == target.head
         {
             let known = Dictionary(grouping: previous.files, by: \.key)
             for index in files.indices {
                 if let prior = known[files[index].key]?.first, prior.matches(files[index]) { files[index] = prior }
             }
         }
+        var identity = [target.branch ?? "", target.head]
+        if let branch {
+            identity += [branch.request.name, branch.baseTip, branch.mergeBase, String(branch.includeWorkingTree)]
+        }
         return ReviewSnapshot(
-            target: current, files: files,
-            digest: try WorkflowText.hash(WorkflowText.encode(parts)))
+            target: target, files: files, digest: try WorkflowText.hash(WorkflowText.encode(identity + parts)),
+            branch: branch, diskFingerprint: diskFingerprint)
     }
 
-    // Validate the checkout once for a batch. Read only blobs and paths from this snapshot.
+    private func workingChanges(
+        _ files: [ReviewFile], captured: [Data: ReviewBlob], branch: ReviewBranch
+    ) throws -> [ReviewFile] {
+        var net: [Data: ReviewFile] = [:]
+        for file in files {
+            try Task.checkCancellation()
+            let key = Data(file.name.utf8)
+            let staged = net[key]
+            let before = staged == nil || file.group == .staged ? file.before : staged?.before
+            let group: ReviewFile.Group =
+                file.problem != nil ? .omitted : (file.group == .untracked && before == nil ? .untracked : .workingTree)
+            if file.problem == nil, before == file.after {
+                net[key] = nil
+                continue
+            }
+            let change: String
+            if file.problem != nil || group == .untracked {
+                change = file.change
+            } else if before == nil {
+                change = "Added"
+            } else if file.after == nil {
+                change = "Deleted"
+            } else {
+                change = before?.mode == file.after?.mode || (before?.isRegular == true && file.after?.isRegular == true)
+                    ? "Modified" : "Type changed"
+            }
+            let disk = file.disk ?? captured[key].map { onDisk in
+                ReviewFile.DiskSide(version: onDisk, normalizeCRLF: onDisk.oid != file.after?.oid)
+            }
+            net[key] = ReviewFile(
+                group: group, change: change, name: file.name, before: before, after: file.after, problem: file.problem,
+                stats: file.before == before ? file.stats : nil, branch: branch, disk: disk)
+        }
+        // Pair only unambiguous exact renames. Edited moves remain a deletion and an addition.
+        let deleted = Dictionary(grouping: net.values.filter { $0.problem == nil && $0.after == nil }) { $0.before?.oid }
+        let added = Dictionary(grouping: net.values.filter { $0.problem == nil && $0.before == nil }) { $0.after?.oid }
+        for (oid, sources) in deleted where sources.count == 1 {
+            guard let destinations = added[oid], destinations.count == 1 else { continue }
+            let old = sources[0], new = destinations[0]
+            var disk = new.disk
+            disk?.verifyRenameSource = old.disk != nil
+            guard old.before?.mode == new.after?.mode || (old.before?.isRegular == true && new.after?.isRegular == true)
+            else { continue }
+            net[Data(old.name.utf8)] = nil
+            net[Data(new.name.utf8)] = ReviewFile(
+                group: .workingTree, change: "Renamed", name: new.name, oldName: old.name,
+                before: old.before, after: new.after, stats: .init(added: 0, removed: 0), branch: branch, disk: disk)
+        }
+        return net.sorted { $0.key.lexicographicallyPrecedes($1.key) }.map(\.value)
+    }
+
+    // Validate comparison inputs around a batch. Read only blobs and paths from this snapshot.
     func patches(_ ids: Set<UUID>, in snapshot: ReviewSnapshot, statsOnly: Bool = false) throws -> [UUID: ReviewPatch] {
-        let target = try inspect(snapshot.target.checkout)
-        guard target.head == snapshot.target.head, target.sameBranch(as: snapshot.target.branch)
-        else { throw WorkspaceError.changed }
+        let target = snapshot.target
+        let path = target.checkout.path
+        func validate() throws {
+            try verify(target, branch: snapshot.branch)
+            if let fingerprint = snapshot.diskFingerprint {
+                let observed = try [indexArgs, attributeArgs, intentArgs, otherArgs]
+                    .map { WorkflowText.hash(try git.reviewData($0, in: path)) }
+                guard observed == fingerprint else { throw WorkspaceError.changed }
+            }
+        }
+        try validate()
         var result: [UUID: ReviewPatch] = [:]
         for file in snapshot.files where ids.contains(file.id) {
             try Task.checkCancellation()
@@ -284,30 +453,41 @@ struct ReviewGit: Sendable {
             }
         }
         guard result.count == ids.count else { throw WorkspaceError.changed }
+        if snapshot.branch != nil { try validate() }
         return result
+    }
+
+    private func blob(_ version: ReviewBlob?, at path: String, limit: Int = ReviewPatch.limit) throws -> Data {
+        guard let version else { return Data() }
+        let size = try git.reviewData(["cat-file", "-s", version.oid], in: path)
+        guard let count = Int(String(decoding: size.dropLast(), as: UTF8.self)), count <= limit else {
+            throw ReviewPatch.tooLarge
+        }
+        let data = try git.reviewData(["cat-file", "blob", version.oid], in: path)
+        guard data.count == count else { throw WorkspaceError.changed }
+        return data
     }
 
     private func patch(_ file: ReviewFile, at path: String, statsOnly: Bool) throws -> ReviewPatch {
         if let reason = file.problem ?? file.special { return ReviewPatch(message: reason) }
-        func blob(_ version: ReviewBlob?) throws -> Data {
-            guard let version else { return Data() }
-            let size = try git.reviewData(["cat-file", "-s", version.oid], in: path)
-            guard let count = Int(String(decoding: size.dropLast(), as: UTF8.self)), count <= ReviewPatch.limit else {
-                throw ReviewPatch.tooLarge
-            }
-            let data = try git.reviewData(["cat-file", "blob", version.oid], in: path)
-            guard data.count == count else { throw WorkspaceError.changed }
-            return data
-        }
-        let before = try blob(file.before)
+        let before = try blob(file.before, at: path)
         let after: Data
-        if file.group == .unstaged || file.group == .untracked {
+        if let expected = file.disk, let branch = file.branch {
+            let disk = try ReviewDisk.read(file.name, under: path, limit: ReviewPatch.limit, hashLength: branch.head.count)
+            guard disk.version == expected.version else { throw WorkspaceError.changed }
+            if expected.verifyRenameSource, let old = file.oldName {
+                guard try ReviewDisk.read(old, under: path, limit: ReviewPatch.limit).version == nil else {
+                    throw WorkspaceError.changed
+                }
+            }
+            after = expected.normalizeCRLF ? ReviewLineEndings.text.workingBytes(disk.bytes) : disk.bytes
+        } else if file.group == .unstaged || file.group == .untracked {
             let disk = try ReviewDisk.read(
                 file.name, under: path, limit: ReviewPatch.limit, hashLength: file.before?.oid.count ?? 64)
             guard disk.version == file.after else { throw WorkspaceError.changed }
             after = before == disk.bytes ? disk.bytes : file.lineEndings.workingBytes(disk.bytes, index: before)
         } else {
-            after = try blob(file.after)
+            after = try blob(file.after, at: path)
         }
         return try ReviewPatch(before, after, statsOnly: statsOnly)
     }
