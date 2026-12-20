@@ -12,6 +12,7 @@ final class VerificationController {
     private(set) var completed: [ReviewContext: VerificationRun] = [:]
     private(set) var errors: [ReviewContext: String] = [:]
     private(set) var imports: [ReviewContext: VerificationImports] = [:]
+    private(set) var preventionEvidence: [ReviewContext: ReviewPreventionEvidence] = [:]
     private var quitting = false
     let runner: VerificationRunner
 
@@ -57,6 +58,13 @@ final class VerificationController {
 
     func cancel(_ id: UUID) {
         active.values.first { $0.id == id }?.cancellation.cancel()
+    }
+
+    func retainPrevention(_ evidence: ReviewPreventionEvidence) {
+        preventionEvidence[evidence.request.context] = evidence
+        if preventionEvidence.count > 8, let oldest = preventionEvidence.values.min(by: { $0.date < $1.date }) {
+            preventionEvidence[oldest.request.context] = nil
+        }
     }
 
     func stopForQuit() async {
@@ -121,6 +129,7 @@ struct VerificationView: View {
     @State private var investigationInsertion = VerificationInvestigationInsertion()
     @State private var insertingInvestigation = false
     @State private var copied = false
+    @State private var showingPrevention = false
 
     private var source: VerificationSource? { catalog?.sources.first { $0.id == sourceID } }
     private var busy: Bool { controller.runningID(in: context) != nil }
@@ -159,6 +168,13 @@ struct VerificationView: View {
                             Spacer()
                             Button("Cancel Run") { controller.cancel(runID) }
                         }
+                    }
+                    if let evidence = controller.preventionEvidence[context] {
+                        Button("Prevention Evidence…") { showingPrevention = true }
+                            .popover(isPresented: $showingPrevention) {
+                                ReviewPreventionEvidenceView(evidence: evidence,
+                                    run: evidence.request.observedRun(in: controller.completed, after: evidence.date))
+                            }
                     }
                     if let run = controller.completed[context] {
                         Divider()

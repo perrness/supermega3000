@@ -752,6 +752,47 @@ final class ReviewController {
             task: includesTaskCheckout && task?.task == context?.task.source ? task : nil)
     }
 
+    func prevention(
+        _ rows: IndexSet, in diff: ReviewDiff, visit: UUID, source: SourceRequest?
+    ) -> ReviewPrevention? {
+        guard let context, let selection = selectionPrompt(.preventRecurrence, rows: rows,
+            in: diff, visit: visit, source: source, task: nil)
+        else { return nil }
+        let roots = Set(diff.sections.filter { section in
+            rows.intersection(IndexSet(integersIn: section.lines)).contains { section.line(at: $0)?.isCode == true }
+        }.map(\.root))
+        let inputs = comparisons.compactMap { comparison -> ReviewPrevention.Comparison? in
+            guard roots.contains(comparison.id), comparison.problem == nil, let snapshot = comparison.snapshot
+            else { return nil }
+            return .init(checkout: comparison.checkout, branch: comparison.branchRequest, digest: snapshot.digest)
+        }
+        guard !inputs.isEmpty, inputs.count == roots.count else { return nil }
+        return ReviewPrevention(context: context, comparisons: inputs, selection: selection)
+    }
+
+    func isCurrentPrevention(_ request: ReviewPrevention, visit: UUID) -> Bool {
+        self.visit == visit && context == request.context && request.comparisons.allSatisfy { input in
+            comparisons.contains { $0.checkout == input.checkout && $0.problem == nil
+                && $0.branchRequest == input.branch && $0.snapshot?.digest == input.digest }
+        }
+    }
+
+    func verifyPrevention(_ request: ReviewPrevention, visit: UUID) async -> Bool {
+        guard isCurrentPrevention(request, visit: visit) else { return false }
+        let read = Task.detached(priority: .utility) { [git] in
+            try request.comparisons.allSatisfy { input in
+                try Task.checkCancellation()
+                return try git.read(input.checkout, branch: input.branch).digest == input.digest
+            }
+        }
+        let matches = await withTaskCancellationHandler {
+            (try? await read.value) == true
+        } onCancel: {
+            read.cancel()
+        }
+        return matches && !Task.isCancelled && isCurrentPrevention(request, visit: visit)
+    }
+
     func selectionText(
         _ rows: IndexSet, in diff: ReviewDiff, visit: UUID, includeCode: Bool, source: SourceRequest? = nil
     ) -> String? {

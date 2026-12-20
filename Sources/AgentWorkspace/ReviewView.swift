@@ -9,6 +9,7 @@ struct ReviewView: View {
     var guideIssue: ReviewRequirements.Issue = .none
     var selectedCheckoutContext: ReviewContext?
     var verification: VerificationController?
+    var currentPreventionTask: (@MainActor () -> ReviewPrompt.TaskContext?)?
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.workspacePalette) private var palette
@@ -274,7 +275,9 @@ struct ReviewView: View {
         if !browser.matches.isEmpty {
             ReviewDiffView(controller: controller, visit: visit,
                 chat: chat?.sessionID == context.sessionID ? chat : nil, task: task, wrap: wrap,
-                finding: $finding, sideBySide: $sideBySide, guideLanding: guideLanding, guideFileNavigation: guideFileNavigation)
+                finding: $finding, sideBySide: $sideBySide, guideLanding: guideLanding, guideFileNavigation: guideFileNavigation,
+                preventionTerminal: terminal, currentPreventionTask: currentPreventionTask,
+                verification: verification)
                 .id(visit)
         } else if controller.busy {
             ProgressView("Reading changes…").controlSize(.small)

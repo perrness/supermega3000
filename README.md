@@ -818,14 +818,38 @@ source, and viewed marks come from the existing comparison.
    With the code table focused, **Shift-Command-L** opens the selection menu.
    Choose **Explain**, **Why changed**, **Check for bugs/regressions**,
    **Show affected callers**, **Show relevant tests**, **Suggest simplification**,
-   or **Request change**.
+   **Request change**, or **Prevent Recurrence**.
 3. Review and edit the prompt. It includes checked review locations, selected
-   text within a size limit, and linked issue context when available. The first
-   six actions ask for analysis only. With **Request change**, fill in the
-   requested edit before inserting.
+   text within a size limit, and linked issue context when available. The
+   analysis actions keep the checkout read-only. Use **Request change** for an
+   immediate edit or **Prevent Recurrence** to propose a safeguard for the
+   selected mistake.
 4. Choose **Insert into Chat** to paste into the verified Codex or Copilot
    terminal, then submit manually. Use **Copy Prompt** when no eligible agent
    is available or to copy your draft.
+
+With **Prevent Recurrence**, enter the expected behavior and optionally an
+example that must stay valid and a verification criterion. Include any relevant
+issue details yourself. Review shows the original selection and line anchors,
+including the old path and blob for removed lines. You can add instructions in
+the preview. The request asks
+the selected CLI’s `correct` skill for a read-only proposal. Insert requires
+a single matching checkout and a current comparison. If the skill is missing
+or has competing definitions, check **Library** for one compatible `correct`
+installation or choose **Copy Prompt** for the plain-language request.
+
+After reviewing the proposal, open **Prevention Evidence** in the Review
+toolbar and choose **Implement Selected Prevention**. Specify the selected
+safeguard and the checkout-relative files it may edit. Review previews a
+separate request through the existing orchestration route, scoped to those
+files and local verification. Both requests require manual terminal
+submission and keep viewed marks, team instructions and finding resolution
+under your control. **Prevention Evidence** keeps the original example
+alongside the latest subsequent local run for the same task and checkout, when
+available. **Verification** also offers **Prevention Evidence**. Inspect the
+command and JUnit cases there, or run the proposed command to inspect its
+output. If you’ve switched views, reselect the original lines in Review to
+prepare a follow-up against the same comparison.
 
 Use **Add to Chat** or **Command-L** to insert only the selected paths and line
 ranges. Use **Copy with Line Numbers** or **Command-C** to copy the selection
