@@ -36,14 +36,19 @@ struct WorkspaceView: View {
         var improvement: ProjectImprovement?
         var endpoint: ProjectImprovement.Endpoint?
         var focusedFinding: ProjectAudit.Finding?
+        var historicalFinding: ProjectHealthHistory.Finding?
+        var handoff: ProjectHealthHandoff?
+        var resolutionCandidates: [String] = []
+        var focusedID: String? { focusedFinding?.id ?? historicalFinding?.id }
         var text = ""
 
         var title: String {
-            endpoint?.rawValue ?? (focusedFinding != nil ? "Focused Re-audit"
+            handoff?.skill.rawValue ?? endpoint?.rawValue ?? (focusedID != nil ? "Focused Re-audit"
                 : finding == nil ? "Project Audit Request" : "Investigate Finding")
         }
 
         var skill: String {
+            if let handoff { return handoff.skill.rawValue }
             if let improvement, let endpoint { return improvement.skill(for: endpoint) }
             return finding == nil ? "project-audit" : "investigate"
         }
@@ -55,7 +60,11 @@ struct WorkspaceView: View {
                 return improvement.prompt(for: endpoint, using: launch.selection, additionalContext: extra)
             }
             var instruction: String
-            if let finding {
+            if let handoff {
+                instruction = "Use checkout " + ReviewPrompt.quote(request.checkout.checkout.path)
+                    + " at revision " + ReviewPrompt.quote(request.checkout.revision ?? "unavailable")
+                    + " and scope " + ReviewPrompt.quote(request.scope) + ". " + handoff.instruction
+            } else if let finding {
                 let cites = finding.evidence.prefix(8).map { ReviewPrompt.quote($0.label, limit: 300) }.joined(separator: ", ")
                 instruction = "Independently investigate finding \(ReviewPrompt.quote(finding.id, limit: 300)) in "
                     + "checkout \(ReviewPrompt.quote(request.checkout.checkout.path)) and scope \(ReviewPrompt.quote(request.scope)). "
@@ -65,13 +74,24 @@ struct WorkspaceView: View {
                     + "Report what you can verify, gaps, and an observable verification step."
             } else {
                 instruction = request.instruction
-                if let focusedFinding {
-                    let evidence = focusedFinding.evidence.prefix(8)
+                if let focusedID {
+                    let citations = focusedFinding?.evidence ?? historicalFinding?.latest.citations ?? []
+                    let evidence = citations.prefix(8)
                         .map { ReviewPrompt.quote($0.label, limit: 300) }.joined(separator: ", ")
-                    instruction += " Re-audit only finding \(ReviewPrompt.quote(focusedFinding.id)). "
-                        + "Review the original acceptance check \(ReviewPrompt.quote(focusedFinding.acceptanceCheck)). "
-                        + "Treat these earlier evidence citations as leads \(evidence). "
+                    instruction += " Re-audit only finding " + ReviewPrompt.quote(focusedID) + ". "
+                    if let focusedFinding {
+                        instruction += "Review the original acceptance check "
+                            + ReviewPrompt.quote(focusedFinding.acceptanceCheck) + ". "
+                    }
+                    instruction += "Treat these earlier evidence citations as leads: " + evidence + ". "
                         + "Return only this finding if it is still supported. Keep the v1 coverage fields and record any gaps."
+                }
+                let candidates = focusedID.map { [$0] } ?? resolutionCandidates
+                if !candidates.isEmpty {
+                    let ids = candidates.map { ReviewPrompt.quote($0, limit: 160) }.joined(separator: ", ")
+                    instruction += " Explain the positive evidence for each earlier finding you can verify is resolved "
+                        + "in the relevant coverage summary. Cite its current sources and name the specific finding ID. "
+                        + "Earlier finding IDs: " + ids + "."
                 }
             }
             var body = instruction
@@ -124,6 +144,8 @@ struct WorkspaceView: View {
     @ViewState private var queuedCommand: WorkspaceCommandEntry?
     @ViewState private var skillLaunch: SkillLaunch?
     @ViewState private var projectHealth = ProjectHealthController()
+    @ViewState private var featureRecheck: ProjectHealthJourney?
+    @ViewState private var fromHealthVerification = false
     @ViewState private var auditPrompt: AuditPrompt?
     @ViewState private var pendingAuditPrompt: (AuditPrompt, String)?
     @ViewState private var auditPromptID: UUID?
@@ -263,6 +285,21 @@ struct WorkspaceView: View {
                             currentPreventionTask: { reviewTask })
                     }
                 }
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if reminderCheckout != nil && projectHealth.reminderDue && inspector != .projectHealth {
+                        HStack {
+                            Label("Project recheck due", systemImage: "bell")
+                            Spacer()
+                            Button("Open Project Health") {
+                                reviewing = false
+                                inspector = .projectHealth
+                            }
+                            Button("Snooze 1 Day") {
+                                projectHealth.snooze { projectHealth.checkout == terminal.reviewContext.checkout }
+                            }
+                        }.font(.caption).padding(8).background(.regularMaterial)
+                    }
+                }
             } inspector: { context in
                 if inspector == .pullRequests {
                     if pullRequestsVisible {
@@ -277,7 +314,9 @@ struct WorkspaceView: View {
                         terminal.reviewContext == context && terminal.connectionID == connection
                             && inspector == .verification && !reviewing
                     }, chat: terminal.skillChat, pullRequests: pullRequests,
-                        agent: terminal.selected.map { terminal.paneActivity($0).reading }, close: { inspector = nil })
+                        agent: terminal.selected.map { terminal.paneActivity($0).reading }, close: {
+                            inspector = fromHealthVerification ? .projectHealth : nil
+                        }, healthRecheck: fromHealthVerification, healthJourney: featureRecheck)
                     .id(connection)
                     .id(context)
                 } else {
@@ -348,12 +387,18 @@ struct WorkspaceView: View {
         .task(id: pullRequestContext) { await trackPullRequestCheckout(pullRequestContext) }
         .onChange(of: terminal.reviewContext.checkout, initial: true) { _, checkout in
             projectHealth.select(checkout)
+            featureRecheck = nil
+            fromHealthVerification = false
             auditPrompt = nil
             auditPromptID = nil
         }
         .task(id: projectHealthMonitorCheckout) {
             guard let checkout = projectHealthMonitorCheckout else { return }
             await projectHealth.monitor { projectHealthMonitorCheckout == checkout }
+        }
+        .task(id: reminderCheckout) {
+            guard let checkout = reminderCheckout else { return }
+            await projectHealth.monitorReminders { reminderCheckout == checkout }
         }
         .task { await workflows.refreshTasks() }
         .onChange(of: observeAgentCommands, initial: true) { _, enabled in
@@ -473,13 +518,36 @@ struct WorkspaceView: View {
         inspector == .projectHealth && !reviewing && scenePhase == .active ? terminal.reviewContext.checkout : nil
     }
 
-    private var projectHealthInspector: some View {
+    private var reminderCheckout: ReviewCheckout? {
         let checkout = terminal.reviewContext.checkout
+        return scenePhase == .active && acceptsInput && projectHealth.checkout == checkout ? checkout : nil
+    }
+
+    private var projectHealthInspector: some View {
+        let context = terminal.reviewContext
+        let checkout = context.checkout
+        let active = { terminal.reviewContext == context && inspector == .projectHealth && !reviewing }
+        let history = checkout.map { checkout in
+            ProjectHealthHistoryView(controller: projectHealth, checkout: checkout, current: active,
+                observedRun: verification.completed[context], runCurrent: { verification.completed[context]?.id == $0 },
+                recheck: { request, finding in
+                    let candidates = projectHealth.history.scope(request, version: 1, now: .distantPast).findings
+                        .filter { $0.resolution == nil }.prefix(12).map(\.id)
+                    showAuditPrompt(request, finding: nil, historicalFinding: finding, resolutionCandidates: candidates)
+                },
+                handoff: { showAuditPrompt($0, finding: nil, handoff: $1) }, feature: {
+                    guard active() else { return }
+                    featureRecheck = $0
+                    fromHealthVerification = true
+                    inspector = .verification
+                })
+        }
         return ProjectHealthInspector(controller: projectHealth, checkout: checkout,
-            isCurrent: { terminal.reviewContext.checkout == checkout && inspector == .projectHealth && !reviewing },
+            isCurrent: active,
             prompt: { showAuditPrompt($0, finding: $1) },
             improve: showImprovementPrompt,
             reaudit: { showAuditPrompt($0, finding: nil, focusedFinding: $1) },
+            history: history,
             openProfile: { inspector = .library },
             review: { toggleReview(fromHealth: true) },
             pendingGitChange: healthGitChangePending,
@@ -503,6 +571,11 @@ struct WorkspaceView: View {
         if let item = preview.improvement, let endpoint = preview.endpoint {
             return projectHealth.isCurrentImprovement(item, endpoint: endpoint)
         }
+        if let handoff = preview.handoff {
+            return projectHealth.history.scope(preview.request, version: 1, now: .distantPast).findings.contains {
+                handoff == ProjectHealthHandoff(skill: handoff.skill, finding: $0)
+            }
+        }
         return true
     }
 
@@ -521,19 +594,22 @@ struct WorkspaceView: View {
 
     private func showAuditPrompt(_ request: ProjectAuditRequest, finding: ProjectAudit.Finding?,
         improvement: ProjectImprovement? = nil, endpoint: ProjectImprovement.Endpoint? = nil,
-        focusedFinding: ProjectAudit.Finding? = nil)
+        focusedFinding: ProjectAudit.Finding? = nil, historicalFinding: ProjectHealthHistory.Finding? = nil,
+        handoff: ProjectHealthHandoff? = nil, resolutionCandidates: [String] = [])
     {
         let context = terminal.reviewContext
         guard let checkout = context.checkout, LibraryCheckout(checkout) == LibraryCheckout(request.checkout.checkout) else { return }
         let connection = terminal.connectionID
         let libraryCheckout = LibraryCheckout(checkout)
+        let requiresSelectedWorkspace = improvement != nil || focusedFinding != nil || historicalFinding != nil || handoff != nil
         let launch = SkillLaunch(checkout: libraryCheckout, issue: nil, taskTitle: checkout.name,
             handoff: GuardedPromptHandoff(chat: terminal.skillChat) {
                 terminal.connectionID == connection && terminal.reviewContext == context
-                    && ((improvement == nil && focusedFinding == nil) || !healthGitChangePending)
+                    && (!requiresSelectedWorkspace || !healthGitChangePending)
             })
         let preview = AuditPrompt(request: request, finding: finding, launch: launch,
-            improvement: improvement, endpoint: endpoint, focusedFinding: focusedFinding)
+            improvement: improvement, endpoint: endpoint, focusedFinding: focusedFinding, historicalFinding: historicalFinding,
+            handoff: handoff, resolutionCandidates: resolutionCandidates)
         auditPromptID = preview.id
         Task {
             let snapshot = await Task.detached(priority: .utility) { LibraryCatalog().scan(checkout: libraryCheckout) }.value
@@ -545,7 +621,8 @@ struct WorkspaceView: View {
             var configured = launch
             if matches.count == 1, let entry = matches.first { configured.selection = launch.prompt(for: entry, in: snapshot) }
             let ready = AuditPrompt(request: request, finding: finding, launch: configured,
-                improvement: improvement, endpoint: endpoint, focusedFinding: focusedFinding)
+                improvement: improvement, endpoint: endpoint, focusedFinding: focusedFinding,
+                historicalFinding: historicalFinding, handoff: handoff, resolutionCandidates: resolutionCandidates)
             auditPromptID = ready.id
             auditPrompt = ready
         }
@@ -555,12 +632,13 @@ struct WorkspaceView: View {
         if let item = preview.improvement, let endpoint = preview.endpoint {
             return await projectHealth.checkImprovement(item, endpoint: endpoint, current: current)
         }
-        return await projectHealth.checkPrompt(preview.request, finding: preview.finding != nil, current: current)
+        return await projectHealth.checkPrompt(preview.request, finding: preview.finding != nil,
+            verified: preview.handoff != nil, current: current)
     }
 
     private func activateAuditPrompt(_ preview: AuditPrompt) {
-        if preview.finding == nil && preview.improvement == nil {
-            projectHealth.activate(preview.request, focusedOn: preview.focusedFinding?.id)
+        if preview.finding == nil && preview.improvement == nil && preview.handoff == nil {
+            projectHealth.activate(preview.request, focusedOn: preview.focusedID)
         }
     }
 
@@ -1558,6 +1636,8 @@ extension WorkspaceView {
             runSkill()
         case .command(.verification):
             reviewing = false
+            featureRecheck = nil
+            fromHealthVerification = false
             inspector = .verification
         case .command(.analyzeProject):
             reviewing = false

@@ -982,3 +982,115 @@ struct ReviewRequirementExecutionTests {
         }
     }
 }
+
+struct ProjectHealthVerificationTests {
+    @Test @MainActor func linksExactRepairedJourneyCheckWithoutClaimingJourneySuccess() async throws {
+        let fixture = try VerificationFixture()
+        let checkout = try #require(fixture.context.checkout)
+        let directory = fixture.git.repository.appendingPathComponent("ignored/health")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let command = """
+            cd "$1" || exit 2
+            if /usr/bin/grep -q repaired tracked; then
+                /usr/bin/printf '%s' '<testsuite name="Journey"><testcase name="receipt[1]"/></testsuite>' > ignored/health/report.xml
+            else
+                /usr/bin/printf '%s' '<testsuite name="Journey"><testcase name="receipt[1]"><failure>private fixture diagnostic</failure></testcase></testsuite>' > ignored/health/report.xml
+                exit 1
+            fi
+            """
+        let arguments = ["/bin/sh", "-c", command, "fixture", fixture.git.repository.path]
+        let argv = String(decoding: try JSONEncoder().encode(arguments), as: UTF8.self)
+        let original = String(decoding: try VerificationFixture.featureMap(), as: UTF8.self)
+        let data = Data(original.replacingOccurrences(of: #"["python3", "notes.py", "show", "999"]"#, with: argv).utf8)
+        _ = try fixture.install(data)
+        let catalog = try fixture.runner.catalog(checkout)
+        let source = try #require(catalog.sources.first)
+        let journey = try #require(source.recipe.journeys.first { $0.failurePath })
+        let target = ProjectHealthJourney(source: source, journey: journey)
+        let check = try #require(source.recipe.checks["read-missing-note"])
+        let git = ReviewGit(store: fixture.store)
+        let health = ProjectHealthController(git: git)
+        health.select(checkout)
+        let request = try #require(await health.prepare(".") { true })
+        let findingID = "feature-coverage.reject-missing-note"
+        let citation = ProjectAudit.Evidence(path: "tracked", line: 1)
+        let finding = ProjectAudit.Finding(id: findingID, area: .featureCoverage, priority: .high, evidence: [citation],
+            impact: "The failure path needs a guard.", remedy: "Observe the expected error.", effort: .small,
+            acceptanceCheck: "The missing note produces the expected result.")
+        let report = ProjectAudit(version: 1, requestId: request.id, revision: request.checkout.revision, scope: ".",
+            areas: ProjectAudit.Area.allCases.map { .init(area: $0, status: .partial, summary: "Fixture", evidence: []) },
+            findings: [finding], gaps: [], truncated: false)
+        #expect(health.activate(request))
+        #expect(await health.importReport(try JSONEncoder().encode(report)) { true })
+        let historyFinding = try #require(health.previousScope?.findings.first)
+        let otherScope = try #require(await health.prepare("ignored/health") { true })
+        let otherReport = ProjectAudit(version: 1, requestId: otherScope.id, revision: otherScope.checkout.revision,
+            scope: otherScope.scope, areas: report.areas, findings: [finding], gaps: [], truncated: false)
+        #expect(health.activate(otherScope))
+        #expect(await health.importReport(try JSONEncoder().encode(otherReport)) { true })
+        #expect(health.comparison?.scope.name == otherScope.scope)
+        let before = try fixture.runner.prepare(context: fixture.context, catalog: catalog, source: source,
+            checks: [("read-missing-note", check)], journeys: [journey], evidenceDirectory: "ignored/health")
+        let failed = try await fixture.runner.run(before, cancellation: VerificationCancellation())
+        let test = try #require(ReviewRequirementEvidence.cases(in: failed).first)
+        let initial = VerificationRun.Snapshot(try git.read(checkout))
+        let failure = try #require(ProjectHealthCheckEvidence.reference(journey: target, candidate: test, run: failed,
+            checkout: checkout, snapshot: initial))
+        #expect(failure.outcome == .failed)
+        await health.linkCheck(test, journey: target, run: failed, finding: historyFinding, request: request, current: { true })
+        #expect(health.history.scopes.first { $0.name == "." }?.findings.first?.checks == [failure])
+        #expect(health.comparison?.findings.first?.checks.isEmpty == true)
+
+        try Data("repaired".utf8).write(to: fixture.git.repository.appendingPathComponent("tracked"))
+        let after = try fixture.runner.prepareRerun(before, commands: before.commands, journeys: [journey])
+        let passed = try await fixture.runner.run(after, cancellation: VerificationCancellation())
+        let repaired = VerificationRun.Snapshot(try git.read(checkout))
+        let passingCase = try #require(ReviewRequirementEvidence.cases(in: passed).first)
+        let repair = try #require(ProjectHealthCheckEvidence.reference(journey: target, candidate: passingCase, run: passed,
+            checkout: checkout, snapshot: repaired))
+        #expect(repair.outcome == .passed)
+        #expect(repair.follows(failure))
+        let updated = try #require(await health.prepare(".") { true })
+        await health.linkCheck(passingCase, journey: target, run: passed, finding: historyFinding, request: updated, current: { false })
+        #expect(health.history.scopes.first { $0.name == "." }?.findings.first?.checks == [failure])
+        await health.linkCheck(passingCase, journey: target, run: passed, finding: historyFinding, request: updated, current: { true })
+        let restarted = ProjectHealthController(git: git)
+        restarted.select(checkout)
+        let saved = try #require(restarted.history.scopes.first { $0.name == "." }?.findings.first)
+        #expect(restarted.history.scopes.first { $0.name == otherScope.scope }?.findings.first?.checks.isEmpty == true)
+        #expect(saved.checks == [failure, repair])
+        #expect(saved.status == .new)
+        let handoff = ProjectHealthHandoff(skill: .maintainVerification, finding: saved)
+        #expect(handoff.instruction.contains("read-only analysis"))
+        #expect(handoff.instruction.contains(repair.run.uuidString))
+        #expect(!handoff.instruction.contains("private fixture diagnostic"))
+        #expect(ProjectHealthCheckEvidence.reference(journey: target, candidate: test, run: failed,
+            checkout: checkout, snapshot: repaired) == nil)
+        #expect(ProjectHealthCheckEvidence.reference(journey: target, candidate: passingCase, run: failed,
+            checkout: checkout, snapshot: repaired) == nil)
+        let journeyLink = ReviewRequirementEvidence.Link(plan: after, target: .journey(journey))
+        #expect(ReviewRequirementEvidence.resolve(journeyLink, run: passed, checkout: checkout, current: repaired,
+            revision: repaired.revision, headOnly: false).status == .unknown)
+        for alternate in [
+            VerificationRecipe.Check(argv: arguments, cwd: "ignored"),
+            VerificationRecipe.Check(argv: arguments + ["different argument"], cwd: "."),
+        ] {
+            try FileManager.default.removeItem(at: directory.appendingPathComponent("report.xml"))
+            let alternatePlan = try fixture.runner.prepare(context: fixture.context, catalog: catalog, source: source,
+                checks: [("read-missing-note", alternate)], journeys: [journey], evidenceDirectory: "ignored/health")
+            let alternateRun = try await fixture.runner.run(alternatePlan, cancellation: VerificationCancellation())
+            let alternateCase = try #require(ReviewRequirementEvidence.cases(in: alternateRun).first)
+            let alternateReference = try #require(ProjectHealthCheckEvidence.reference(journey: target,
+                candidate: alternateCase, run: alternateRun, checkout: checkout, snapshot: repaired))
+            #expect(alternateReference.outcome == .passed)
+            #expect(alternateReference.test == failure.test)
+            #expect(alternateReference.check == failure.check)
+            #expect(alternateReference.commandFingerprint != failure.commandFingerprint)
+            #expect(!alternateReference.follows(failure))
+        }
+        let metadata = String(decoding: try JSONEncoder().encode([failure, repair]), as: UTF8.self)
+        #expect(!metadata.contains("receipt[1]"))
+        #expect(!metadata.contains("private fixture diagnostic"))
+        #expect(!metadata.contains(fixture.git.repository.path))
+    }
+}

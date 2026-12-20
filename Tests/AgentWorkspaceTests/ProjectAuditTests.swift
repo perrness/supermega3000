@@ -715,3 +715,317 @@ struct ProjectImprovementTests {
         #expect(item.skill(for: .implement) == "orchestrate")
     }
 }
+
+@MainActor
+struct ProjectHealthHistoryTests {
+    @Test func comparesVerifiedReportsAcrossRestartAndOnlyClosesTheFocusedFinding() async throws {
+        let fixture = try AuditFixture()
+        var time = Date(timeIntervalSince1970: 10_000)
+        let controller = ProjectHealthController(git: fixture.git, clock: { time })
+        controller.select(fixture.checkout)
+        let initial = try fixture.request(id: "initial")
+        let report = try ProjectAudit.decode(fixture.original)
+        let finding = try #require(report.findings.first)
+        let otherID = "runtime-verification.second-check"
+        let initialBytes = try fixture.response(initial) { json in
+            let original = (json["findings"] as? [[String: Any]]) ?? []
+            json["findings"] = original + original.map { item in
+                item.merging(["id": otherID, "impact": "The CLI error path lacks a run check."]) { _, new in new }
+            }
+        }
+        #expect(controller.activate(initial))
+        #expect(await controller.importReport(initialBytes) { true })
+        #expect(controller.comparison?.findings.map(\.status) == [.new, .new])
+        await controller.decide("Accepted temporarily", finding: finding, current: { true })
+        #expect(controller.dismissed[finding.id] == "Accepted temporarily")
+
+        time += 60
+        #expect(!(await controller.importReport(Data("broken response".utf8)) { true }))
+        #expect(controller.comparison?.findings.map(\.status) == [.unknown, .unknown])
+        #expect(await controller.importReport(initialBytes) { true })
+        #expect(controller.comparison?.findings.map(\.status) == [.new, .new])
+        #expect(controller.comparison?.findings.first?.latest.date == Date(timeIntervalSince1970: 10_000))
+
+        let conflicting = try AuditFixture.edited(initialBytes) { $0["findings"] = [] }
+        #expect(await controller.importReport(conflicting) { true })
+        #expect(controller.result?.report.findings.isEmpty == true)
+        #expect(controller.comparison?.findings.map(\.status) == [.unknown, .unknown])
+        #expect(controller.previousScope?.findings.map(\.status) == [.new, .new])
+        #expect(await controller.importReport(initialBytes) { true })
+        #expect(controller.comparison?.findings.map(\.status) == [.new, .new])
+        let restarted = ProjectHealthController(git: fixture.git, clock: { time })
+        restarted.select(fixture.checkout)
+        let previous = try #require(restarted.previousScope)
+        let focused = try #require(await restarted.prepareRecheck(previous) { true })
+        #expect(restarted.activate(focused, focusedOn: finding.id))
+        let incomplete = try fixture.response(focused) { json in
+            json["findings"] = []
+            json["truncated"] = true
+            var areas = (json["areas"] as? [[String: Any]]) ?? []
+            if let index = areas.firstIndex(where: { ($0["area"] as? String) == finding.area.rawValue }) {
+                areas[index]["status"] = "established"
+            }
+            json["areas"] = areas
+        }
+        #expect(await restarted.importReport(incomplete, focused: true) { true })
+        #expect(restarted.comparison?.findings.map(\.status) == [.unknown])
+        let partial = try #require(restarted.comparison)
+        let partialCandidate = try #require(partial.findings.first)
+        #expect(restarted.resolutionReview(for: partialCandidate, in: partial.scope) == nil)
+        #expect(restarted.previousScope?.findings.map(\.status) == [.new, .new])
+
+        let positive = try #require(await restarted.prepareRecheck(previous) { true })
+        #expect(restarted.activate(positive, focusedOn: finding.id))
+        let resolved = try fixture.response(positive) { json in
+            json["findings"] = []
+            var areas = (json["areas"] as? [[String: Any]]) ?? []
+            if let index = areas.firstIndex(where: { ($0["area"] as? String) == finding.area.rawValue }) {
+                areas[index]["status"] = "established"
+                areas[index]["summary"] = "The smoke-check command now invokes the CLI and asserts its output for \(finding.id)."
+            }
+            json["areas"] = areas
+        }
+        #expect(await restarted.importReport(resolved, focused: true) { true })
+        #expect(restarted.comparison?.findings.map(\.status) == [.unknown])
+        let compared = try #require(restarted.comparison)
+        let candidate = try #require(compared.findings.first)
+        let coverage = try #require(restarted.resolutionReview(for: candidate, in: compared.scope))
+        #expect(await restarted.confirmResolution(candidate, in: compared.scope, review: coverage) { true })
+        #expect(restarted.comparison?.findings.map(\.status) == [.resolved])
+        #expect(await restarted.importReport(resolved, focused: true) { true })
+        #expect(restarted.comparison?.findings.map(\.status) == [.resolved])
+        #expect(restarted.previousScope?.findings.first { $0.id == otherID }?.status == .new)
+        #expect(restarted.comparison?.findings.first?.resolution?.citations.isEmpty == false)
+
+        let storage = try #require(try fixture.git.store.directory("ProjectHealth History-v1", create: false))
+        let filename = try #require(try storage.names(limit: 2).first)
+        let goodHistory = try #require(try storage.read(filename, limit: ProjectHealthHistory.byteLimit))
+        #expect(try storage.publish(Data("invalid history".utf8), as: filename, replace: true))
+        #expect(await restarted.importReport(try fixture.response(positive), focused: true) { true })
+        #expect(restarted.followUpResult?.report.findings.map(\.id) == [finding.id])
+        #expect(restarted.comparison?.findings.map(\.status) == [.unknown])
+        #expect(restarted.message?.contains("damaged local Project Health history") == true)
+        #expect(try storage.publish(goodHistory, as: filename, replace: true))
+        #expect(await restarted.importReport(resolved, focused: true) { true })
+        #expect(restarted.comparison?.findings.map(\.status) == [.resolved])
+
+        time += 60
+        let recurring = try #require(await restarted.prepareRecheck(previous) { true })
+        #expect(restarted.activate(recurring))
+        #expect(await restarted.importReport(try fixture.response(recurring)) { true })
+        #expect(restarted.comparison?.findings.first { $0.id == finding.id }?.status == .recurring)
+        #expect(restarted.comparison?.findings.first { $0.id == finding.id }?.prior?.date == Date(timeIntervalSince1970: 10_000))
+        #expect(restarted.comparison?.findings.first { $0.id == finding.id }?.earlierResolution != nil)
+        #expect(restarted.dismissed[finding.id] == "Accepted temporarily")
+
+        let changed = try #require(await restarted.prepareRecheck(previous) { true })
+        #expect(restarted.activate(changed))
+        let secret = "private diagnostic could contain a token"
+        let changedBytes = try fixture.response(changed) { json in
+            var findings = (json["findings"] as? [[String: Any]]) ?? []
+            findings[0]["impact"] = secret
+            json["findings"] = findings
+        }
+        #expect(await restarted.importReport(changedBytes) { true })
+        #expect(restarted.comparison?.findings.first { $0.id == finding.id }?.status == .stillOpen)
+        #expect(restarted.comparison?.findings.first { $0.id == finding.id }?.changed == true)
+        #expect(restarted.dismissed[finding.id] == nil)
+        let directory = try #require(try fixture.git.store.directory("ProjectHealth History-v1", create: false))
+        let name = try #require(try directory.names(limit: 2).first)
+        let saved = try #require(try directory.read(name, limit: ProjectHealthHistory.byteLimit))
+        let metadata = String(decoding: saved, as: UTF8.self)
+        #expect(!metadata.contains(secret))
+        #expect(!metadata.contains(fixture.checkout.path))
+        #expect(!metadata.contains("Accepted temporarily"))
+        #expect(!metadata.contains(finding.acceptanceCheck))
+    }
+
+    @Test func reviewerConfirmsOnlyTheSelectedGapUsingCurrentCoverage() async throws {
+        let fixture = try AuditFixture()
+        let controller = ProjectHealthController(git: fixture.git)
+        controller.select(fixture.checkout)
+        let initial = try fixture.request()
+        let finding = try #require(ProjectAudit.decode(fixture.original).findings.first)
+        let other = "runtime-verification.second-check"
+        let first = try fixture.response(initial) { json in
+            let original = (json["findings"] as? [[String: Any]]) ?? []
+            json["findings"] = original + original.map { item in
+                item.merging(["id": other, "impact": "The CLI error path lacks a run check."]) { _, new in new }
+            }
+        }
+        #expect(controller.activate(initial))
+        #expect(await controller.importReport(first) { true })
+
+        func recheck(_ summary: String) async throws -> Bool {
+            let request = try #require(await controller.prepare(".") { true })
+            let bytes = try fixture.response(request) { json in
+                json["findings"] = []
+                var areas = (json["areas"] as? [[String: Any]]) ?? []
+                if let index = areas.firstIndex(where: { ($0["area"] as? String) == finding.area.rawValue }) {
+                    areas[index]["status"] = "established"
+                    areas[index]["summary"] = summary
+                }
+                json["areas"] = areas
+            }
+            guard controller.activate(request) else { return false }
+            return await controller.importReport(bytes) { true }
+        }
+
+        #expect(try await recheck("The documented CLI command still lacks a smoke check for \(finding.id) and \(other)."))
+        #expect(controller.comparison?.findings.map(\.status) == [.unknown, .unknown])
+
+        let negative = try #require(controller.comparison)
+        let negativeCandidate = try #require(negative.findings.first { $0.id == finding.id })
+        let negativeCoverage = try #require(controller.resolutionReview(for: negativeCandidate, in: negative.scope))
+        #expect(negativeCoverage.coverage.summary.contains("still lacks"))
+
+        #expect(try await recheck("README now documents the executable CLI smoke check for \(finding.id)."))
+        let positive = try #require(controller.comparison)
+        let candidate = try #require(positive.findings.first { $0.id == finding.id })
+        let coverage = try #require(controller.resolutionReview(for: candidate, in: positive.scope))
+        #expect(!(await controller.confirmResolution(negativeCandidate, in: negative.scope, review: negativeCoverage) { true }))
+        #expect(controller.comparison?.findings.map(\.status) == [.unknown, .unknown])
+        #expect(await controller.confirmResolution(candidate, in: positive.scope, review: coverage) { true })
+        #expect(controller.comparison?.findings.first { $0.id == finding.id }?.status == .resolved)
+        #expect(controller.comparison?.findings.first { $0.id == other }?.status == .unknown)
+        #expect(controller.previousScope?.findings.first { $0.id == other }?.status == .new)
+        let second = try #require(controller.comparison?.findings.first { $0.id == other })
+        let secondCoverage = try #require(controller.resolutionReview(for: second, in: positive.scope))
+        try Data("working tree changed".utf8).write(to: fixture.gitFixture.repository.appendingPathComponent("README.md"))
+        #expect(!(await controller.confirmResolution(second, in: positive.scope, review: secondCoverage) { true }))
+        #expect(controller.previousScope?.findings.first { $0.id == other }?.status == .new)
+    }
+
+    @Test func incompleteMissingEvidenceFailedImportChangedScopeAndCloneDoNotClose() async throws {
+        let fixture = try AuditFixture()
+        let controller = ProjectHealthController(git: fixture.git)
+        controller.select(fixture.checkout)
+        let initial = try fixture.request()
+        #expect(controller.activate(initial))
+        #expect(await controller.importReport(try fixture.response(initial)) { true })
+
+        let pending = try #require(await controller.prepare(".") { true })
+        #expect(controller.activate(pending))
+        #expect(!(await controller.importReport(Data("offline".utf8)) { true }))
+        #expect(controller.comparison?.findings.first?.status == .unknown)
+        #expect(controller.previousScope?.findings.first?.status == .new)
+        let unverified = try fixture.response(pending) { json in
+            json["revision"] = NSNull()
+            json["findings"] = []
+        }
+        #expect(await controller.importReport(unverified) { true })
+        #expect(controller.comparison?.findings.first?.status == .unknown)
+        let missingCitation = try fixture.response(pending) { json in
+            json["findings"] = []
+            var areas = (json["areas"] as? [[String: Any]]) ?? []
+            if let index = areas.firstIndex(where: { ($0["area"] as? String) == "runtime-verification" }) {
+                areas[index]["status"] = "established"
+                areas[index]["evidence"] = []
+                areas[index]["summary"] = "CLI output now has a smoke check."
+            }
+            json["areas"] = areas
+        }
+        #expect(await controller.importReport(missingCitation) { true })
+        let missing = try #require(controller.comparison)
+        let missingFinding = try #require(missing.findings.first)
+        #expect(missingFinding.status == .unknown)
+        #expect(controller.resolutionReview(for: missingFinding, in: missing.scope) == nil)
+
+        try FileManager.default.createDirectory(at: fixture.gitFixture.repository.appending(path: "nested"),
+            withIntermediateDirectories: false)
+        let changed = try #require(await controller.prepare("nested") { true })
+        #expect(controller.activate(changed))
+        #expect(await controller.importReport(try fixture.response(changed) { json in
+            json["scope"] = "nested"
+            json["findings"] = []
+        }) { true })
+        #expect(controller.comparison?.findings.isEmpty == true)
+        #expect(controller.history.scopes.first { $0.name == "." }?.findings.first?.status == .new)
+
+        let clone = try fixture.clone("other")
+        controller.select(clone)
+        #expect(controller.previousScope == nil)
+        #expect(controller.history.scopes.isEmpty)
+        controller.select(fixture.checkout)
+        #expect(controller.history.scopes.first { $0.name == "." }?.findings.first?.status == .new)
+        controller.clearHistory { true }
+        #expect(controller.history.scopes.isEmpty)
+    }
+
+    @Test func coalescesMissedRemindersUntilAcknowledgedAndKeepsProfilesSeparate() throws {
+        let fixture = try AuditFixture()
+        let clone = try fixture.clone("profile")
+        var time = Date(timeIntervalSince1970: 1_234)
+        let controller = ProjectHealthController(git: fixture.git, clock: { time })
+        controller.select(fixture.checkout)
+        #expect(controller.history.cadence == nil)
+        controller.setCadence(.weekly) { true }
+        let scheduled = try #require(controller.history.nextReminder)
+        #expect(scheduled == time.addingTimeInterval(7 * 86_400))
+        time += 40 * 86_400
+        controller.refreshHistory()
+        #expect(controller.reminderDue)
+        #expect(controller.history.nextReminder == nil)
+        controller.select(clone)
+        #expect(!controller.reminderDue)
+        #expect(controller.history.cadence == nil)
+        let restarted = ProjectHealthController(git: fixture.git, clock: { time })
+        restarted.select(fixture.checkout)
+        restarted.refreshHistory()
+        #expect(restarted.reminderDue)
+        restarted.snooze { true }
+        #expect(!restarted.reminderDue)
+        #expect(restarted.history.nextReminder == time.addingTimeInterval(86_400))
+        restarted.refreshHistory()
+        #expect(!restarted.reminderDue)
+        time += 86_400
+        restarted.refreshHistory()
+        #expect(restarted.reminderDue)
+        restarted.setCadence(nil) { true }
+        time += 30 * 86_400
+        restarted.refreshHistory()
+        #expect(!restarted.reminderDue)
+        #expect(restarted.history.nextReminder == nil)
+        #expect(restarted.history.lastCheck == nil)
+    }
+
+    @Test func boundsScopeHistoryAndDropsOldestScopesFirst() throws {
+        let fixture = try AuditFixture()
+        let request = try fixture.request()
+        let store = ProjectHealthHistory(workspace: fixture.git.store)
+        let (record, _) = try store.update(fixture.checkout) { record in
+            for index in 0..<35 {
+                let time = Date(timeIntervalSince1970: Double(index))
+                let other = ProjectAuditRequest(scope: "scope-\(index)", checkout: request.checkout)
+                var scope = ProjectHealthHistory.Scope(other, now: time)
+                let evidence = ProjectHealthHistory.Evidence(date: time, revision: request.checkout.revision,
+                    citations: [.init(path: "README.md", line: 1)])
+                scope.findings = [.init(id: "tests.missing-check", area: .tests, status: .new, latest: evidence)]
+                scope.lastFullAudit = time
+                record.retain(scope)
+            }
+        }
+        #expect(record.scopes.count == ProjectHealthHistory.scopeLimit)
+        #expect(record.scopes.first?.name == "scope-34")
+        #expect(record.scopes.last?.name == "scope-5")
+        #expect(try store.load(fixture.checkout).scopes.count == ProjectHealthHistory.scopeLimit)
+
+        let (byteBounded, _) = try store.update(fixture.checkout) { record in
+            for index in record.scopes.indices {
+                let date = record.scopes[index].updated
+                let citations = (0..<4).map { ProjectAudit.Evidence(path: String(repeating: "a", count: 240) + "/file", line: $0 + 1) }
+                let evidence = ProjectHealthHistory.Evidence(date: date, revision: request.checkout.revision, citations: citations)
+                record.scopes[index].findings = (0..<ProjectHealthHistory.findingLimit).map {
+                    .init(id: "tests.missing-\($0)", area: .tests, status: .new, latest: evidence)
+                }
+            }
+        }
+        #expect(byteBounded.scopes.count < ProjectHealthHistory.scopeLimit)
+        #expect(byteBounded.scopes.first?.name == "scope-34")
+        let directory = try #require(try fixture.git.store.directory("ProjectHealth History-v1", create: false))
+        let filename = try #require(try directory.names(limit: 2).first)
+        let bytes = try #require(try directory.read(filename, limit: ProjectHealthHistory.byteLimit))
+        #expect(bytes.count <= ProjectHealthHistory.byteLimit)
+        #expect(try store.load(fixture.checkout).scopes.count == byteBounded.scopes.count)
+    }
+}

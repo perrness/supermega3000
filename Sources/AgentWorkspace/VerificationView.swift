@@ -112,6 +112,8 @@ struct VerificationView: View {
     let pullRequests: PullRequestsController
     let agent: AgentReading?
     let close: () -> Void
+    var healthRecheck = false
+    var healthJourney: ProjectHealthJourney?
 
     @State private var catalog: VerificationCatalog?
     @State private var sourceID: LibraryEntry.ID?
@@ -150,6 +152,10 @@ struct VerificationView: View {
                         Text(verbatim: checkout.path).font(.caption).textSelection(.enabled)
                         TextField("JUnit evidence subfolder (optional, checkout-relative)", text: $evidenceDirectory)
                             .disabled(preparing)
+                        if healthRecheck {
+                            Text("Select the feature journey and review its relevant checks before running.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                         if loading {
                             ProgressView("Loading verification recipes…").controlSize(.small)
                         } else if let catalog {
@@ -187,7 +193,10 @@ struct VerificationView: View {
             }
         }
         .task(id: refresh) { await load() }
-        .onChange(of: sourceID) { checks = []; journeys = [] }
+        .onChange(of: sourceID) {
+            checks = []
+            journeys = initialJourney(in: source)
+        }
         .sheet(item: $preview) { plan in
             VerificationPreview(plan: plan, current: current, execute: {
                 guard current(), !busy, preview?.id == plan.id else { return }
@@ -378,13 +387,26 @@ struct VerificationView: View {
             let updated = try await Task.detached(priority: .utility) { try runner.catalog(checkout) }.value
             guard !Task.isCancelled, current() else { return }
             catalog = updated
-            if !updated.sources.contains(where: { $0.id == sourceID }) { sourceID = updated.sources.first?.id }
-            error = nil
+            if let healthJourney, let target = updated.sources.first(where: { !initialJourney(in: $0).isEmpty }) {
+                sourceID = target.id
+                journeys = [healthJourney.id]
+                error = nil
+            } else {
+                if !updated.sources.contains(where: { $0.id == sourceID }) { sourceID = updated.sources.first?.id }
+                error = healthJourney == nil ? nil : "The earlier recipe or journey is unavailable. Select a current journey."
+            }
         } catch {
             guard !Task.isCancelled, current() else { return }
             catalog = nil
             self.error = error.localizedDescription
         }
+    }
+
+    private func initialJourney(in source: VerificationSource?) -> Set<String> {
+        guard let source, let healthJourney,
+            source.recipe.journeys.contains(where: { ProjectHealthJourney(source: source, journey: $0) == healthJourney })
+        else { return [] }
+        return [healthJourney.id]
     }
 
     private func review(_ mode: Mode, _ source: VerificationSource) {

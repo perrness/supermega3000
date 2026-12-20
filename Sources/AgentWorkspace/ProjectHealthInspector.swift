@@ -7,6 +7,7 @@ struct ProjectHealthInspector: View {
     let prompt: (ProjectAuditRequest, ProjectAudit.Finding?) -> Void
     let improve: (ProjectImprovement, ProjectImprovement.Endpoint) -> Void
     let reaudit: (ProjectAuditRequest, ProjectAudit.Finding) -> Void
+    let history: ProjectHealthHistoryView?
     let openProfile: () -> Void
     let review: () -> Void
     let pendingGitChange: Bool
@@ -86,6 +87,7 @@ struct ProjectHealthInspector: View {
                         }
                     }
                 }
+                if let history { history.id(LibraryCheckout(checkout)) }
                 if let result = controller.result { report(result) }
             } else {
                 ContentUnavailableView("No Verified Checkout Selected", systemImage: "folder")
@@ -253,6 +255,14 @@ struct ProjectHealthInspector: View {
                         Task {
                             if await controller.checkPrompt(request, finding: true, current: isCurrent) {
                                 prompt(request, finding)
+                            }
+                        }
+                    }
+                    Button("Recheck") {
+                        guard let previous = controller.request else { return }
+                        Task {
+                            if let request = await controller.prepare(previous.scope, current: isCurrent) {
+                                reaudit(request, finding)
                             }
                         }
                     }
