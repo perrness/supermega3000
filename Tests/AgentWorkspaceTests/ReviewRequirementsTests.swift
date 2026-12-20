@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 
 @testable import AgentWorkspace
@@ -160,10 +161,33 @@ struct ReviewRequirementsTests {
         review.decideRequirement(.flagged, criterion: "R2", request: request.id)
         #expect(review.requirementDecisions == ["R1": .confirmed, "R2": .flagged])
         #expect(review.browser.viewed.isEmpty)
+        let checkout = try #require(review.primaryCheckout)
+        let inputs = try #require(await review.readRequirementInputs(request: request.id))
+        let artifactPath = fixture.root.appendingPathComponent("playtest.txt")
+        try Data("observed behavior".utf8).write(to: artifactPath)
+        let artifact = try VerificationEvidenceFile(importing: artifactPath)
+        let playtest = ReviewRequirementEvidence.Manual(checkout: checkout, snapshot: try #require(inputs[checkout]),
+            name: "Source navigation", notes: "Opened unchanged test source", blocked: false, artifact: artifact)
+        #expect(review.setRequirementRecord(.manual(playtest), criterion: "R1", request: request.id))
+        #expect(review.requirementRecord(criterion: "R1", request: request.id) != nil)
+        #expect(review.requirementRecord(criterion: "R3", request: request.id) == nil)
+        let host = NSHostingView(rootView: ReviewRequirementEvidenceView(controller: review,
+            verification: VerificationController(), chat: nil, guide: guide, entry: guide.requirements[0],
+            current: true, inputs: inputs))
+        host.frame = NSRect(x: 0, y: 0, width: 640, height: 240)
+        host.layoutSubtreeIfNeeded()
+        #expect(host.fittingSize.height > 0)
+        #expect(review.setRequirementRecord(nil, criterion: "R1", request: request.id))
+        #expect(review.setRequirementRecord(.manual(playtest), criterion: "R1", request: request.id))
+        #expect(review.requirementDecisions == ["R1": .confirmed, "R2": .flagged])
+        #expect(review.browser.viewed.isEmpty)
 
         review.guideIssue = ReviewRequirements.issue(for: jira, criteria: criteria + "\n- New requirement",
             description: nil, loaded: true)
         #expect(!review.isCurrentRequirementsMapping(request))
+        #expect(review.requirementRecord(criterion: "R1", request: request.id) == nil)
+        #expect(!review.setRequirementRecord(.manual(playtest), criterion: "R1", request: request.id))
+        #expect(await review.readRequirementInputs(request: request.id) == nil)
         #expect(review.openGuideAnchor(anchor, criterion: "R1") == nil)
         #expect(!review.isCurrentTrackedGuideSource(test, request: request.id, criterion: "R1"))
         review.decideRequirement(nil, criterion: "R1", request: request.id)

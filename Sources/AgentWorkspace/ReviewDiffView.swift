@@ -10,6 +10,12 @@ struct ReviewDiffView: View {
     @Binding var sideBySide: Bool
     var guideLanding: ReviewController.GuideLanding? = nil
     var guideFileNavigation: UUID? = nil
+    var preventionTerminal: TerminalController?
+    var currentPreventionTask: (@MainActor () -> ReviewPrompt.TaskContext?)?
+    var verification: VerificationController?
+    @State private var prevention = ReviewPreventionPresentation()
+    @State private var preventionInserting = false
+    @State private var showPreventionEvidence = false
     @ViewState private var position = ReviewPosition()
     @State private var expandedCheckpoint: UUID?
     @State private var side: ReviewSource.Side?
@@ -98,6 +104,40 @@ struct ReviewDiffView: View {
                 controller.browser.selection == guideLanding.file
             else { return }
             changeMode(guideLanding.side, target: guideLanding.line)
+        }
+        .sheet(item: $prevention.draft, onDismiss: insertPrevention) { draft in
+            ReviewPreventionView(draft: draft) { skill, behavior, implementation, text in
+                guard !preventionInserting, prevention.draft?.id == draft.id, draft.launch.handoff.isCurrent() else { return }
+                prevention.approve(draft.id) {
+                    let added = await draft.launch.insert(text, prompt: skill, revalidate: {
+                        await controller.verifyPrevention(draft.request, visit: visit)
+                    }, isLatest: { preventionInserting })
+                    if added {
+                        retainPrevention(draft, behavior: behavior, implementation: implementation)
+                        position.receipt = "Added prompt to chat"
+                    } else if controller.visit == visit {
+                        controller.error = "Couldn’t insert the prevention prompt. The comparison or terminal may have changed. Refresh and prepare the request again, or use Copy Prompt."
+                    }
+                }
+            } copy: { behavior, implementation, text in
+                guard !preventionInserting, prevention.draft?.id == draft.id, draft.launch.handoff.isCurrent() else { return }
+                preventionInserting = true
+                Task {
+                    defer { preventionInserting = false }
+                    let fresh = await controller.verifyPrevention(draft.request, visit: visit)
+                    guard prevention.draft?.id == draft.id, draft.launch.handoff.isCurrent() else { return }
+                    guard fresh else {
+                        prevention.draft = nil
+                        controller.error = "The comparison changed. Refresh before copying the prevention prompt."
+                        return
+                    }
+                    if controller.copyPrompt(text) {
+                        retainPrevention(draft, behavior: behavior, implementation: implementation)
+                        position.receipt = "Copied prompt"
+                        prevention.draft = nil
+                    }
+                }
+            }
         }
         .sheet(item: $draft, onDismiss: insertDraft) { draft in
             ReviewPromptEditor(title: draft.intent.rawValue, text: draft.text, chat: draft.chat, isCurrent: draft.isCurrent) { text in
@@ -506,6 +546,22 @@ struct ReviewDiffView: View {
                 Text("\(selection.count) selected").monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 0)
+            if let context = controller.context, let evidence = verification?.preventionEvidence[context] {
+                Button("Prevention Evidence", systemImage: "checklist") { showPreventionEvidence = true }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless)
+                    .help("Inspect the original example and subsequent verification")
+                    .popover(isPresented: $showPreventionEvidence) {
+                        let current = controller.prevention(selection, in: diff, visit: visit, source: source)
+                        ReviewPreventionEvidenceView(evidence: evidence,
+                            run: evidence.request.observedRun(in: verification?.completed ?? [:], after: evidence.date),
+                            canImplement: evidence.request.checkout != nil && current == evidence.request
+                                && !preventionInserting) {
+                            showPreventionEvidence = false
+                            preparePrevention(selection, in: diff, source: source,
+                                selectionIsCurrent: selectionGuard(selection, in: diff, source: source), previous: evidence)
+                        }
+                    }
+            }
             Button("Copy with line numbers", systemImage: "doc.on.doc") { copy(selection, in: diff, source: source) }
                 .labelStyle(.iconOnly).buttonStyle(.borderless).disabled(selection.isEmpty)
                 .help("Copy code with file paths and line numbers (⌘C)")
@@ -556,6 +612,10 @@ struct ReviewDiffView: View {
     ) {
         let isCurrent = selectionGuard(rows, in: diff, source: source)
         guard isCurrent() else { return }
+        if intent == .preventRecurrence {
+            preparePrevention(rows, in: diff, source: source, selectionIsCurrent: isCurrent)
+            return
+        }
         guard let text = controller.selectionPrompt(intent, rows: rows, in: diff, visit: visit, source: source, task: task)
         else {
             controller.error = "Couldn’t prepare the selected lines. Try a smaller selection or refresh the comparison."
@@ -564,6 +624,56 @@ struct ReviewDiffView: View {
         let prepared = Draft(intent: intent, text: text, chat: chat, isCurrent: isCurrent)
         promptID = prepared.id
         draft = prepared
+    }
+
+    private func preparePrevention(
+        _ rows: IndexSet, in diff: ReviewDiff, source: ReviewController.SourceRequest?,
+        selectionIsCurrent: @escaping @MainActor () -> Bool, previous: ReviewPreventionEvidence? = nil
+    ) {
+        guard !preventionInserting, selectionIsCurrent() else { return }
+        guard let request = controller.prevention(rows, in: diff, visit: visit, source: source) else {
+            controller.error = "Couldn’t prepare the selected example. Try a smaller selection or refresh the comparison."
+            return
+        }
+        guard previous == nil || request == previous?.request else { return }
+        let terminal = preventionTerminal
+        let connection = terminal?.connectionID
+        let terminalContext = terminal?.reviewContext
+        let matching = request.checkout != nil && request.checkout == terminalContext?.checkout.map(LibraryCheckout.init)
+            && request.context == terminalContext
+        let destination = matching && chat != nil ? terminal?.skillChat : nil
+        let problem: String?
+        if request.checkout == nil {
+            problem = "This selection spans checkouts. Copy the analysis prompt or select lines in a single checkout."
+        } else if destination == nil {
+            problem = "Choose an attached Codex or Copilot terminal in the reviewed checkout to insert this prompt."
+        } else {
+            problem = nil
+        }
+        let launch = SkillLaunch(checkout: request.checkout, issue: nil,
+            taskTitle: task?.title ?? "Local review",
+            handoff: GuardedPromptHandoff(chat: destination) {
+                selectionIsCurrent() && controller.isCurrentPrevention(request, visit: visit)
+                    && terminal?.connectionID == connection && terminal?.reviewContext == terminalContext
+                    && (currentPreventionTask.map { $0() == task } ?? true)
+            })
+        prevention.draft = ReviewPreventionDraft(request: request, launch: launch, destinationProblem: problem, previous: previous)
+    }
+
+    private func retainPrevention(
+        _ draft: ReviewPreventionDraft, behavior: ReviewPrevention.Behavior, implementation: ReviewPrevention.Implementation?
+    ) {
+        verification?.retainPrevention(ReviewPreventionEvidence(request: draft.request, behavior: behavior,
+            date: draft.previous?.date ?? Date(), implementation: implementation))
+    }
+
+    private func insertPrevention() {
+        guard let send = prevention.dismissed() else { return }
+        preventionInserting = true
+        Task {
+            defer { preventionInserting = false }
+            await send()
+        }
     }
 
     private func insertDraft() {

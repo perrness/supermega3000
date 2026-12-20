@@ -170,13 +170,41 @@ enum TerminalProcessScanner {
         return TerminalProcessActivity(processes: processes, complete: complete && index == queue.count)
     }
 
+    static func foregroundChild(of parent: Identity) -> Identity? {
+        var children = [pid_t](repeating: 0, count: 8)
+        let count = children.withUnsafeMutableBufferPointer {
+            proc_listchildpids(parent.pid, $0.baseAddress, Int32($0.count * MemoryLayout<pid_t>.stride))
+        }
+        guard count > 0, count < children.count else { return nil }
+        let candidates = children.prefix(Int(count)).compactMap(Identity.init).filter {
+            $0.parent == parent.pid && $0.group == parent.group && $0.foreground
+        }
+        return candidates.count == 1 ? candidates.first : nil
+    }
+
+    static func isInsideCheckout(_ root: String, process: Identity) -> Bool {
+        guard process.sameProcess(as: Identity(process.pid)), var directory = workingDirectory(process.pid),
+            directory.utf8.elementsEqual(root.utf8) || directory.utf8.starts(with: (root + "/").utf8)
+        else { return false }
+        while !directory.utf8.elementsEqual(root.utf8) {
+            // A nested clone or worktree can have its own skill definitions.
+            var info = stat()
+            guard lstat(directory + "/.git", &info) == -1, errno == ENOENT else { return false }
+            directory = (directory as NSString).deletingLastPathComponent
+        }
+        return true
+    }
+
     private static func location(_ pid: pid_t) -> LocationPrefixes? {
+        workingDirectory(pid).flatMap(LocationPrefixes.init)
+    }
+
+    private static func workingDirectory(_ pid: pid_t) -> String? {
         var info = proc_vnodepathinfo()
         let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
         guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, size) == size else { return nil }
         return withUnsafeBytes(of: &info.pvi_cdir.vip_path) { bytes in
-            guard let path = String(bytes: bytes.prefix { $0 != 0 }, encoding: .utf8) else { return nil }
-            return LocationPrefixes(path)
+            String(bytes: bytes.prefix { $0 != 0 }, encoding: .utf8)
         }
     }
 

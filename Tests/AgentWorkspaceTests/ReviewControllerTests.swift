@@ -5,6 +5,31 @@ import Testing
 
 @MainActor
 struct ReviewControllerTests {
+    @Test func selectedHealthCheckoutOnlyOverridesItsOriginatingSession() async throws {
+        let fixture = try GitFixture()
+        let repository = try LocalRepository(path: fixture.repository.path)
+        let task = WorkspaceTask(repository: repository)
+        func context() -> ReviewContext {
+            let session = WorkspaceSession(id: UUID(), task: task, program: .codex, directory: fixture.repository,
+                worktreeID: nil)
+            return ReviewContext(task: task, repository: repository, session: session)
+        }
+        let originating = context()
+        let later = context()
+        let review = ReviewController(git: ReviewGit(store: WorkspaceStore(location: fixture.support)))
+        var suggested = [UUID?]()
+        await review.open(originating, selectedCheckoutContext: originating) { _ in
+            suggested.append(originating.sessionID)
+            return nil
+        }
+        #expect(suggested.isEmpty && review.primaryCheckout == originating.checkout)
+        await review.open(later, selectedCheckoutContext: originating) { _ in
+            suggested.append(later.sessionID)
+            return nil
+        }
+        #expect(suggested == [later.sessionID])
+    }
+
     private func load(_ review: ReviewController) async {
         await review.loadPreviews(visit: review.visit, request: review.browser.loadRequest)
     }

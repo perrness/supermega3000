@@ -40,7 +40,8 @@ struct AgentWorkspaceApp: App {
                 WorkspaceView(
                     terminal: delegate.terminal, jira: delegate.jira, workflows: delegate.workflows,
                     reviews: delegate.reviews, keepAwake: delegate.keepAwake, theme: $theme,
-                    keyboardCommands: delegate.keyboardCommands, updates: delegate.updates, acceptsInput: !intro.isVisible)
+                    keyboardCommands: delegate.keyboardCommands, updates: delegate.updates, verification: delegate.verification,
+                    acceptsInput: !intro.isVisible)
                     .disabled(intro.isVisible)
                     .allowsHitTesting(!intro.isVisible)
                     .accessibilityHidden(intro.isVisible)
@@ -128,6 +129,7 @@ final class WorkspaceDelegate: NSObject, NSApplicationDelegate {
     let reviews = ReviewController()
     let keepAwake = KeepAwakeController()
     let updates = UpdateController()
+    let verification = VerificationController()
     private var terminationPending = false
 
     func edit(_ action: Selector, in window: NSWindow?) {
@@ -156,7 +158,7 @@ final class WorkspaceDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard terminationPending || workflows.pending else {
+        guard terminationPending || workflows.pending || verification.hasActiveRuns else {
             return updates.finishQuit(approved: true) ? .terminateNow : .terminateCancel
         }
         updates.quitWillWaitForSave()
@@ -175,8 +177,11 @@ final class WorkspaceDelegate: NSObject, NSApplicationDelegate {
                 alert.addButton(withTitle: "Quit Without Saving")
                 approved = alert.runModal() == .alertSecondButtonReturn
             }
+            if approved { await verification.stopForQuit() }
+            let shouldTerminate = updates.finishQuit(approved: approved)
+            if !shouldTerminate { verification.resumeAfterCancelledQuit() }
             terminationPending = false
-            sender.reply(toApplicationShouldTerminate: updates.finishQuit(approved: approved))
+            sender.reply(toApplicationShouldTerminate: shouldTerminate)
         }
         return .terminateLater
     }

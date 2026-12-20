@@ -27,7 +27,8 @@ struct PullRequestTests {
             "isDraft": true, "state": "OPEN", "repository": ["nameWithOwner": slug, "owner": ["id": owner]],
             "headRepository": ["nameWithOwner": "person/fork"], "headRefName": "feature",
             "updatedAt": "2025-05-10T13:20:00Z", "totalCommentsCount": NSNull(), "reviewDecision": "APPROVED",
-            "commits": ["nodes": [["commit": ["statusCheckRollup": ["state": "SUCCESS"]]]]],
+            "commits": ["nodes": [["commit": ["oid": String(repeating: "a", count: 40),
+                "statusCheckRollup": ["state": "SUCCESS"]]]]],
         ]
     }
 
@@ -79,6 +80,7 @@ struct PullRequestTests {
         #expect(personal.exceedsSearchLimit)
         let pr = try #require(personal.rows.first)
         #expect(pr.isDraft && pr.comments == nil && pr.reviewDecision == "APPROVED" && pr.checkState == "SUCCESS")
+        #expect(pr.checkCommit == String(repeating: "a", count: 40))
         #expect(pr.url.absoluteString == "https://github.com/person/project/pull/4")
 
         env["PR_FILTER"] = "filter=is:pr author:@me is:open sort:updated-desc"
@@ -264,6 +266,65 @@ struct PullRequestTests {
             try writeErrors(signals + [critical])
             await #expect(throws: PullRequestError.request) { try await client.list(.personal, .open, nil) }
         }
+    }
+
+    @MainActor @Test func verificationCheckCacheMatchesForkCommitSessionAndAccountWithOriginalObservationTime() async throws {
+        let suite = "verification-ci-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let fixture = try GitFixture()
+        let fork = try #require(GitHubRepository(slug: "person/fork"))
+        try fixture.git("remote", "add", "origin", "https://github.com/" + fork.slug)
+        let repository = try LocalRepository(path: fixture.repository.path)
+        let checkout = ReviewCheckout(task: WorkspaceTask(repository: repository), repository: repository, managed: nil)
+        let review = ReviewGit(store: WorkspaceStore(location: fixture.support))
+        let commit = try fixture.git("rev-parse", "HEAD")
+        let request = GitHubPullRequest(id: "PR_ci", number: 4, title: "Fixture", state: .open, isDraft: false,
+            repository: Self.repo, headRepository: fork, headRef: "main", updatedAt: Date(), comments: nil,
+            reviewDecision: nil, checkState: "SUCCESS", checkCommit: commit)
+        let firstResponse = Date(timeIntervalSince1970: 100)
+        let secondResponse = Date(timeIntervalSince1970: 400)
+        var clock = firstResponse
+        let controller = PullRequestsController(defaults: defaults, list: { scope, _, _ in
+            PullRequestPage(viewer: scope == .personal ? Self.viewer : Self.other, rows: [request], nextCursor: nil)
+        }, lookup: { _, _, _ in throw PullRequestError.request }, now: { clock })
+        let session = UUID()
+        await controller.selectSession(session)
+        await controller.activate()
+        clock = Date(timeIntervalSince1970: 200)
+        let inspected = await PullRequestCheckout.inspect(checkout, review: review)
+        controller.updateCheckout(try #require(inspected), session: session)
+        #expect(controller.checks(session: session, repository: fork, revision: commit).first?.observed == firstResponse)
+        clock = Date(timeIntervalSince1970: 300)
+        controller.link(request.id, to: session)
+        controller.deactivate()
+        #expect(controller.viewer == nil)
+        let match = try #require(controller.checks(session: session, repository: fork, revision: commit).first)
+        #expect(match.status == "SUCCESS")
+        #expect(match.baseRepository == Self.repo && match.number == 4)
+        #expect(match.headRepository == fork)
+        #expect(match.observed == firstResponse)
+        #expect(controller.checks(session: session, repository: Self.repo, revision: commit).isEmpty)
+        let original = await VerificationRevisionCheck.read(checkout, git: review, includeInputs: false)
+        #expect(original.revision == commit)
+        #expect(original.snapshot == nil)
+        try fixture.git("commit", "--allow-empty", "-qm", "new commit in the same checkout")
+        let moved = await VerificationRevisionCheck.read(checkout, git: review, includeInputs: false)
+        let newCommit = try #require(moved.revision)
+        #expect(newCommit != commit)
+        #expect(controller.sessionID == session)
+        #expect(controller.checks(session: session, repository: fork, revision: newCommit).isEmpty)
+        await controller.selectSession(UUID())
+        #expect(controller.checks(session: session, repository: fork, revision: commit).isEmpty)
+        await controller.selectSession(session)
+        #expect(controller.checks(session: session, repository: fork, revision: commit).count == 1)
+        clock = secondResponse
+        await controller.activate()
+        #expect(controller.checks(session: session, repository: fork, revision: commit).first?.observed == secondResponse)
+        await controller.setScope(.accessible)
+        controller.deactivate()
+        await controller.setScope(.personal)
+        #expect(controller.checks(session: session, repository: fork, revision: commit).isEmpty)
     }
 
     @MainActor @Test func confirmedLinksSurviveRelaunchAndFiltersAndStayInTheirAccountScopeAndSession() async throws {

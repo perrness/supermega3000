@@ -291,10 +291,11 @@ struct ReviewDisk {
 
     static func scan(
         path: String, index: Data, attributes: [Data: ReviewLineEndings], intent: Data, others: Data,
-        files: inout [ReviewFile], capturing: Set<Data> = [], hashLength: Int? = nil,
+        files: inout [ReviewFile], capturing: Set<Data> = [], includeWorkingPaths: Bool = false, hashLength: Int? = nil,
         indexBytes: ((ReviewBlob) throws -> Data)? = nil
-    ) throws -> (digest: String, captured: [Data: ReviewBlob]) {
+    ) throws -> (digest: String, captured: [Data: ReviewBlob], workingPaths: Set<Data>) {
         var captured: [Data: ReviewBlob] = [:]
+        var workingPaths: Set<Data> = []
         var budget = 128 * 1024 * 1024
         var digest = SHA256()
         var pending = Set(try ReviewFile.records(intent))
@@ -324,6 +325,7 @@ struct ReviewDisk {
                 let disk = try read(name, under: path, limit: min(budget, 16 * 1024 * 1024), hashLength: length)
                 guard disk.version != nil || before != nil else { throw WorkspaceError.changed }
                 observed = disk
+                if includeWorkingPaths, disk.version?.isRegular == true { workingPaths.insert(key) }
                 if capturing.contains(key) { captured[key] = disk.version }
                 budget -= disk.bytes.count
                 guard before != disk.version else { return }
@@ -420,6 +422,6 @@ struct ReviewDisk {
                 try compare(try ReviewFile.path(bytes), with: nil, untracked: true)
             }
         }
-        return (digest.finalize().map { String(format: "%02x", $0) }.joined(), captured)
+        return (digest.finalize().map { String(format: "%02x", $0) }.joined(), captured, workingPaths)
     }
 }

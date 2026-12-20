@@ -274,23 +274,25 @@ extension SessionManager {
     func remove(_ confirmed: WorktreeStatus) throws -> WorkspaceCatalog {
         let tree = confirmed.workspace
         if let block = confirmed.removalBlock { throw WorkspaceError(block) }
-        return try store.update { catalog in
-            guard catalog.workspace(for: tree.task, in: tree.repository) == tree else { throw WorkspaceError.changed }
-            try requireUnused(tree)
-            let current = try status(of: tree, forRemoval: true)
-            if let block = current.removalBlock { throw WorkspaceError(block) }
-            guard current == confirmed else { throw WorkspaceError.changed }
-            do {
-                try git.remove(tree)
-                guard try fileInfo(tree.path) == nil,
-                    try !git.trees(in: tree.repository).contains(where: { $0.path == tree.path }),
-                    try git.branches(in: tree.repository).contains(LocalBranch(name: tree.branch, tip: current.tip))
-                else { throw WorkspaceError.uncertain }
-            } catch {
-                throw WorkspaceError(
-                    "Git removal could not be confirmed. Inspect \(tree.path) and \(tree.branch) manually.")
+        return try CheckoutReservation.withExclusiveAccess(tree.path, identity: tree.directory) {
+            try store.update { catalog in
+                guard catalog.workspace(for: tree.task, in: tree.repository) == tree else { throw WorkspaceError.changed }
+                try requireUnused(tree)
+                let current = try status(of: tree, forRemoval: true)
+                if let block = current.removalBlock { throw WorkspaceError(block) }
+                guard current == confirmed else { throw WorkspaceError.changed }
+                do {
+                    try git.remove(tree)
+                    guard try fileInfo(tree.path) == nil,
+                        try !git.trees(in: tree.repository).contains(where: { $0.path == tree.path }),
+                        try git.branches(in: tree.repository).contains(LocalBranch(name: tree.branch, tip: current.tip))
+                    else { throw WorkspaceError.uncertain }
+                } catch {
+                    throw WorkspaceError(
+                        "Git removal could not be confirmed. Inspect \(tree.path) and \(tree.branch) manually.")
+                }
+                catalog.worktrees.removeAll { $0.id == tree.id }
             }
-            catalog.worktrees.removeAll { $0.id == tree.id }
         }
     }
 

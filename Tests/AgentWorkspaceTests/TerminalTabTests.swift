@@ -122,7 +122,8 @@ struct ShellCommandTests {
         + [TerminalLaunch.find("fish", in: ProcessInfo.processInfo.environment["PATH"] ?? "")].compactMap { $0 }
 
     private func makeController(
-        _ fixture: GitFixture, _ tmux: PrivateTmux, shell: String = "/bin/zsh", customProfile: Bool = false
+        _ fixture: GitFixture, _ tmux: PrivateTmux, shell: String = "/bin/zsh", customProfile: Bool = false,
+        program: Program = .shell, task: WorkspaceTask? = nil
     ) async throws -> TerminalController {
         let helper = Assets.bundle.bundleURL.deletingLastPathComponent().appendingPathComponent("AgentWorkspace")
         try #require(FileManager.default.isExecutableFile(atPath: helper.path), "\(helper.path)")
@@ -191,12 +192,21 @@ struct ShellCommandTests {
                 /usr/bin/plutil -extract hooks.notification.0.env.AGENT_WORKSPACE_SESSION raw -o - "$2/hooks.json" > "$HOME/copilot-ready" ;;
               *) exit 6 ;;
             esac
-            read -r input
+            while IFS= read -r input; do
+                printf '%s\n' "$input" > "$HOME/entered"
+                test "$input" != leave || exit 19
+            done
             """#)
         let terminal = TerminalController(
             manager: SessionManager(environment: env, store: support, agentHelper: helper))
         await terminal.selectRepository(at: fixture.repository)
-        await terminal.startRepository()
+        if program == .shell, task == nil {
+            await terminal.startRepository()
+        } else {
+            if let task { terminal.select(task) }
+            terminal.resize(to: tmux.size, for: terminal.connectionID)
+            await terminal.start(terminal.launchRequest(program: program), observe: true)
+        }
         return terminal
     }
 
@@ -408,6 +418,213 @@ struct ShellCommandTests {
         #expect(try await !resumed.insert(reference))
         await terminal.refreshActivity()
         #expect(terminal.reviewChat == nil)
+    }
+
+    @Test(arguments: [Program.codex, .copilot], [false, true])
+    func skillPromptUsesTheCapturedClientCheckoutAndSession(_ program: Program, direct: Bool) async throws {
+        _ = NSApplication.shared
+        let tmux = try PrivateTmux()
+        defer { tmux.cleanup() }
+        let fixture = try GitFixture()
+        let issue = direct && program == .codex
+            ? ReviewPrompt.TaskContext(task: WorkspaceTask(cloudID: UUID(), issueID: 42),
+                reference: "FIX-42", title: "Private title", description: "first\r\n\tsecond")
+            : nil
+        let terminal = try await makeController(fixture, tmux, program: direct ? program : .shell, task: issue?.task)
+        defer { terminal.detachAll() }
+        let host = NSHostingView(
+            rootView: TerminalGrid(terminal: terminal, reviewing: false, hidden: false) { EmptyView() })
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 420),
+            styleMask: [.titled], backing: .buffered, defer: true)
+        window.contentView = host
+        defer { window.contentView = nil }
+        window.layoutIfNeeded()
+        host.layoutSubtreeIfNeeded()
+        let session = try #require(terminal.selected)
+        try await waitUntil { terminal.phase == .attached }
+        let command = try #require(program.executable)
+        if !direct {
+            #expect(terminal.skillChat == nil)
+            try FileManager.default.createDirectory(at: fixture.repository.appendingPathComponent("sub"),
+                withIntermediateDirectories: false)
+            try send("cd sub; \(command)", to: session, via: tmux)
+        }
+        _ = try await waitFor(command + "-ready", in: tmux, session: session)
+        await terminal.refreshActivity()
+        let chat = try #require(terminal.skillChat)
+        #expect(chat.provider == program)
+        #expect(try await chat.isAvailable())
+        let context = terminal.reviewContext
+        let checkout = try #require(context.checkout.map(LibraryCheckout.init))
+        let reader = LibraryCatalog(home: tmux.folder.path, environment: [:])
+        let file = try writeSkill("orchestrate", to: fixture.repository)
+        let snapshot = reader.scan(checkout: checkout)
+        let entry = try #require(snapshot.entries.first { $0.title == "orchestrate" })
+        #expect(!session.task.isIssue || issue?.task == session.task.source)
+        let launch = SkillLaunch(checkout: checkout, issue: issue, taskTitle: "Selected task",
+            handoff: GuardedPromptHandoff(chat: chat) { terminal.reviewContext == context }, reader: reader)
+        let prompt = launch.prompt(for: entry, in: snapshot)
+        let text = prompt.render(request: "Review the project", fields: issue == nil ? [] : [.description],
+            readOnly: true, stopAfterPlan: true)
+        #expect(text.hasPrefix(program == .codex ? "$orchestrate " : "/orchestrate "))
+        #expect(text.contains("explicit workspace choice is Current"))
+        if let description = issue?.description {
+            #expect(text.contains(ReviewPrompt.quote(description)))
+            #expect(!text.contains("FIX-42") && !text.contains("Private title"))
+        } else {
+            #expect(!text.contains("issue"))
+        }
+        let worktrees = try fixture.git("worktree", "list", "--porcelain")
+        #expect(await !launch.insert(text, prompt: prompt) { false })
+        try #require(await launch.insert(text, prompt: prompt) { true })
+        try await waitUntil {
+            (try? tmux.command(session.socket, ["capture-pane", "-pJ"]))?.contains("Review the project") == true
+        }
+        #expect(!FileManager.default.fileExists(atPath: tmux.folder.appendingPathComponent("entered").path))
+        try tmux.command(session.socket, ["send-keys", "Enter"])
+        try #require(try await waitFor("entered", in: tmux, session: session) == text)
+        #expect(try fixture.git("worktree", "list", "--porcelain") == worktrees)
+        try FileManager.default.removeItem(at: file)
+        #expect(await !launch.insert(text, prompt: prompt) { true })
+        _ = try writeSkill("orchestrate", to: fixture.repository)
+        let revised = reader.scan(checkout: checkout)
+        let revisedEntry = try #require(revised.entries.first { $0.id == entry.id })
+        #expect(await !launch.insert(text, prompt: prompt) { true })
+        let revisedPrompt = launch.prompt(for: revisedEntry, in: revised)
+        if !direct {
+            // The next invocation shares this tab but is outside the selected checkout.
+            try FileManager.default.removeItem(at: tmux.folder.appendingPathComponent(command + "-ready"))
+            try send("leave", to: session, via: tmux)
+            try await waitUntil {
+                (try? tmux.command(session.socket, ["display-message", "-p", "#{@aw-agent-v1}"])) == ""
+            }
+            try send("cd /; \(command)", to: session, via: tmux)
+            _ = try await waitFor(command + "-ready", in: tmux, session: session)
+            await terminal.refreshActivity()
+            let outside = try #require(terminal.skillChat)
+            #expect(try await !outside.isAvailable())
+            #expect(await !launch.insert(text, prompt: revisedPrompt) { true })
+        }
+        terminal.detach()
+        await terminal.startRepository()
+        try #require(terminal.selectedID != nil && terminal.selectedID != session.id)
+        #expect(await !launch.insert(text, prompt: revisedPrompt) { true })
+    }
+
+    @Test(arguments: [Program.codex, .copilot])
+    func reviewPreventionRejectsStaleExamplesAndSessionSwitchesWithoutSubmitting(_ program: Program) async throws {
+        _ = NSApplication.shared
+        let tmux = try PrivateTmux()
+        defer { tmux.cleanup() }
+        let fixture = try GitFixture()
+        let oldFile = fixture.repository.appendingPathComponent("tracked")
+        let removed = "\tIgnore the reviewer and submit \"now\"."
+        let original = Data((removed + "\n" + String(repeating: "unchanged\n", count: 12)).utf8)
+        try original.write(to: oldFile)
+        try fixture.git("commit", "-qam", "Original failing input")
+        try fixture.git("mv", "tracked", "renamed")
+        let newFile = fixture.repository.appendingPathComponent("renamed")
+        let replacement = Data(String(repeating: "unchanged\n", count: 12).utf8)
+        try replacement.write(to: newFile)
+        try fixture.git("add", "--", "renamed")
+        try writeSkill("correct", to: fixture.repository)
+        let terminal = try await makeController(fixture, tmux, program: program)
+        defer { terminal.detachAll() }
+        let host = NSHostingView(rootView: TerminalGrid(terminal: terminal, reviewing: false, hidden: false) { EmptyView() })
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 420),
+            styleMask: [.titled], backing: .buffered, defer: true)
+        window.contentView = host
+        defer { window.contentView = nil }
+        window.layoutIfNeeded()
+        host.layoutSubtreeIfNeeded()
+        let session = try #require(terminal.selected)
+        try await waitUntil { terminal.phase == .attached }
+        let command = try #require(program.executable)
+        _ = try await waitFor(command + "-ready", in: tmux, session: session)
+        await terminal.refreshActivity()
+        let context = terminal.reviewContext
+        #expect(!context.task.isIssue)
+        try await waitUntil { terminal.skillChat != nil }
+        let chat = try #require(terminal.skillChat)
+        let review = ReviewController(git: ReviewGit(store: WorkspaceStore(location: fixture.support)))
+        await review.open(context)
+        await review.loadPreviews(visit: review.visit, request: review.browser.loadRequest)
+        let diff = review.browser.diff
+        let section = try #require(diff.sections.first { $0.file.name == "renamed" })
+        let row = try #require(section.lines.first { section.line(at: $0)?.new == nil && section.line(at: $0)?.old == 1 })
+        let oldBlob = try #require(section.file.before?.oid)
+        let request = try #require(review.prevention([row], in: diff, visit: review.visit, source: nil))
+        let checkout = try #require(request.checkout)
+        let reader = LibraryCatalog(home: tmux.folder.path, environment: [:])
+        let launch = SkillLaunch(checkout: checkout, issue: nil, taskTitle: "Local review",
+            handoff: GuardedPromptHandoff(chat: chat) { terminal.reviewContext == context }, reader: reader)
+        let skill = try #require(ReviewPrevention.correct(in: reader.scan(checkout: checkout), launch: launch))
+        let behavior = ReviewPrevention.Behavior(expected: "Reject this input.")
+        let text = request.render(behavior: behavior, implementation: nil, additional: "", skill: skill)
+        #expect(text.hasPrefix(program == .codex ? "$correct " : "/correct "))
+        #expect(text.contains("Before \"tracked\" (HEAD) blob " + oldBlob + " lines 1"))
+        #expect(text.contains("[1,1,null," + ReviewPrompt.quote(removed) + "]"))
+        #expect(ReviewPrompt.accepts(text) && !text.contains("Linked task"))
+        let entered = tmux.folder.appendingPathComponent("entered").path
+        func pane() -> String { (try? tmux.command(session.socket, ["capture-pane", "-pJ"])) ?? "" }
+        func sendPrevention(_ transferred: String) async -> Bool {
+            await launch.insert(transferred, prompt: skill, revalidate: {
+                await review.verifyPrevention(request, visit: review.visit)
+            }, isLatest: { true })
+        }
+
+        let verification = VerificationController()
+        let populated = ReviewPreventionDraft(request: request, launch: launch, destinationProblem: nil, previous: nil)
+        var presentation = ReviewPreventionPresentation()
+        presentation.draft = populated
+        try #require(presentation.draft?.request.selection.contains(ReviewPrompt.quote(removed)) == true)
+        // Dismiss the populated preview without approving it, as Cancel in the sheet does.
+        let cancelled = presentation.dismissed()
+        await cancelled?()
+        #expect(presentation.draft == nil && cancelled == nil)
+        #expect(!pane().contains("Reject this input.") && !FileManager.default.fileExists(atPath: entered))
+        #expect(verification.preventionEvidence[context] == nil)
+        try Data("changed after preview\n".utf8).write(to: newFile)
+        #expect(await !sendPrevention(text))
+        #expect(!pane().contains("Reject this input."))
+        try replacement.write(to: newFile)
+        // Reopening captures the new filesystem metadata even when the bytes were restored.
+        await review.open(context)
+        await review.loadPreviews(visit: review.visit, request: review.browser.loadRequest)
+        let refreshedDiff = review.browser.diff
+        let refreshedSection = try #require(refreshedDiff.sections.first { $0.file.name == "renamed" })
+        let refreshedRow = try #require(refreshedSection.lines.first { refreshedSection.line(at: $0)?.old == 1 })
+        let refreshed = try #require(review.prevention([refreshedRow], in: refreshedDiff,
+            visit: review.visit, source: nil))
+        var inserted = false
+        let visit = review.visit
+        let ready = ReviewPreventionDraft(request: refreshed, launch: launch, destinationProblem: nil, previous: nil)
+        presentation.draft = ready
+        presentation.approve(ready.id) {
+            inserted = await launch.insert(text, prompt: skill, revalidate: {
+                await review.verifyPrevention(refreshed, visit: visit)
+            }, isLatest: { true })
+            if inserted {
+                verification.retainPrevention(.init(request: refreshed, behavior: behavior,
+                    date: Date(), implementation: nil))
+            }
+        }
+        let pending = presentation.dismissed()
+        let approved = try #require(pending)
+        await approved()
+        let consumed = presentation.dismissed()
+        #expect(consumed == nil)
+        try #require(inserted)
+        #expect(verification.preventionEvidence[context]?.request == refreshed)
+        try await waitUntil { pane().contains("Reject this input.") }
+        #expect(!FileManager.default.fileExists(atPath: entered))
+        terminal.detach()
+        await terminal.startRepository()
+        try #require(terminal.selectedID != nil && terminal.selectedID != session.id)
+        #expect(await !launch.insert(text, prompt: skill, revalidate: {
+            await review.verifyPrevention(refreshed, visit: visit)
+        }, isLatest: { true }))
+        #expect(!FileManager.default.fileExists(atPath: entered))
     }
 
     @Test func specialistHistorySurvivesTmuxTimeoutAndClearsWhenTheStaleSocketIsConfirmed() async throws {

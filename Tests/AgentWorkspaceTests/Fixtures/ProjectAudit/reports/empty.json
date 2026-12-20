@@ -1,0 +1,121 @@
+{
+  "version": 1,
+  "requestId": "audit-empty",
+  "revision": "2222222222222222222222222222222222222222",
+  "scope": ".",
+  "areas": [
+    {
+      "area": "instructions",
+      "status": "established",
+      "summary": "Local instructions describe archive ownership.",
+      "evidence": [
+        {
+          "path": "AGENTS.md",
+          "line": 3
+        }
+      ]
+    },
+    {
+      "area": "build-run",
+      "status": "not-applicable",
+      "summary": "The archive has no executable features or build artifacts.",
+      "evidence": [
+        {
+          "path": "AGENTS.md",
+          "line": 2
+        }
+      ]
+    },
+    {
+      "area": "package-boundaries",
+      "status": "not-applicable",
+      "summary": "The archive has no executable features or build artifacts.",
+      "evidence": [
+        {
+          "path": "AGENTS.md",
+          "line": 2
+        }
+      ]
+    },
+    {
+      "area": "static-checks",
+      "status": "not-applicable",
+      "summary": "The archive has no executable features or build artifacts.",
+      "evidence": [
+        {
+          "path": "AGENTS.md",
+          "line": 2
+        }
+      ]
+    },
+    {
+      "area": "tests",
+      "status": "not-applicable",
+      "summary": "The archive has no executable features or build artifacts.",
+      "evidence": [
+        {
+          "path": "AGENTS.md",
+          "line": 2
+        }
+      ]
+    },
+    {
+      "area": "runtime-verification",
+      "status": "not-applicable",
+      "summary": "The archive has no executable features or build artifacts.",
+      "evidence": [
+        {
+          "path": "AGENTS.md",
+          "line": 2
+        }
+      ]
+    },
+    {
+      "area": "properties",
+      "status": "not-applicable",
+      "summary": "The archive has no executable features or build artifacts.",
+      "evidence": [
+        {
+          "path": "AGENTS.md",
+          "line": 2
+        }
+      ]
+    },
+    {
+      "area": "feature-coverage",
+      "status": "not-applicable",
+      "summary": "The archive has no executable features or build artifacts.",
+      "evidence": [
+        {
+          "path": "AGENTS.md",
+          "line": 2
+        }
+      ]
+    },
+    {
+      "area": "ci",
+      "status": "not-applicable",
+      "summary": "The archive has no executable features or build artifacts.",
+      "evidence": [
+        {
+          "path": "AGENTS.md",
+          "line": 2
+        }
+      ]
+    },
+    {
+      "area": "recurring-workarounds",
+      "status": "not-applicable",
+      "summary": "Archive changes are managed at the source.",
+      "evidence": [
+        {
+          "path": "AGENTS.md",
+          "line": 3
+        }
+      ]
+    }
+  ],
+  "findings": [],
+  "gaps": [],
+  "truncated": false
+}

@@ -4,9 +4,13 @@ struct ReviewGuideView: View {
     let controller: ReviewController
     let chat: ReviewChat?
     let task: ReviewPrompt.TaskContext?
+    var verification: VerificationController?
+    var evidenceChat: ReviewChat?
     let showChange: (String) -> Void
     let showAnchor: (ReviewGuide.Anchor, String?) -> Void
 
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var requirementInputs: (UUID, [ReviewCheckout: VerificationRun.Snapshot]?)?
     @State private var sheet: Sheet?
     @State private var pending: Outgoing?
     @State private var receipt: String?
@@ -76,6 +80,19 @@ struct ReviewGuideView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(16)
+            }
+        }
+        .task(id: scenePhase == .active && controller.guide.map({ controller.isCurrentRequirementsMapping($0.request) }) == true
+            ? controller.guide?.request.id : nil)
+        {
+            requirementInputs = nil
+            guard scenePhase == .active, let request = controller.guide?.request, request.requirements != nil,
+                controller.isCurrentRequirementsMapping(request) else { return }
+            while !Task.isCancelled {
+                let inputs = await controller.readRequirementInputs(request: request.id)
+                guard !Task.isCancelled else { return }
+                requirementInputs = (request.id, inputs)
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
             }
         }
         .sheet(item: $sheet, onDismiss: insertDraft) { item in
@@ -212,8 +229,6 @@ struct ReviewGuideView: View {
                 : "Loaded issue criteria changed or are unavailable. Regenerate the mapping."
             Label(label, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
         }
-        Text("Source links locate code and tests. Test execution and passing results were not verified.")
-            .foregroundStyle(.secondary)
         if input.omitted {
             Text("Some criteria exceeded the request limits and were omitted.").foregroundStyle(.orange)
         }
@@ -221,9 +236,15 @@ struct ReviewGuideView: View {
             let decision = current ? controller.requirementDecisions[entry.id] : nil
             VStack(alignment: .leading, spacing: 6) {
                 Text(verbatim: entry.criterion.text).font(.headline).textSelection(.enabled)
-                Text(verbatim: decision?.rawValue ?? entry.evidence.rawValue).foregroundStyle(.secondary)
+                Text(verbatim: "Source evidence · " + entry.evidence.rawValue).foregroundStyle(.secondary)
                 requirementLinks("Implementation", entry.implementation, entry: entry, guide: guide, current: current)
                 requirementLinks("Test source", entry.tests, entry: entry, guide: guide, current: current)
+                if let verification {
+                    ReviewRequirementEvidenceView(controller: controller, verification: verification, chat: evidenceChat,
+                        guide: guide, entry: entry, current: current && scenePhase == .active,
+                        inputs: requirementInputs.flatMap { $0.0 == guide.request.id ? $0.1 : nil })
+                }
+                Text(verbatim: "Human decision · " + (decision?.rawValue ?? "None")).foregroundStyle(.secondary)
                 if entry.mapping == nil {
                     Text("The result omits this criterion.").foregroundStyle(.secondary)
                 }

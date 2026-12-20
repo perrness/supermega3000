@@ -207,6 +207,9 @@ struct LibraryTests {
         ])
         let build = try #require(result.entries.first { $0.title == "build" })
         let reviewer = try #require(result.entries.first { $0.title == "reviewer" })
+        #expect(build.sourcePath == skill.path)
+        #expect(result.warnings.contains { $0.contains("/missing: broken or inaccessible skill installation link") })
+        #expect(result.warnings.contains { $0.contains("/work: project skill links are not followed") })
         #expect(try fixture.catalog.read(build) == "# Build")
         #expect(try fixture.catalog.read(reviewer) == "# Agent")
 
@@ -219,6 +222,140 @@ struct LibraryTests {
         #expect(throws: WorkflowError.self) {
             try fixture.catalog.readMarkdown(fixture.checkout.appendingPathComponent("AGENTS.md"))
         }
+    }
+
+    @Test func readsTopLevelSkillMetadataAndReportsClientOverlapAndMissingDefinitions() throws {
+        let fixture = LibraryFixture()
+        defer { fixture.cleanup() }
+        _ = try fixture.write("home/.agents/skills/install-name/SKILL.md", text: """
+            ---
+            name: 'shared-plan' # personal command
+            description: >- # summary
+              Prepare a plan with #evidence
+              from a review.
+            metadata:
+              name: ignored
+              description: ignored
+            ---
+            # Instructions
+            """)
+        _ = try fixture.write("project/.codex/skills/project-name/SKILL.md", text: #"""
+            ---
+            name: "shared-plan" # project command
+            description: "Plan changes with \"#context\"." # summary
+            ---
+            """#)
+        _ = try fixture.write("project/.github/skills/codex-only/SKILL.md")
+        _ = try fixture.write("project/.codex/skills/codex-only/SKILL.md", text: """
+            ---
+            description: 'Keep ''#tracking'' references.' # summary
+            ---
+            """)
+        _ = try fixture.write("project/.codex/skills/plain-hash/SKILL.md", text: """
+            ---
+            description: Record issue#42 here. # summary
+            ---
+            """)
+        _ = try fixture.write("project/.agents/skills/no-definition/references/example.md")
+        _ = try fixture.write("project/.agents/skills/nested-only/SKILL.md", text: """
+            ---
+            details:
+              name: nested
+              description: Hidden
+            ---
+            """)
+        let checkout = try fixture.recordedCheckout()
+        let snapshot = fixture.catalog.scan(checkout: checkout)
+        let personal = try #require(snapshot.entries.first { $0.id.scope == .personal })
+        let project = try #require(snapshot.entries.first { $0.id.scope == .checkout(checkout) && $0.title == "shared-plan" })
+        #expect(personal.title == "shared-plan")
+        #expect(personal.skillDescription == "Prepare a plan with #evidence from a review.")
+        #expect(personal.matches("prepare review"))
+        #expect(project.skillDescription == "Plan changes with \"#context\".")
+        #expect(snapshot.entries.first { $0.provider == .codex && $0.title == "codex-only" }?.skillDescription
+            == "Keep '#tracking' references.")
+        #expect(snapshot.entries.first { $0.title == "plain-hash" }?.skillDescription == "Record issue#42 here.")
+        #expect(snapshot.collisions[personal.id] == [.codex])
+        #expect(snapshot.collisions[project.id] == [.codex])
+        #expect(snapshot.collisions.count == 2)
+        #expect(snapshot.entries.first { $0.title == "nested-only" }?.skillDescription == nil)
+        #expect(snapshot.warnings.contains { $0.contains("/no-definition: SKILL.md is missing") })
+    }
+
+    @Test func persistsLocalProfileAcrossRestartAndWorktreesButNotClones() throws {
+        let git = try GitFixture()
+        let clone = git.root.appendingPathComponent("clone")
+        let linked = git.root.appendingPathComponent("linked")
+        let remote = "https://example.invalid/team/repository.git"
+        try git.git("remote", "add", "origin", remote)
+        // Duplicate the complete checkout, including its remote and Git history.
+        try FileManager.default.copyItem(at: git.repository, to: clone)
+        try git.git("worktree", "add", "--detach", linked.path)
+        let mainCheckout = try LibraryCatalog.trustedSource(at: git.repository)
+        let linkedCheckout = try LibraryCatalog.trustedSource(at: linked)
+        let cloneCheckout = try LibraryCatalog.trustedSource(at: clone)
+        #expect(linkedCheckout.repository == mainCheckout.repository)
+        #expect(linkedCheckout.directory != mainCheckout.directory && linkedCheckout.admin != nil)
+        let library = LibraryCatalog(home: git.root.path, environment: [:])
+        let install = git.root.appendingPathComponent(".agents/skills/personal/SKILL.md")
+        let relative = ".agents/skills/project/SKILL.md"
+        for url in [install, git.repository.appendingPathComponent(relative),
+            linked.appendingPathComponent(relative), clone.appendingPathComponent(relative)] {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("# Original".utf8).write(to: url)
+        }
+        let entries = library.scan(checkout: mainCheckout).entries
+        let personal = try #require(entries.first { $0.id.scope == .personal })
+        let project = try #require(entries.first { $0.id.scope == .checkout(mainCheckout) })
+        let store = LibraryProfileStore(support: git.support)
+        #expect(try store.profile(for: mainCheckout) == nil)
+        #expect(try fileInfo(git.support.path) == nil)
+        let profile = try store.update(mainCheckout, trusting: linkedCheckout) {
+            $0.client = .copilot
+            $0.pins = [LibrarySkillPreference(personal)]
+            $0.sharing = [LibrarySkillPreference(project)]
+        }
+        let restarted = LibraryProfileStore(support: git.support)
+        #expect(try restarted.profile(for: mainCheckout) == profile)
+        #expect(try restarted.profile(for: linkedCheckout) == profile)
+        #expect(try restarted.profile(for: cloneCheckout) == nil)
+        let linkedSnapshot = library.scan(checkout: linkedCheckout)
+        let linkedSkill = try #require(linkedSnapshot.entries.first { $0.id.scope == .checkout(linkedCheckout) })
+        #expect(try library.read(linkedSkill) == "# Original")
+        #expect(LibrarySkillPreference(linkedSkill) == LibrarySkillPreference(project))
+        #expect(linkedSnapshot.entries.filter(profile.suggests).map(\.id) == [personal.id])
+        #expect(profile.missing(in: linkedSnapshot).isEmpty)
+        #expect(try git.git("status", "--porcelain", at: linked) == "?? .agents/")
+        #expect(try git.git("status", "--porcelain") == "?? .agents/")
+
+        try FileManager.default.removeItem(at: install)
+        #expect(profile.missing(in: library.scan(checkout: linkedCheckout)) == [LibrarySkillPreference(personal)])
+        let directory = git.support.appendingPathComponent("Agent Workspace/Library Profiles-v1")
+        let json = directory.appendingPathComponent("profiles.json")
+        #expect(!String(decoding: try Data(contentsOf: json), as: UTF8.self).contains("# Original"))
+        #expect(try fileInfo(directory.path).map { $0.st_mode & 0o777 } == 0o700)
+        #expect(try fileInfo(json.path).map { $0.st_mode & 0o777 } == 0o600)
+        let identity = try #require(try fileInfo(json.path)).st_ino
+        _ = try restarted.update(linkedCheckout) { $0.client = .codex }
+        #expect(try fileInfo(json.path)?.st_ino != identity)
+        #expect(try restarted.profile(for: mainCheckout)?.client == .codex)
+        let unsafe = git.repository.appendingPathComponent("app-support")
+        #expect(throws: WorkflowError.self) { try LibraryProfileStore(support: unsafe).update(mainCheckout) { _ in } }
+        #expect(try fileInfo(unsafe.path) == nil)
+        let insideSource = clone.appendingPathComponent("app-support")
+        let sourceStore = LibraryProfileStore(support: insideSource)
+        #expect(throws: WorkflowError.self) {
+            try sourceStore.update(mainCheckout, trusting: cloneCheckout) { _ in }
+        }
+        #expect(try fileInfo(insideSource.path) == nil)
+        #expect(try sourceStore.profile(for: mainCheckout) == nil)
+        try git.git("worktree", "remove", "--force", linked.path)
+        #expect(!LibraryCatalog.verifies(linkedCheckout))
+        #expect(try restarted.profile(for: mainCheckout)?.trustedSource == linkedCheckout)
+        let unsupported = Data(#"{"version":2,"records":[]}"#.utf8)
+        try unsupported.write(to: json)
+        #expect(throws: WorkflowError.self) { try restarted.update(mainCheckout) { $0.client = nil } }
+        #expect(try Data(contentsOf: json) == unsupported)
     }
 
     @Test func rereadsRegularReplacementsAndRejectsUnsafeContentAndPathChanges() throws {
@@ -520,17 +657,24 @@ struct LibraryTests {
         let checkout = try fixture.recordedCheckout()
         let other = try fixture.recordedCheckout(alternative.deletingLastPathComponent().deletingLastPathComponent())
         let browser = LibraryBrowser()
-        await browser.refresh(checkout: checkout, reader: fixture.catalog)
+        let profiles = LibraryProfileStore(support: fixture.root.appendingPathComponent("App Support"))
+        _ = try profiles.update(checkout) { $0.client = .codex }
+        _ = try profiles.update(other) { $0.client = .copilot }
+        await browser.refresh(checkout: checkout, reader: fixture.catalog, profiles: profiles)
         let first = try #require(browser.results(for: checkout)?.entries.first)
+        #expect(browser.profile?.client == .codex)
         #expect(browser.results(for: other) == nil)
         let slow = SlowReader(catalog: fixture.catalog)
-        let oldScan = Task { await browser.refresh(checkout: checkout, reader: slow) }
+        let oldScan = Task { await browser.refresh(checkout: checkout, reader: slow, profiles: profiles) }
         defer { slow.unblock.signal() }
         try await waitUntil { slow.started.wait(timeout: .now()) == .success }
-        await browser.refresh(checkout: other, reader: fixture.catalog)
+        await browser.refresh(checkout: other, reader: fixture.catalog, profiles: profiles)
         slow.unblock.signal()
         await oldScan.value
         #expect(browser.results(for: checkout) == nil)
+        #expect(browser.profile?.client == .copilot)
+        browser.updateProfile(for: checkout, store: profiles) { $0.client = nil }
+        #expect(try profiles.profile(for: checkout)?.client == .codex)
         let second = try #require(browser.results(for: other)?.entries.first)
         #expect(first.id != second.id)
 
@@ -541,6 +685,68 @@ struct LibraryTests {
         try FileManager.default.removeItem(at: alternative)
         await browser.refresh(checkout: other, reader: fixture.catalog)
         #expect(browser.results(for: other)?.entries.isEmpty == true)
+    }
+
+    @Test @MainActor func refreshUpdatesTrustedSourceAvailabilityWithoutChangingProfileOrScan() async throws {
+        let fixture = LibraryFixture()
+        defer { fixture.cleanup() }
+        let checkout = try fixture.recordedCheckout()
+        let git = try GitFixture()
+        let linked = git.root.appendingPathComponent("linked")
+        try git.git("worktree", "add", "--detach", linked.path)
+        let source = try LibraryCatalog.trustedSource(at: linked)
+        let (_, admin) = try ReviewGit().linkedIdentity(at: source.path, repository: source.repository)
+        let profiles = LibraryProfileStore(support: fixture.root.appendingPathComponent("App Support"))
+        let profile = try profiles.update(checkout, trusting: source) { _ in }
+        let browser = LibraryBrowser()
+        await browser.refresh(checkout: checkout, reader: fixture.catalog, profiles: profiles)
+        let snapshot = try #require(browser.results(for: checkout))
+        #expect(browser.trustedSourceAvailable == true)
+
+        func checkAvailability(_ available: Bool) async {
+            await browser.refresh(checkout: checkout, reader: fixture.catalog, profiles: profiles)
+            #expect(browser.trustedSourceAvailable == available)
+            #expect(browser.results(for: checkout) == snapshot)
+            #expect(browser.profile == profile)
+        }
+
+        for url in [git.repository.appendingPathComponent(".git/HEAD"),
+            URL(fileURLWithPath: admin).appendingPathComponent("HEAD")] {
+            let head = try Data(contentsOf: url)
+            try FileManager.default.removeItem(at: url)
+            #expect(throws: WorkflowError.self) { try LibraryCatalog.trustedSource(at: linked) }
+            await checkAvailability(false)
+            try head.write(to: url)
+            await checkAvailability(true)
+        }
+        let commondir = git.repository.appendingPathComponent(".git/commondir")
+        try Data("../redirect\n".utf8).write(to: commondir)
+        await checkAvailability(false)
+        try FileManager.default.removeItem(at: commondir)
+        await checkAvailability(true)
+        try git.git("worktree", "remove", linked.path)
+        await checkAvailability(false)
+    }
+
+    @Test @MainActor func delayedProfileReadDoesNotOverwriteAnEditDuringRefresh() async throws {
+        let fixture = LibraryFixture()
+        defer { fixture.cleanup() }
+        let checkout = try fixture.recordedCheckout()
+        let profiles = LibraryProfileStore(support: fixture.root.appendingPathComponent("App Support"))
+        _ = try profiles.update(checkout) { $0.client = .codex }
+        let browser = LibraryBrowser()
+        await browser.refresh(checkout: checkout, reader: fixture.catalog, profiles: profiles)
+
+        let reader = SlowReader(catalog: fixture.catalog)
+        let refresh = Task { await browser.refresh(checkout: checkout, reader: reader, profiles: profiles) }
+        defer { reader.unblock.signal() }
+        try await waitUntil { reader.started.wait(timeout: .now()) == .success }
+        browser.updateProfile(for: checkout, store: profiles) { $0.client = .copilot }
+        reader.unblock.signal()
+        await refresh.value
+
+        #expect(browser.profile?.client == .copilot)
+        #expect(try profiles.profile(for: checkout)?.client == .copilot)
     }
 }
 

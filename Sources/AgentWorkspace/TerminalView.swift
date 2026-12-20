@@ -315,14 +315,16 @@ final class TerminalDisplay: AppTerminalView, TerminalSurfaceLifecycleDelegate {
 @MainActor
 struct ReviewChat {
     let sessionID: UUID
+    let provider: Program?
     let isAvailable: () async throws -> Bool
     private let paste: (String, @MainActor () -> Bool) async throws -> Bool
 
     init(
-        sessionID: UUID, isAvailable: @escaping () async throws -> Bool,
+        sessionID: UUID, provider: Program? = nil, isAvailable: @escaping () async throws -> Bool,
         paste: @escaping (String, @MainActor () -> Bool) async throws -> Bool
     ) {
         self.sessionID = sessionID
+        self.provider = provider
         self.isAvailable = isAvailable
         self.paste = paste
     }
@@ -334,12 +336,25 @@ struct ReviewChat {
 }
 
 extension TerminalController {
-    var reviewChat: ReviewChat? {
-        guard let session = selected, phase == .attached, operation == nil, reviewContext.checkout != nil
+    var reviewChat: ReviewChat? { capturedChat(verifyCheckout: false) }
+    var skillChat: ReviewChat? { capturedChat(verifyCheckout: true) }
+
+    private func capturedChat(verifyCheckout: Bool) -> ReviewChat? {
+        guard let session = selected, phase == .attached, operation == nil, let checkout = reviewContext.checkout
         else { return nil }
         let tab = activeTab(in: session)
         let directAgent = activePane.directReviewAgent
         guard tab?.agent?.isForeground == true || directAgent != nil else { return nil }
+        let provider = tab?.agent?.program ?? session.program
+        weak let originalDisplay = display
+        func skillProcess() -> TerminalProcessScanner.Identity? {
+            if let agent = tab?.agent, let helper = TerminalProcessScanner.Identity(agent.pid) {
+                return TerminalProcessScanner.foregroundChild(of: helper)
+            }
+            return directAgent.flatMap { TerminalProcessScanner.Identity($0.pid) }
+        }
+        let originalAgent = verifyCheckout ? skillProcess() : nil
+        if verifyCheckout && originalAgent == nil { return nil }
 
         @MainActor func destination(
             _ controller: TerminalController, connection: UUID, context: ReviewContext
@@ -348,6 +363,12 @@ extension TerminalController {
                 controller.selected?.matches(session) == true, controller.phase == .attached, controller.operation == nil,
                 controller.activeTab(in: session) == tab, let display = controller.display, !display.isHidden
             else { return nil }
+            if verifyCheckout {
+                guard display === originalDisplay, let originalAgent, let agent = skillProcess(),
+                    originalAgent.sameProcess(as: agent), agent.foreground,
+                    TerminalProcessScanner.isInsideCheckout(checkout.path, process: agent)
+                else { return nil }
+            }
             return display
         }
 
@@ -361,7 +382,7 @@ extension TerminalController {
             return directAgent.sameProcess(as: live) && live?.foreground == true
         }
 
-        return ReviewChat(sessionID: session.id, isAvailable: { [weak self, connectionID, reviewContext] in
+        return ReviewChat(sessionID: session.id, provider: provider, isAvailable: { [weak self, connectionID, reviewContext] in
             guard let self, destination(self, connection: connectionID, context: reviewContext) != nil,
                 try await foreground(in: self)
             else { return false }

@@ -87,6 +87,7 @@ struct ReviewSnapshot: Sendable {
     let date = Date()
     var branch: ReviewBranch?
     var diskFingerprint: [String]?
+    var workingPaths: Set<Data>?
 
 
     var complete: Bool { !files.contains { $0.problem != nil } }
@@ -301,7 +302,8 @@ struct ReviewGit: Sendable {
     }
 
     func read(
-        _ checkout: ReviewCheckout, branch request: ReviewBranchRequest? = nil, reusing previous: ReviewSnapshot? = nil
+        _ checkout: ReviewCheckout, branch request: ReviewBranchRequest? = nil, reusing previous: ReviewSnapshot? = nil,
+        includeWorkingPaths: Bool = false
     ) throws -> ReviewSnapshot {
         let current = try inspect(checkout)
         let path = current.checkout.path
@@ -329,7 +331,8 @@ struct ReviewGit: Sendable {
         let capturing = branch == nil ? Set<Data>() : Set(files.map { Data($0.name.utf8) })
         let disk = try ReviewDisk.scan(
             path: path, index: index, attributes: ReviewLineEndings.attributes(attributes), intent: intent, others: others,
-            files: &files, capturing: capturing, hashLength: branch.map { $0.head.count },
+            files: &files, capturing: capturing, includeWorkingPaths: includeWorkingPaths,
+            hashLength: branch.map { $0.head.count },
             indexBytes: branch.map { _ in { blob in try self.blob(blob, at: path, limit: 16 * 1024 * 1024) } })
         try verify(current, branch: branch)
         guard try git.reviewData(indexArgs, in: path) == index,
@@ -345,7 +348,8 @@ struct ReviewGit: Sendable {
         let fingerprint = [index, attributes, intent, others].map(WorkflowText.hash)
         return try snapshot(
             current, branch: branch, files: files, parts: fingerprint + [WorkflowText.hash(staged), disk.digest],
-            diskFingerprint: branch == nil ? nil : fingerprint, previous: previous)
+            diskFingerprint: branch == nil ? nil : fingerprint,
+            workingPaths: includeWorkingPaths ? disk.workingPaths : nil, previous: previous)
     }
 
     private func verify(_ expected: ReviewTarget, branch: ReviewBranch?) throws {
@@ -358,7 +362,7 @@ struct ReviewGit: Sendable {
 
     private func snapshot(
         _ target: ReviewTarget, branch: ReviewBranch?, files: [ReviewFile], parts: [String],
-        diskFingerprint: [String]? = nil, previous: ReviewSnapshot?
+        diskFingerprint: [String]? = nil, workingPaths: Set<Data>? = nil, previous: ReviewSnapshot?
     ) throws -> ReviewSnapshot {
         var files = files
         if let previous, previous.target.checkout == target.checkout, previous.branch == branch,
@@ -375,7 +379,7 @@ struct ReviewGit: Sendable {
         }
         return ReviewSnapshot(
             target: target, files: files, digest: try WorkflowText.hash(WorkflowText.encode(identity + parts)),
-            branch: branch, diskFingerprint: diskFingerprint)
+            branch: branch, diskFingerprint: diskFingerprint, workingPaths: workingPaths)
     }
 
     private func workingChanges(

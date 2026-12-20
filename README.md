@@ -628,6 +628,118 @@ visible match. Expand a skill’s related documents using its disclosure button.
 new or changed files, and the Library also checks periodically when visible
 in the active window.
 
+Skills are grouped under **Personal** and **Project**. Library shows the
+declared name and description where available, labels the client provider, and
+shows the source path in the reader. Linked personal installations also show
+their install path. Duplicate skill names are marked for each affected client.
+Open **Scan details** to see missing definitions or broken installation links.
+
+Open **Project Profile** to choose a preferred client and, optionally, identify
+a trusted local Git checkout as your skills source. Use a skill’s menu to pin
+it. **Suggested skills only** filters skills by client and pins. The preference
+applies to Library suggestions. The CLI controls its own discovery, permissions
+and cloud execution.
+
+The profile belongs to the main checkout, so related worktrees share it and
+separate clones have separate profiles. Use **Select for Sharing** on a project
+skill to record a local selection for sharing. Preferences are saved in
+`~/Library/Application Support/Agent Workspace/Library Profiles-v1/`. Choosing
+a trusted source, pinning or selecting for sharing writes only to this local
+profile. The app keeps project and personal skills files in their original locations.
+
+Open **Maintenance** in Library to inspect available and installed skill files
+and the local Codex and Copilot role model and effort settings. **Preview
+Installation** runs the trusted checkout’s `scripts/link.py` with the selected
+client and any skipped skills. Review the paths and resolve conflicts before
+choosing **Apply Installation**. Apply repeats the preview and uses the installer
+for all changes. Start a fresh CLI session after installation.
+
+Maintenance requires Python 3.11 or newer. **Run Offline Evaluation** runs
+`python3 -B -m unittest discover -s evals -v` from the trusted checkout. You
+can copy the preview or evaluation command to a terminal. Library reports
+results from commands it observes. Optional
+model-backed trials require separate setup described in the skills checkout’s
+`evals/README.md`.
+
+### Review upstream skill updates
+
+In Library, open **Upstream Updates** beside **Maintenance**. Use **Open
+Report** with a local v1 JSON report, the weekly `upstream-report` ZIP from the
+skills repository’s GitHub Actions run, or its extracted `report.json`.
+Library shows the report file’s modification time and each source’s commit
+time. The report format carries these commit times and has no generation
+timestamp. Stale reports, partial results and unavailable checkouts can be
+inspected in Library. New, moved and deleted discoveries are informational.
+
+Use the trusted skills repository’s local mirrors and an approved, unlinked
+skills checkout on a clean proposal branch. Generate both files from that
+checkout so their pins agree. Keep outputs and any overlay outside it. For
+example, with local bare mirrors of the `matt` and `pstack` sources:
+
+```sh
+git switch -c upstream-review/grill
+review_dir=$(mktemp -d /private/tmp/skills-review.XXXXXXXX)
+matt_mirror=/path/to/matt.git
+pstack_mirror=/path/to/pstack.git
+python3 -B scripts/check_upstream.py --json --repo "matt=$matt_mirror" \
+  --repo "pstack=$pstack_mirror" > "$review_dir/report.json"
+python3 -B scripts/review_upstream.py --repo "matt=$matt_mirror" \
+  --repo "pstack=$pstack_mirror" preview --mapping grill-me > "$review_dir/preview.json"
+```
+
+Supply `--repo ID=/path/to/mirror.git` for every source in the skills manifest
+when generating a complete report, and use the same mirrors throughout the
+review. A missing mirror produces a partial report. See the trusted skills
+checkout’s `upstream/review.md` for the producer’s workflow.
+Use a private, user-owned directory with no symlinked path components when
+opening the report and preview in Library.
+
+Open that report and use **Import Review Preview**. **View Upstream Diff**
+shows the old-to-new comparison. **Compare with Mine** adds the old-to-local
+comparison. Both include supporting files, conflict indicators and producer
+warnings. Review large or binary content at its pinned blob as directed by
+the producer preview. **Adapt with Agent** opens an editable prompt to copy
+into a separate personal skills session, including when the configured skills
+checkout is unavailable. The prompt uses the report’s mapping and revision
+identifiers and excludes work repository context.
+
+A complete report that matches the trusted manifest and HEAD, and a fresh
+producer preview pinned to the same proposal branch, enable **Mark Reviewed**
+and **Skip This Revision**. Pick an eligible decision, explain it, and list
+skill-relative write or delete paths for Adapt. **Defer** leaves the mapping
+pending when you close the dialog. **Export Handoff** is available for Take,
+Adapt or Skip and saves a new JSON file outside Git checkouts. The handoff
+carries the selected decision and the other mappings’ existing deferrals. For
+adaptation writes, put the prepared files at `OVERLAY/MAPPING_ID/relative/path`.
+
+Continue in the skills checkout using the exported file as `--handoff`. Use
+`scripts/review_upstream.py candidate` to build and inspect the patch, then
+`verify` with the inspected candidate digest and `apply` with its verification
+receipt. Use `--overlay` consistently when applicable. Follow the test
+authorization and proposal branch steps in `upstream/review.md`. Opening a
+report, editing a decision and exporting only prepare review material. The
+producer’s apply stages the reviewed changes and manifest. After committing an
+approved proposal, generate and reopen a report for the new skills revision
+to see the updated review state.
+
+To prepare a skill prompt, use **Run Skill** on a Library skill row, or press
+**⌘K**, search for **Run Skill** and press Return. Search the skill list and
+press Return again. Project profile suggestions appear first. Review the
+selected definition, CLI and checkout, then edit the request. Issue reference,
+title and description are opt-in and appear as quoted text in the preview.
+
+Choose **Read-only** or **Stop after plan** when either constraint applies.
+An `orchestrate` prompt records **Current** or **Use worktree** from the selected
+checkout and asks the agent to reuse it. The launcher creates no worktree.
+When a skill command is ambiguous or unavailable, the preview uses a
+plain-language invocation with the selected definition's path. Copilot's
+built-in `/plan` also uses that fallback.
+
+**Insert into Chat** checks the selected definition and foreground Codex or
+Copilot session again before pasting. Press Enter in the terminal when you
+are ready to submit. Use **Copy Prompt** if the target is unavailable or a
+change prevents insertion. The editor keeps your request if insertion fails.
+
 **Open Markdown…** opens a local UTF-8 Markdown file you own, up to 64 KiB.
 The reader shows formatted Markdown and its source, or selectable TOML text.
 Use the document’s reload button to reread it from disk. Each task or session
@@ -767,14 +879,38 @@ source, and viewed marks come from the existing comparison.
    With the code table focused, **Shift-Command-L** opens the selection menu.
    Choose **Explain**, **Why changed**, **Check for bugs/regressions**,
    **Show affected callers**, **Show relevant tests**, **Suggest simplification**,
-   or **Request change**.
+   **Request change**, or **Prevent Recurrence**.
 3. Review and edit the prompt. It includes checked review locations, selected
-   text within a size limit, and linked issue context when available. The first
-   six actions ask for analysis only. With **Request change**, fill in the
-   requested edit before inserting.
+   text within a size limit, and linked issue context when available. The
+   analysis actions keep the checkout read-only. Use **Request change** for an
+   immediate edit or **Prevent Recurrence** to propose a safeguard for the
+   selected mistake.
 4. Choose **Insert into Chat** to paste into the verified Codex or Copilot
    terminal, then submit manually. Use **Copy Prompt** when no eligible agent
    is available or to copy your draft.
+
+With **Prevent Recurrence**, enter the expected behavior and optionally an
+example that must stay valid and a verification criterion. Include any relevant
+issue details yourself. Review shows the original selection and line anchors,
+including the old path and blob for removed lines. You can add instructions in
+the preview. The request asks
+the selected CLI’s `correct` skill for a read-only proposal. Insert requires
+a single matching checkout and a current comparison. If the skill is missing
+or has competing definitions, check **Library** for one compatible `correct`
+installation or choose **Copy Prompt** for the plain-language request.
+
+After reviewing the proposal, open **Prevention Evidence** in the Review
+toolbar and choose **Implement Selected Prevention**. Specify the selected
+safeguard and the checkout-relative files it may edit. Review previews a
+separate request through the existing orchestration route, scoped to those
+files and local verification. Both requests require manual terminal
+submission and keep viewed marks, team instructions and finding resolution
+under your control. **Prevention Evidence** keeps the original example
+alongside the latest subsequent local run for the same task and checkout, when
+available. **Verification** also offers **Prevention Evidence**. Inspect the
+command and JUnit cases there, or run the proposed command to inspect its
+output. If you’ve switched views, reselect the original lines in Review to
+prepare a follow-up against the same comparison.
 
 Use **Add to Chat** or **Command-L** to insert only the selected paths and line
 ranges. Use **Copy with Line Numbers** or **Command-C** to copy the selection
@@ -806,13 +942,48 @@ copying it or inserting it into chat. You can edit the instructions while
 keeping the quoted criteria intact. If the issue is unavailable, you can
 enter criteria or request a regular guide.
 
-**Requirements evidence** shows the original criterion, verified implementation
-and test source links, and gaps reported by the agent. A verified source link
-identifies a location in the review snapshot or pinned commit. Test execution
-and passing results require separate evidence. Use **Confirm evidence** or
-**Flag for follow-up** to record a decision for the current mapping during this
-Review visit. Decisions are local to Review. If the loaded criteria or
-comparison change, generate a fresh mapping.
+**Requirements evidence** shows implementation and test source links,
+execution results, evidence origin, and your decision for each criterion.
+Use **Link Test or Journey** to pick a full JUnit suite, class, and case,
+including parameterized names and tests whose source did not change. If
+several results share an identity, choose the specific run, invocation,
+report, and case. An unambiguous link can follow an exact identity into
+the next retained run when the verification source, check, arguments, and
+working directory also match. An explicit duplicate expires with its selected run.
+
+Review checks the task, checkout, tested revision, Git inputs, and criteria
+before showing a current result. A HEAD-only Branch Review requires a clean
+run and checkout. Missing or uncertain reports show **Unknown**. A journey
+linked to recipe commands shows **Unknown** until you record your own
+observation, or **Blocked** when its checks could not complete. Use
+**Record Playtest** for a named manual observation or blocker with notes
+and an optional local artifact. A manual playtest stays separate from JUnit
+results. The criteria, selected evidence and attached artifacts are local
+to this Review visit.
+
+Use **Open Report**, **Open Failure**, or **Open Playtest Artifact** to
+inspect the retained evidence. **Rerun Relevant Checks** previews commands
+from the link’s original verification plan, even after a different check
+has replaced the retained results. **Investigate** opens an editable request you
+can copy or insert into the verified foreground agent in the matching
+checkout. **Confirm evidence** and **Flag for follow-up** record your
+decision without changing execution results, viewed files, or the issue.
+
+To check the UI with a disposable checkout:
+
+1. Run a check in **Verification** that writes a fresh JUnit report to the
+   selected ignored evidence folder. Include a passing and a failing
+   parameterized case and skip a third. Keep the test source tracked and
+   unchanged, and make a local implementation edit before running.
+2. Open **Review**, map at least two criteria, and import the guide. Link
+   the failing case to one criterion. Open its exact report and failure
+   and confirm the other criterion still shows **Unknown**. Set a human
+   decision, preview a rerun, cancel it, and confirm the decision and
+   viewed marks stay as they were.
+3. Record a named playtest and open its attached artifact. Edit a tracked
+   file or change the loaded issue criteria and check that the former
+   execution mapping is stale. Switch to a different worktree at the same
+   commit and check that the first worktree’s run cannot be linked there.
 
 Open **Complexity** in an imported guide and choose **Measure Changes** for
 local line totals and declaration counts by checkout and comparison group.

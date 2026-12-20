@@ -1,0 +1,162 @@
+{
+  "version": 1,
+  "requestId": "audit-partial",
+  "revision": null,
+  "scope": "services/billing",
+  "areas": [
+    {
+      "area": "instructions",
+      "status": "established",
+      "summary": "Root instructions identify the billing scope.",
+      "evidence": [
+        {
+          "path": "AGENTS.md",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "area": "build-run",
+      "status": "unknown",
+      "summary": "The export omits build and run definitions.",
+      "evidence": [
+        {
+          "path": "services/billing/README.md",
+          "line": 2
+        }
+      ]
+    },
+    {
+      "area": "package-boundaries",
+      "status": "partial",
+      "summary": "Billing has a separate directory. Manifest boundaries are unavailable.",
+      "evidence": [
+        {
+          "path": "AGENTS.md",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "area": "static-checks",
+      "status": "unknown",
+      "summary": "The export omits the build definitions that might configure static checks.",
+      "evidence": [
+        {
+          "path": "services/billing/README.md",
+          "line": 2
+        }
+      ]
+    },
+    {
+      "area": "tests",
+      "status": "unknown",
+      "summary": "The full suite and test tenant are unavailable.",
+      "evidence": [
+        {
+          "path": "services/billing/README.md",
+          "line": 3
+        }
+      ]
+    },
+    {
+      "area": "runtime-verification",
+      "status": "unknown",
+      "summary": "The integration prerequisites are unavailable.",
+      "evidence": [
+        {
+          "path": "services/billing/README.md",
+          "line": 3
+        }
+      ]
+    },
+    {
+      "area": "properties",
+      "status": "unknown",
+      "summary": "The exported files do not include test assertions.",
+      "evidence": [
+        {
+          "path": "services/billing/README.md",
+          "line": 2
+        }
+      ]
+    },
+    {
+      "area": "feature-coverage",
+      "status": "unknown",
+      "summary": "The exported files do not identify tested billing flows.",
+      "evidence": [
+        {
+          "path": "services/billing/README.md",
+          "line": 2
+        }
+      ]
+    },
+    {
+      "area": "ci",
+      "status": "established",
+      "summary": "Shared CI checks for a nonempty README on billing pull requests.",
+      "evidence": [
+        {
+          "path": ".github/workflows/checks.yml",
+          "line": 4
+        },
+        {
+          "path": ".github/workflows/checks.yml",
+          "line": 10
+        }
+      ]
+    },
+    {
+      "area": "recurring-workarounds",
+      "status": "unknown",
+      "summary": "Only one documented prerequisite is visible, so repeated workarounds cannot be assessed.",
+      "evidence": [
+        {
+          "path": "services/billing/README.md",
+          "line": 3
+        }
+      ]
+    }
+  ],
+  "findings": [],
+  "gaps": [
+    {
+      "area": null,
+      "reason": "The export has no Git metadata."
+    },
+    {
+      "area": "build-run",
+      "reason": "The export omits build and run definitions."
+    },
+    {
+      "area": "package-boundaries",
+      "reason": "The export identifies the billing directory but omits manifests that would show package boundaries."
+    },
+    {
+      "area": "static-checks",
+      "reason": "The export omits the build definitions that might configure static checks."
+    },
+    {
+      "area": "tests",
+      "reason": "The full suite and test tenant are unavailable."
+    },
+    {
+      "area": "runtime-verification",
+      "reason": "The integration prerequisites are unavailable."
+    },
+    {
+      "area": "properties",
+      "reason": "The exported files do not include test assertions."
+    },
+    {
+      "area": "feature-coverage",
+      "reason": "The exported files do not identify tested billing flows."
+    },
+    {
+      "area": "recurring-workarounds",
+      "reason": "Only one documented prerequisite is visible, so repeated workarounds cannot be assessed."
+    }
+  ],
+  "truncated": false
+}

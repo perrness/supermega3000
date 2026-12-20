@@ -94,15 +94,8 @@ struct TerminalLaunch: Sendable {
         guard Self.isExecutable(shell) else { throw LaunchError.shell(shell) }
         tmux = try Self.tmux(in: inherited)
 
-        var env = Self.clientEnvironment(inherited)
+        var env = Self.checkoutEnvironment(Self.clientEnvironment(inherited), directory: directory.path)
         env["SHELL"] = shell
-        env["PWD"] = directory.path
-        // A parent Git command can redirect even a main-checkout launch to a different index or checkout.
-        for key in [
-            "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_IMPLICIT_WORK_TREE",
-            "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_SHALLOW_FILE",
-            "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
-        ] { env[key] = nil }
         if let name = program.executable {
             guard let executable = Self.find(name, in: env["PATH"] ?? "") else { throw LaunchError.missing(name) }
             env["AGENT_WORKSPACE_DIRECTORY"] = directory.path
@@ -161,6 +154,18 @@ struct TerminalLaunch: Sendable {
         }
         paths += ["/opt/homebrew/bin", "/usr/local/bin"]
         env["PATH"] = paths.filter { !$0.isEmpty }.joined(separator: ":")
+        return env
+    }
+
+    static func checkoutEnvironment(_ inherited: [String: String], directory: String) -> [String: String] {
+        var env = inherited
+        env["PWD"] = directory
+        // A parent Git command can redirect a checkout or index.
+        for key in [
+            "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_IMPLICIT_WORK_TREE",
+            "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_SHALLOW_FILE",
+            "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+        ] { env[key] = nil }
         return env
     }
 

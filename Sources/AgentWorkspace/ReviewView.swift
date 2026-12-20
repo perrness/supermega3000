@@ -7,6 +7,9 @@ struct ReviewView: View {
     var chat: ReviewChat?
     var task: ReviewPrompt.TaskContext?
     var guideIssue: ReviewRequirements.Issue = .none
+    var selectedCheckoutContext: ReviewContext?
+    var verification: VerificationController?
+    var currentPreventionTask: (@MainActor () -> ReviewPrompt.TaskContext?)?
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.workspacePalette) private var palette
@@ -41,7 +44,8 @@ struct ReviewView: View {
                 }
                 if guiding {
                     ReviewGuideView(controller: controller,
-                        chat: chat?.sessionID == context.sessionID ? chat : nil, task: task
+                        chat: chat?.sessionID == context.sessionID ? chat : nil, task: task, verification: verification,
+                        evidenceChat: chat == nil ? nil : terminal?.skillChat
                     ) { change in
                         guard controller.openGuideChange(change) else { return }
                         guideLanding = nil
@@ -67,7 +71,7 @@ struct ReviewView: View {
             sideBySide = false
             guideLanding = nil
             guideFileNavigation = nil
-            await controller.open(context) { isCurrent in
+            await controller.open(context, selectedCheckoutContext: selectedCheckoutContext) { isCurrent in
                 await terminal?.initialReviewCheckout(for: context, isCurrent: isCurrent)
             }
         }
@@ -271,7 +275,9 @@ struct ReviewView: View {
         if !browser.matches.isEmpty {
             ReviewDiffView(controller: controller, visit: visit,
                 chat: chat?.sessionID == context.sessionID ? chat : nil, task: task, wrap: wrap,
-                finding: $finding, sideBySide: $sideBySide, guideLanding: guideLanding, guideFileNavigation: guideFileNavigation)
+                finding: $finding, sideBySide: $sideBySide, guideLanding: guideLanding, guideFileNavigation: guideFileNavigation,
+                preventionTerminal: terminal, currentPreventionTask: currentPreventionTask,
+                verification: verification)
                 .id(visit)
         } else if controller.busy {
             ProgressView("Reading changes…").controlSize(.small)

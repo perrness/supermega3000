@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "project": "notes-cli",
+  "setup": {
+    "surface": "cli",
+    "drivers": ["Use the existing notes.py CLI in the notes fixture."],
+    "prerequisites": ["Python 3 on PATH and a writable run directory."],
+    "build": [],
+    "data": ["Set NOTES_DATA to the notes.txt path in a new run-owned data directory."],
+    "start": [],
+    "readiness": ["Run python3 notes.py ready and observe exit 0 and stdout ready."],
+    "cleanup": ["Delete the data directory created for this run and retain the evidence directory."]
+  },
+  "checks": {
+    "add-note": {"argv": ["python3", "notes.py", "add", "Pack lunch"], "cwd": "."},
+    "read-note": {"argv": ["python3", "notes.py", "show", "1"], "cwd": "."},
+    "read-missing-note": {"argv": ["python3", "notes.py", "show", "999"], "cwd": "."}
+  },
+  "journeys": [
+    {
+      "id": "add-and-read-note",
+      "goal": "Save a reminder and read it back.",
+      "startingConditions": ["A ready CLI using an empty run-owned notes file."],
+      "interactions": ["Add Pack lunch.", "Read note 1 in a separate invocation."],
+      "expectedOutcome": "The add prints 1 and exits 0. The read prints Pack lunch and exits 0.",
+      "checkNames": ["add-note", "read-note"],
+      "artifacts": ["evidence.json"],
+      "failurePath": false,
+      "status": "unverified"
+    },
+    {
+      "id": "reject-missing-note",
+      "goal": "Receive a clear error when looking up a missing note.",
+      "startingConditions": ["A ready CLI using an empty run-owned notes file."],
+      "interactions": ["Read note 999."],
+      "expectedOutcome": "The CLI exits 1 and prints note not found to stderr.",
+      "checkNames": ["read-missing-note"],
+      "artifacts": ["missing-note.json"],
+      "failurePath": true,
+      "status": "unverified"
+    }
+  ]
+}

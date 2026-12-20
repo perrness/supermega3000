@@ -17,14 +17,22 @@ enum LibraryGroup: String, CaseIterable, Sendable {
     }
 }
 
-enum LibraryProvider: String, Sendable {
+enum LibraryProvider: String, Codable, Sendable {
     case shared = "Shared"
     case codex = "Codex"
     case copilot = "Copilot"
     case project = "Project"
+
+    func serves(_ client: Program) -> Bool {
+        switch client {
+        case .codex: self == .codex || self == .shared
+        case .copilot: self == .copilot || self == .shared
+        case .shell: false
+        }
+    }
 }
 
-struct LibraryCheckout: Hashable, Sendable {
+struct LibraryCheckout: Codable, Hashable, Sendable {
     let repository: LocalRepository
     let path: String
     let directory: DirectoryID
@@ -33,8 +41,8 @@ struct LibraryCheckout: Hashable, Sendable {
     init(_ checkout: ReviewCheckout) {
         repository = checkout.repository
         path = checkout.path
-        directory = checkout.managed?.directory ?? checkout.repository.directory
-        admin = checkout.managed?.admin
+        directory = checkout.managed?.directory ?? checkout.linked?.directory ?? checkout.repository.directory
+        admin = checkout.managed?.admin ?? checkout.linked?.admin
     }
 }
 
@@ -45,7 +53,7 @@ enum LibraryScope: Hashable, Sendable {
     var title: String {
         switch self {
         case .personal: "Personal"
-        case .checkout: "Checkout"
+        case .checkout: "Project"
         }
     }
 }
@@ -59,6 +67,7 @@ struct LibraryEntry: Identifiable, Equatable, Sendable {
     struct Link: Equatable, Sendable {
         let path: String
         let target: String
+        let revision: Revision
     }
 
     struct Revision: Equatable, Sendable {
@@ -86,18 +95,22 @@ struct LibraryEntry: Identifiable, Equatable, Sendable {
     let provider: LibraryProvider
     let relativePath: String
     let title: String
+    let declaredSkillName: String?
+    let skillDescription: String?
     let parentSkill: ID?
     let revision: Revision
     fileprivate let readPath: String
     fileprivate let installLink: Link?
 
+    var isSkill: Bool { group == .skills && parentSkill == nil }
+    var sourcePath: String { readPath }
     var source: String {
         provider == .project ? id.scope.title : "\(id.scope.title) · \(provider.rawValue)"
     }
     var isTOML: Bool { id.path.lowercased().hasSuffix(".toml") }
 
     func matches(_ query: String) -> Bool {
-        let searchable = "\(title) \(source) \(relativePath) \(group.rawValue)"
+        let searchable = "\(title) \(source) \(relativePath) \(group.rawValue) \(skillDescription ?? "") \(sourcePath)"
         return query.split(whereSeparator: \.isWhitespace).allSatisfy {
             searchable.localizedStandardContains(String($0))
         }
@@ -107,6 +120,21 @@ struct LibraryEntry: Identifiable, Equatable, Sendable {
 struct LibrarySnapshot: Equatable, Sendable {
     var entries: [LibraryEntry] = []
     var warnings: [String] = []
+    var collisions: [LibraryEntry.ID: [Program]] = [:]
+
+    init(entries: [LibraryEntry] = [], warnings: [String] = []) {
+        self.entries = entries
+        self.warnings = warnings
+        let skills = Dictionary(grouping: entries.filter(\.isSkill), by: { $0.title.lowercased() })
+        for definitions in skills.values where definitions.count > 1 {
+            for client in [Program.codex, .copilot] {
+                let competing = definitions.filter { $0.provider.serves(client) }
+                if competing.count > 1 {
+                    for entry in competing { collisions[entry.id, default: []].append(client) }
+                }
+            }
+        }
+    }
 }
 
 protocol LibraryReading: Sendable {
@@ -196,20 +224,93 @@ struct LibraryCatalog: LibraryReading {
         try WorkflowDirectory.importMarkdown(url)
     }
 
+    static func verifies(_ checkout: LibraryCheckout) -> Bool {
+        openCheckout(checkout) != nil
+    }
+
+    static func verifiesSkillRevision(_ entry: LibraryEntry) -> Bool {
+        verifiedSkillFolder(entry) != nil
+    }
+
+    static func verificationFeatureMap(_ entry: LibraryEntry) throws -> (path: String, data: Data)? {
+        guard let folder = verifiedSkillFolder(entry) else { throw WorkspaceError.stale }
+        guard folder.info("features.json") != nil else { return nil }
+        let data = try folder.read("features.json", limit: WorkflowText.resultLimit)
+        guard verifiedSkillFolder(entry)?.identity == folder.identity else { throw WorkspaceError.stale }
+        let path = (entry.sourcePath as NSString).deletingLastPathComponent + "/features.json"
+        return (path, data)
+    }
+
+    private static func verifiedSkillFolder(_ entry: LibraryEntry) -> Directory? {
+        guard entry.isSkill else { return nil }
+        let folder: Directory?
+        switch entry.id.scope {
+        case .checkout(let checkout):
+            folder = openCheckout(checkout)?.descendant(components(entry.relativePath).dropLast())
+        case .personal:
+            if let link = entry.installLink {
+                let parent = Directory(path: (link.path as NSString).deletingLastPathComponent)
+                let name = (link.path as NSString).lastPathComponent
+                guard let info = parent?.info(name), info.st_mode & S_IFMT == S_IFLNK,
+                    LibraryEntry.Revision(info) == link.revision,
+                    target(of: link.path)?.utf8.elementsEqual(link.target.utf8) == true
+                else { return nil }
+            }
+            folder = Directory(path: (entry.readPath as NSString).deletingLastPathComponent)
+        }
+        guard let folder, let info = folder.info("SKILL.md"), info.st_mode & S_IFMT == S_IFREG,
+            info.st_nlink == 1, info.st_uid == getuid(), LibraryEntry.Revision(info) == entry.revision
+        else { return nil }
+        return folder
+    }
+
+    static func verifiesTrustedSource(_ checkout: LibraryCheckout) -> Bool {
+        openCheckout(checkout, asTrustedSource: true) != nil
+    }
+
+    static func trustedSource(at url: URL) throws -> LibraryCheckout {
+        let failure = WorkflowError("Choose the root of a local Git checkout directly, without links.")
+        guard url.isFileURL, absolute(url.path) == url.path, let active = Directory(path: url.path) else {
+            throw failure
+        }
+        let repository: LocalRepository
+        var linked: LinkedReviewCheckout?
+        if Directory(at: active, name: ".git") != nil {
+            repository = try LocalRepository(path: url.path)
+        } else {
+            let prefix = "gitdir: "
+            guard let pointer = active.metadata(".git"), pointer.hasPrefix(prefix) else { throw failure }
+            let admin = (String(pointer.dropFirst(prefix.count)) as NSString).deletingLastPathComponent
+            let suffix = "/.git/worktrees"
+            guard admin.hasSuffix(suffix) else { throw failure }
+            repository = try LocalRepository(path: String(admin.dropLast(suffix.count)))
+            linked = try ReviewGit().linkedIdentity(at: url.path, repository: repository).0
+        }
+        let source = LibraryCheckout(ReviewCheckout(
+            task: WorkspaceTask(repository: repository), repository: repository, managed: nil, linked: linked))
+        guard verifiesTrustedSource(source) else { throw failure }
+        return source
+    }
+
     private static func read(_ path: String, name: String) throws -> String {
         let limit = WorkflowText.resultLimit
         let bytes = try WorkflowDirectory.readFile(path, name: name, limit: limit)
         return try WorkflowDirectory.decode(bytes, name: name, limit: limit)
     }
 
-    private static func openCheckout(_ checkout: LibraryCheckout) -> Directory? {
+    private static func openCheckout(_ checkout: LibraryCheckout, asTrustedSource: Bool = false) -> Directory? {
         let repository = checkout.repository
         guard absolute(repository.path) == repository.path, absolute(checkout.path) == checkout.path,
             let root = Directory(path: repository.path), root.matches(repository.directory),
             let git = Directory(at: root, name: ".git"), git.matches(repository.gitDirectory)
         else { return nil }
+        if asTrustedSource, git.info("commondir") != nil || git.metadata("HEAD")?.isEmpty != false {
+            return nil
+        }
 
-        guard let expectedAdmin = checkout.admin else { return root }
+        guard let expectedAdmin = checkout.admin else {
+            return checkout.path == repository.path && checkout.directory == repository.directory ? root : nil
+        }
         guard let active = Directory(path: checkout.path), active.matches(checkout.directory),
             let pointer = active.metadata(".git")
         else { return nil }
@@ -221,7 +322,8 @@ struct LibraryCatalog: LibraryReading {
             worktrees.identity?.device == repository.gitDirectory.device,
             let admin = Directory(at: worktrees, name: name), admin.matches(expectedAdmin),
             admin.metadata("commondir") == "../..",
-            let backlink = admin.metadata("gitdir"), backlink.utf8.elementsEqual((checkout.path + "/.git").utf8)
+            let backlink = admin.metadata("gitdir"), backlink.utf8.elementsEqual((checkout.path + "/.git").utf8),
+            !asTrustedSource || admin.metadata("HEAD")?.isEmpty == false
         else { return nil }
         return active
     }
@@ -429,7 +531,8 @@ struct LibraryCatalog: LibraryReading {
         private mutating func add(
             _ root: String, _ relative: String, _ scope: LibraryScope, _ provider: LibraryProvider,
             group: LibraryGroup, info: stat, title: String? = nil, parentSkill: LibraryEntry.ID? = nil,
-            readPath: String? = nil, installLink: LibraryEntry.Link? = nil
+            readPath: String? = nil, installLink: LibraryEntry.Link? = nil,
+            declaredSkillName: String? = nil, skillDescription: String? = nil
         ) {
             guard info.st_mode & S_IFMT == S_IFREG else { return }
             let path = root + "/" + relative
@@ -440,7 +543,8 @@ struct LibraryCatalog: LibraryReading {
                 : (name as NSString).deletingPathExtension
             entries[id] = LibraryEntry(
                 id: id, group: group, provider: provider, relativePath: relative,
-                title: title ?? display, parentSkill: parentSkill, revision: LibraryEntry.Revision(info),
+                title: title ?? display, declaredSkillName: declaredSkillName, skillDescription: skillDescription,
+                parentSkill: parentSkill, revision: LibraryEntry.Revision(info),
                 readPath: readPath ?? path, installLink: installLink)
         }
 
@@ -462,24 +566,47 @@ struct LibraryCatalog: LibraryReading {
             guard let directory = folder(root, at: relative, scope) else { return }
             for name in names(directory, path: path) {
                 let installed = path + "/" + name
+                guard let installation = directory.info(name) else { continue }
+                let kind = installation.st_mode & S_IFMT
+                guard kind == S_IFDIR || kind == S_IFLNK else { continue }
                 let readPath: String
                 let link: LibraryEntry.Link?
                 let skill: Directory?
-                if scope == .personal, let info = directory.info(name), info.st_mode & S_IFMT == S_IFLNK,
-                    let target = LibraryCatalog.target(of: installed) {
+                if kind == S_IFLNK {
+                    guard scope == .personal else {
+                        warn(installed, "project skill links are not followed")
+                        continue
+                    }
+                    guard let target = LibraryCatalog.target(of: installed), let targetFolder = folder(target) else {
+                        warn(installed, "broken or inaccessible skill installation link")
+                        continue
+                    }
                     readPath = target
-                    link = .init(path: installed, target: target)
-                    skill = folder(target)
+                    link = .init(path: installed, target: target, revision: LibraryEntry.Revision(installation))
+                    skill = targetFolder
                 } else {
                     readPath = installed
                     link = nil
                     skill = Directory(at: directory, name: name)
                 }
-                guard let skill, let info = skill.info("SKILL.md"), info.st_mode & S_IFMT == S_IFREG else { continue }
+                guard let skill, let info = skill.info("SKILL.md"), info.st_mode & S_IFMT == S_IFREG else {
+                    warn(installed, "SKILL.md is missing or is not a regular file")
+                    continue
+                }
+                let metadata: LibrarySkillMetadata?
+                do {
+                    let limit = WorkflowText.resultLimit
+                    let bytes = try skill.read("SKILL.md", limit: limit)
+                    metadata = LibrarySkillMetadata(try WorkflowDirectory.decode(bytes, name: "SKILL.md", limit: limit))
+                } catch {
+                    warn(installed, error.localizedDescription)
+                    metadata = nil
+                }
                 let base = relative + "/" + name
                 let skillFile = base + "/SKILL.md"
-                add(root, skillFile, scope, provider, group: .skills, info: info, title: name,
-                    readPath: readPath + "/SKILL.md", installLink: link)
+                add(root, skillFile, scope, provider, group: .skills, info: info, title: metadata?.name ?? name,
+                    readPath: readPath + "/SKILL.md", installLink: link, declaredSkillName: metadata?.name,
+                    skillDescription: metadata?.description)
                 let id = LibraryEntry.ID(scope: scope, path: root + "/" + skillFile)
                 walk(skill, root: root, relative: base, readPath: readPath, scope: scope,
                     provider: provider, group: .skills, parentSkill: id, installLink: link)
@@ -527,7 +654,7 @@ struct LibraryCatalog: LibraryReading {
                         let parent = Directory(path: (target as NSString).deletingLastPathComponent),
                         let targetInfo = parent.info((target as NSString).lastPathComponent) {
                         add(root, file, scope, provider, group: group, info: targetInfo, readPath: target,
-                            installLink: .init(path: actual, target: target))
+                            installLink: .init(path: actual, target: target, revision: LibraryEntry.Revision(info)))
                     } else {
                         add(root, file, scope, provider, group: group, info: info, parentSkill: parentSkill,
                             readPath: actual, installLink: installLink)
@@ -550,5 +677,61 @@ struct LibraryCatalog: LibraryReading {
                     && !["skill.md", "agents.md", "agents.override.md", "copilot-instructions.md"].contains(lower)
             }
         }
+    }
+}
+
+private struct LibrarySkillMetadata {
+    let name: String?
+    let description: String?
+
+    init?(_ text: String) {
+        // Read only simple top-level fields. Treat other front matter as document text.
+        let lines = text.prefix(8192).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        guard lines.first == "---", let end = lines.dropFirst().firstIndex(where: { $0 == "---" || $0 == "..." }),
+            lines[...end].reduce(0, { $0 + $1.utf8.count + 1 }) <= 8192 else { return nil }
+
+        func field(_ key: String, limit: Int) -> String? {
+            let prefix = key + ":"
+            let indices = lines.indices.dropFirst().prefix(end - 1).filter { lines[$0].hasPrefix(prefix) }
+            guard let index = indices.first, indices.count == 1,
+                var value = Self.scalarWithoutComment(lines[index].dropFirst(prefix.count))
+            else { return nil }
+            if [">", ">-", ">+", "|", "|-", "|+"].contains(value) {
+                value = lines[(index + 1)..<end].prefix { $0.isEmpty || $0.first?.isWhitespace == true }
+                    .map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: " ")
+            } else if value.hasPrefix("'"), value.hasSuffix("'"), value.count >= 2 {
+                value = String(value.dropFirst().dropLast()).replacingOccurrences(of: "''", with: "'")
+            } else if value.hasPrefix("\"") {
+                guard let quoted = try? JSONDecoder().decode(String.self, from: Data(value.utf8)) else { return nil }
+                value = quoted
+            } else {
+                guard value.first.map({ !"!&*[{".contains($0) }) ?? false else { return nil }
+            }
+            let compact = value.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            guard !compact.isEmpty, (try? WorkflowText.check(compact, limit: limit, field: key)) != nil else {
+                return nil
+            }
+            return compact
+        }
+
+        let candidate = field("name", limit: 128)
+        name = candidate?.wholeMatch(of: /[a-zA-Z0-9][a-zA-Z0-9_-]*/) == nil ? nil : candidate
+        description = field("description", limit: 2048)
+    }
+
+    private static func scalarWithoutComment(_ raw: Substring) -> String? {
+        let value = raw.trimmingCharacters(in: .whitespaces)
+        if value.first == "\"" || value.first == "'" {
+            guard let quoted = value.prefixMatch(of: /"(?:\\.|[^"\\])*"|'(?:''|[^'])*'/) else { return nil }
+            let remainder = value[quoted.range.upperBound...]
+            guard remainder.isEmpty
+                || (remainder.first?.isWhitespace == true && remainder.drop(while: \.isWhitespace).first == "#")
+            else { return nil }
+            return String(quoted.output)
+        }
+        let comment = value.indices.first {
+            value[$0] == "#" && ($0 == value.startIndex || value[value.index(before: $0)].isWhitespace)
+        }
+        return value[..<(comment ?? value.endIndex)].trimmingCharacters(in: .whitespaces)
     }
 }
