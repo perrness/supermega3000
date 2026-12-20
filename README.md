@@ -14,6 +14,9 @@ Jira assignments and open GitHub issues share the sidebar. You can
 [local code review](#review-local-changes)
 are optional. You can work without an issue tracker or remote.
 
+Follow the [workflow guide](docs/README.md) to set up skills, audit a
+project, run checks and review the evidence for each acceptance criterion.
+
 ## Install a private release
 
 Use macOS 14 or later on Apple silicon or Intel. Install tmux and the GitHub
