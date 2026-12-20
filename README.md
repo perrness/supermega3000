@@ -628,6 +628,25 @@ visible match. Expand a skill’s related documents using its disclosure button.
 new or changed files, and the Library also checks periodically when visible
 in the active window.
 
+Skills are grouped under **Personal** and **Project**. Library shows the
+declared name and description where available, labels the client provider, and
+shows the source path in the reader. Linked personal installations also show
+their install path. Duplicate skill names are marked for each affected client.
+Open **Scan details** to see missing definitions or broken installation links.
+
+Open **Project Profile** to choose a preferred client and, optionally, identify
+a trusted local Git checkout as your skills source. Use a skill’s menu to pin
+it. **Suggested skills only** filters skills by client and pins. The preference
+applies to Library suggestions. The CLI controls its own discovery, permissions
+and cloud execution.
+
+The profile belongs to the main checkout, so related worktrees share it and
+separate clones have separate profiles. Use **Select for Sharing** on a project
+skill to record a local selection for sharing. Preferences are saved in
+`~/Library/Application Support/Agent Workspace/Library Profiles-v1/`. Choosing
+a trusted source, pinning or selecting for sharing writes only to this local
+profile. The app keeps project and personal skills files in their original locations.
+
 **Open Markdown…** opens a local UTF-8 Markdown file you own, up to 64 KiB.
 The reader shows formatted Markdown and its source, or selectable TOML text.
 Use the document’s reload button to reread it from disk. Each task or session

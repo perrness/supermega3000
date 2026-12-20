@@ -410,18 +410,23 @@ struct WorkspaceView: View {
     private func libraryInspector(_ context: Selection) -> some View {
         let task = terminal.task
         let sessionID = terminal.selectedID
+        let checkout = terminal.reviewContext.checkout.map(LibraryCheckout.init)
         let library = Binding<LibrarySelection> {
             librarySelections[context] ?? LibrarySelection()
         } set: {
             librarySelections[context] = $0
         }
         return LibraryInspector(
-            controller: workflows, checkout: terminal.reviewContext.checkout.map(LibraryCheckout.init),
+            controller: workflows, checkout: checkout,
             initialFolder: terminal.selected?.directory ?? terminal.directory, visible: !reviewing,
             selection: library,
             keyboardFocusRequest: Binding(
                 get: { libraryFocusTarget == context && selection.wrappedValue == context },
-                set: { if !$0 && libraryFocusTarget == context { libraryFocusTarget = nil } })
+                set: { if !$0 && libraryFocusTarget == context { libraryFocusTarget = nil } }),
+            canEditProfile: {
+                selection.wrappedValue == context && terminal.task == task && terminal.selectedID == sessionID
+                    && terminal.reviewContext.checkout.map(LibraryCheckout.init) == checkout
+            }
         ) {
             terminal.task == task && terminal.selectedID == sessionID
         }

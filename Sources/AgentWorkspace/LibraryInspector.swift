@@ -7,23 +7,74 @@ import UniformTypeIdentifiers
 final class LibraryBrowser {
     private(set) var checkout: LibraryCheckout?
     private(set) var snapshot: LibrarySnapshot?
+    private(set) var profile: LibraryProfile?
+    private(set) var profileProblem: String?
+    private(set) var trustedSourceAvailable: Bool?
     @ObservationIgnored private var request = UUID()
+    @ObservationIgnored private var profileEdit = UUID()
+
+    private struct ProfileRead: Sendable {
+        var profile: LibraryProfile?
+        var problem: String?
+        var sourceAvailable: Bool?
+
+        init(checkout: LibraryCheckout?, store: LibraryProfileStore) {
+            guard let checkout else { return }
+            do {
+                profile = try store.profile(for: checkout)
+                sourceAvailable = profile?.trustedSource.map(LibraryCatalog.verifiesTrustedSource)
+            } catch {
+                problem = error.localizedDescription
+            }
+        }
+    }
 
     func results(for checkout: LibraryCheckout?) -> LibrarySnapshot? {
         self.checkout == checkout ? snapshot : nil
     }
 
-    func refresh(checkout: LibraryCheckout?, reader: any LibraryReading) async {
+    func refresh(
+        checkout: LibraryCheckout?, reader: any LibraryReading, profiles: LibraryProfileStore = LibraryProfileStore()
+    ) async {
         guard !Task.isCancelled else { return }
         if self.checkout != checkout {
             self.checkout = checkout
             snapshot = nil
+            profile = nil
+            profileProblem = nil
+            trustedSourceAvailable = nil
         }
         let request = UUID()
         self.request = request
-        let next = await Task.detached(priority: .utility) { reader.scan(checkout: checkout) }.value
+        let profileEdit = self.profileEdit
+        let (next, loaded) = await Task.detached(priority: .utility) {
+            let loaded = ProfileRead(checkout: checkout, store: profiles)
+            return (reader.scan(checkout: checkout), loaded)
+        }.value
         guard self.request == request, !Task.isCancelled else { return }
         if snapshot != next { snapshot = next }
+        guard self.profileEdit == profileEdit else { return }
+        if profile != loaded.profile { profile = loaded.profile }
+        if profileProblem != loaded.problem { profileProblem = loaded.problem }
+        if trustedSourceAvailable != loaded.sourceAvailable { trustedSourceAvailable = loaded.sourceAvailable }
+    }
+
+    func updateProfile(
+        for checkout: LibraryCheckout, store: LibraryProfileStore, trusting source: LibraryCheckout? = nil,
+        change: (inout LibraryProfile) -> Void
+    ) {
+        guard self.checkout == checkout, snapshot != nil else { return }
+        profileEdit = UUID()
+        do {
+            let saved = try store.update(checkout, trusting: source, change)
+            if source != nil || saved.trustedSource != profile?.trustedSource {
+                trustedSourceAvailable = saved.trustedSource.map(LibraryCatalog.verifiesTrustedSource)
+            }
+            profile = saved == LibraryProfile() ? nil : saved
+            profileProblem = nil
+        } catch {
+            profileProblem = error.localizedDescription
+        }
     }
 }
 
@@ -51,7 +102,12 @@ struct LibrarySelection {
     func firstResult(in entries: [LibraryEntry]) -> LibraryEntry? {
         let visible = entries.filter { matches($0) && shows($0) }
         return visible.first(where: { $0.id == entry })
-            ?? LibraryGroup.allCases.lazy.compactMap { group in visible.first(where: { $0.group == group }) }.first
+            ?? LibraryGroup.allCases.lazy.compactMap { group in
+                if group == .skills, let personal = visible.first(where: { $0.group == group && $0.id.scope == .personal }) {
+                    return personal
+                }
+                return visible.first { $0.group == group }
+            }.first
     }
 
     func openedEntry(in entries: [LibraryEntry]) -> LibraryEntry? {
@@ -92,8 +148,10 @@ struct LibraryInspector: View {
     let initialFolder: URL?
     var visible = true
     var reader: any LibraryReading = LibraryCatalog()
+    var profiles = LibraryProfileStore()
     @Binding var selection: LibrarySelection
     var keyboardFocusRequest: Binding<Bool> = .constant(false)
+    var canEditProfile: () -> Bool = { true }
     var canChooseMarkdown: () -> Bool = { true }
 
     @Environment(\.scenePhase) private var phase
@@ -101,6 +159,8 @@ struct LibraryInspector: View {
     @ViewState private var revealSelection = UUID()
     @ViewState private var focusBack = false
     @ViewState private var refresh = UUID()
+    @ViewState private var suggestedOnly = false
+    @ViewState private var sourceProblem: String?
     @FocusState private var searchFocused: Bool
 
     private struct ScanRequest: Equatable {
@@ -110,11 +170,18 @@ struct LibraryInspector: View {
     }
 
     private var snapshot: LibrarySnapshot? { browser.results(for: checkout) }
+    private var profile: LibraryProfile? { snapshot == nil ? nil : browser.profile }
     private var document: LibraryDocument? {
         if let file = selection.file, file.expanded { return .manual(file.url, file.id) }
         return selection.openedEntry(in: snapshot?.entries ?? []).map(LibraryDocument.entry)
     }
-    private var filtered: [LibraryEntry] { snapshot?.entries.filter { selection.matches($0) } ?? [] }
+    private var candidates: [LibraryEntry] {
+        guard let entries = snapshot?.entries else { return [] }
+        guard suggestedOnly, let profile else { return entries }
+        let suggested = Set(entries.filter(profile.suggests).map(\.id))
+        return entries.filter { $0.group != .skills || suggested.contains($0.parentSkill ?? $0.id) }
+    }
+    private var filtered: [LibraryEntry] { candidates.filter { selection.matches($0) } }
     private var searching: Bool { selection.searching }
 
     var body: some View {
@@ -142,7 +209,7 @@ struct LibraryInspector: View {
         .task(id: ScanRequest(checkout: checkout, active: visible && phase == .active, refresh: refresh)) {
             guard visible && phase == .active else { return }
             while !Task.isCancelled {
-                await browser.refresh(checkout: checkout, reader: reader)
+                await browser.refresh(checkout: checkout, reader: reader, profiles: profiles)
                 do { try await Task.sleep(for: .seconds(5)) } catch { return }
             }
         }
@@ -155,7 +222,11 @@ struct LibraryInspector: View {
                 focusBack = true
             }
         }
-        .onChange(of: checkout, initial: true) { selection.changeCheckout(to: checkout) }
+        .onChange(of: checkout, initial: true) {
+            selection.changeCheckout(to: checkout)
+            suggestedOnly = false
+            sourceProblem = nil
+        }
         .onChange(of: selection.category) {
             if let category = selection.category { selection.collapsed.remove(category) }
         }
@@ -212,7 +283,7 @@ struct LibraryInspector: View {
                             .textFieldStyle(.plain)
                             .focused($searchFocused)
                             .onSubmit {
-                                if let entry = selection.firstResult(in: snapshot?.entries ?? []) { open(entry) }
+                                if let entry = selection.firstResult(in: candidates) { open(entry) }
                             }
                         if !selection.query.isEmpty {
                             Button("Clear Search", systemImage: "xmark.circle.fill") { selection.query = ""; searchFocused = true }
@@ -256,6 +327,7 @@ struct LibraryInspector: View {
                     }
                 }
                 .font(.caption).foregroundStyle(.secondary)
+                if let checkout, snapshot != nil { profileControls(checkout) }
             }
             .padding(.horizontal, 12).padding(.vertical, 10)
             Divider()
@@ -279,13 +351,14 @@ struct LibraryInspector: View {
                     VStack(spacing: 12) {
                         if let snapshot {
                             if !snapshot.warnings.isEmpty { partialResults(snapshot.warnings) }
+                            if let profile { profileDetails(profile, in: snapshot) }
                             if snapshot.entries.isEmpty {
                                 status("No documents found", symbol: "books.vertical",
                                     detail: "Add agent files or project notes in a supported location, or open Markdown.")
                             } else if filtered.isEmpty {
-                                status(searching ? "No matches" : "No documents in this category",
+                                status(searching ? "No matches" : "No documents in this view",
                                     symbol: "magnifyingglass", detail: searching
-                                        ? "Try a title, path, source or provider." : "Choose another category to browse.")
+                                        ? "Try a title, description, path, source or provider." : "Adjust the Library filters.")
                             } else {
                                 groups(filtered)
                             }
@@ -300,6 +373,137 @@ struct LibraryInspector: View {
                 }
             }
             .frame(maxHeight: .infinity)
+        }
+    }
+
+    private func profileControls(_ checkout: LibraryCheckout) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Menu("Project Profile", systemImage: "slider.horizontal.3") {
+                    Picker("Preferred client", selection: Binding<Program?>(
+                        get: { profile?.client },
+                        set: { client in saveProfile(checkout) { $0.client = client } })
+                    ) {
+                        Text("Any client").tag(nil as Program?)
+                        Text(Program.codex.title).tag(Optional(Program.codex))
+                        Text(Program.copilot.title).tag(Optional(Program.copilot))
+                    }
+                    Divider()
+                    Button("Choose Trusted Skills Checkout…") { chooseSource(for: checkout) }
+                    if profile?.trustedSource != nil {
+                        Button("Forget Trusted Skills Checkout") { saveProfile(checkout) { $0.trustedSource = nil } }
+                    }
+                }
+                .menuStyle(.borderlessButton).fixedSize()
+                Spacer(minLength: 0)
+                if profile != nil {
+                    Toggle("Suggested skills only", isOn: $suggestedOnly).toggleStyle(.checkbox)
+                }
+            }
+            Text("Client and pin preferences affect only app suggestions. CLI discovery, permissions and cloud execution stay under the client’s control.")
+                .foregroundStyle(.secondary)
+            if let problem = sourceProblem ?? browser.profileProblem {
+                Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            }
+        }
+        .font(.caption)
+    }
+
+    private func profileDetails(_ profile: LibraryProfile, in snapshot: LibrarySnapshot) -> some View {
+        let missing = profile.missing(in: snapshot)
+        return VStack(alignment: .leading, spacing: 6) {
+            if let client = profile.client {
+                Text("Preferred client: \(client.title)")
+            }
+            if let source = profile.trustedSource {
+                let available = browser.trustedSourceAvailable == true
+                Label(available ? "Trusted skills checkout" : "Trusted skills checkout unavailable",
+                    systemImage: available ? "folder" : "exclamationmark.triangle")
+                Text(verbatim: source.path).textSelection(.enabled)
+            }
+            if !profile.sharing.isEmpty {
+                Text("Selected for sharing on this Mac").fontWeight(.semibold)
+                ForEach(profile.sharing.sorted { $0.path < $1.path }, id: \.self) { preference in
+                    Text(verbatim: preference.path).textSelection(.enabled)
+                }
+            }
+            if !missing.isEmpty {
+                DisclosureGroup("Unavailable skill preferences (\(missing.count))") {
+                    ForEach(missing, id: \.self) { preference in
+                        HStack {
+                            Text(verbatim: "\(preference.provider.rawValue) · \(preference.path)")
+                                .textSelection(.enabled)
+                            Spacer()
+                            Button("Forget") {
+                                if let checkout {
+                                    saveProfile(checkout) {
+                                        $0.pins.remove(preference)
+                                        $0.sharing.remove(preference)
+                                    }
+                                }
+                            }.buttonStyle(.link)
+                        }
+                    }
+                }
+            }
+        }
+        .font(.caption).foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func skillActions(_ entry: LibraryEntry, checkout: LibraryCheckout) -> some View {
+        let skill = LibrarySkillPreference(entry)
+        let pinned = profile?.pins.contains(skill) == true
+        let sharing = profile?.sharing.contains(skill) == true
+        return Menu {
+            Button(pinned ? "Unpin from Project Profile" : "Pin to Project Profile") {
+                saveProfile(checkout) {
+                    if pinned { $0.pins.remove(skill) } else { $0.pins.insert(skill) }
+                }
+            }
+            if skill.origin == .project {
+                Button(sharing ? "Remove from Sharing Selection" : "Select for Sharing") {
+                    saveProfile(checkout) {
+                        if sharing { $0.sharing.remove(skill) } else { $0.sharing.insert(skill) }
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: pinned ? "pin.fill" : sharing ? "person.2" : "ellipsis.circle")
+        }
+        .menuStyle(.borderlessButton).fixedSize().padding(.trailing, 3)
+        .accessibilityLabel("\(entry.title) profile actions")
+        .accessibilityValue([pinned ? "Pinned" : nil, sharing ? "Selected for sharing" : nil]
+            .compactMap { $0 }.joined(separator: ", "))
+    }
+
+    private func saveProfile(
+        _ checkout: LibraryCheckout, trusting source: LibraryCheckout? = nil, change: (inout LibraryProfile) -> Void
+    ) {
+        guard canEditProfile() else { return }
+        browser.updateProfile(for: checkout, store: profiles, trusting: source, change: change)
+        if browser.profile == nil { suggestedOnly = false }
+    }
+
+    private func chooseSource(for checkout: LibraryCheckout) {
+        guard let window = NSApp.keyWindow else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.resolvesAliases = false
+        panel.directoryURL = profile?.trustedSource.map { URL(fileURLWithPath: $0.path) }
+        panel.message = "Choose the Git checkout you trust as your skills source."
+        panel.prompt = "Trust Checkout"
+        panel.beginSheetModal(for: window) { result in
+            guard result == .OK, let url = panel.url, canEditProfile(),
+                browser.results(for: checkout) != nil else { return }
+            do {
+                let source = try LibraryCatalog.trustedSource(at: url)
+                sourceProblem = nil
+                saveProfile(checkout, trusting: source) { _ in }
+            } catch {
+                sourceProblem = error.localizedDescription
+            }
         }
     }
 
@@ -323,19 +527,12 @@ struct LibraryInspector: View {
                             .accessibilityValue(selection.collapsed.contains(group) ? "Collapsed" : "Expanded")
                         }
                         if searching || !selection.collapsed.contains(group) {
-                            let referenceCounts = Dictionary(grouping: files.compactMap(\.parentSkill), by: { $0 })
-                            LazyVStack(spacing: 1) {
-                                ForEach(files.filter { selection.shows($0) }) { entry in
-                                    HStack(spacing: 0) {
-                                        row(entry)
-                                        if !searching, let references = referenceCounts[entry.id] {
-                                            skillDisclosure(entry, count: references.count)
-                                        }
-                                    }
-                                    .id(entry.id)
-                                }
+                            if group == .skills {
+                                skillRows(files.filter { $0.id.scope == .personal }, origin: "Personal")
+                                skillRows(files.filter { $0.id.scope != .personal }, origin: "Project")
+                            } else {
+                                rows(files)
                             }
-                            .padding(3)
                         }
                     }
                     .background(.background.opacity(0.42), in: RoundedRectangle(cornerRadius: 8))
@@ -343,6 +540,35 @@ struct LibraryInspector: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder private func skillRows(_ entries: [LibraryEntry], origin: String) -> some View {
+        if !entries.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(origin)
+                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    .padding(.horizontal, 10).padding(.top, 7)
+                    .accessibilityAddTraits(.isHeader)
+                rows(entries)
+            }
+        }
+    }
+
+    private func rows(_ entries: [LibraryEntry]) -> some View {
+        let referenceCounts = Dictionary(grouping: entries.compactMap(\.parentSkill), by: { $0 })
+        return LazyVStack(spacing: 1) {
+            ForEach(entries.filter { selection.shows($0) }) { entry in
+                HStack(spacing: 0) {
+                    row(entry)
+                    if let checkout, entry.isSkill { skillActions(entry, checkout: checkout) }
+                    if !searching, let references = referenceCounts[entry.id] {
+                        skillDisclosure(entry, count: references.count)
+                    }
+                }
+                .id(entry.id)
+            }
+        }
+        .padding(3)
     }
 
     private func heading(_ group: LibraryGroup, count: Int, showChevron: Bool) -> some View {
@@ -396,6 +622,15 @@ struct LibraryInspector: View {
                         .font(.callout.weight(.medium))
                     Text(verbatim: "\(entry.source) · \(entry.relativePath)")
                         .font(.caption).foregroundStyle(.secondary)
+                    if let description = entry.skillDescription {
+                        Text(verbatim: description).font(.caption).foregroundStyle(.secondary)
+                            .lineLimit(2).truncationMode(.tail)
+                    }
+                    if let conflicts = snapshot?.collisions[entry.id] {
+                        Label("Duplicate skill name for \(conflicts.map(\.title).joined(separator: ", "))",
+                            systemImage: "exclamationmark.triangle")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
                 }
                 .lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 0)
@@ -409,7 +644,7 @@ struct LibraryInspector: View {
         .background(selection.entry == entry.id ? Color.accentColor.opacity(0.17) : .clear,
             in: RoundedRectangle(cornerRadius: 5))
         .accessibilityAddTraits(selection.entry == entry.id ? .isSelected : [])
-        .help(entry.id.path)
+        .help(entry.sourcePath)
     }
 
     private func partialResults(_ warnings: [String]) -> some View {
@@ -487,7 +722,7 @@ private enum LibraryDocument: Equatable, Sendable {
 
     var path: String {
         switch self {
-        case .entry(let entry): entry.id.path
+        case .entry(let entry): entry.sourcePath
         case .manual(let url, _): url.path
         }
     }
@@ -613,6 +848,10 @@ private struct LibraryReader: View {
         Text(document.source).font(.caption.weight(.medium)).foregroundStyle(.tint)
         Text(verbatim: (document.path as NSString).abbreviatingWithTildeInPath)
             .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+        if case .entry(let entry) = document, entry.id.path != entry.sourcePath {
+            Text("Installed at \((entry.id.path as NSString).abbreviatingWithTildeInPath)")
+                .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+        }
         Divider()
     }
 
