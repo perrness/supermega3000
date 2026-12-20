@@ -89,6 +89,7 @@ final class ReviewController {
 
     func open(
         _ context: ReviewContext,
+        selectedCheckoutContext: ReviewContext? = nil,
         initialCheckout: (@MainActor (_ isCurrent: () -> Bool) async -> SessionCheckoutLocation?)? = nil
     ) async {
         guard !Task.isCancelled else { return }
@@ -99,7 +100,7 @@ final class ReviewController {
         let token = visit
         busy = true
         defer { if token == visit { busy = false } }
-        if context.sessionID != nil, let initialCheckout {
+        if context.sessionID != nil, context != selectedCheckoutContext, let initialCheckout {
             let suggestion = await initialCheckout { token == self.visit }
             guard token == visit, !Task.isCancelled else { return }
             if let suggestion {

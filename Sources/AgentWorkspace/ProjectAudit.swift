@@ -47,7 +47,7 @@ struct ProjectAudit: Codable, Sendable {
         var id: Area { area }
     }
 
-    struct Finding: Codable, Identifiable, Sendable {
+    struct Finding: Codable, Equatable, Identifiable, Sendable {
         let id: String
         let area: Area
         let priority: Priority

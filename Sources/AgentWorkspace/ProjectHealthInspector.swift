@@ -5,10 +5,19 @@ struct ProjectHealthInspector: View {
     let checkout: ReviewCheckout?
     let isCurrent: () -> Bool
     let prompt: (ProjectAuditRequest, ProjectAudit.Finding?) -> Void
+    let improve: (ProjectImprovement, ProjectImprovement.Endpoint) -> Void
+    let reaudit: (ProjectAuditRequest, ProjectAudit.Finding) -> Void
+    let openProfile: () -> Void
+    let review: () -> Void
+    let pendingGitChange: Bool
     let close: () -> Void
 
     @ViewState private var scope = ""
     @ViewState private var importing = false
+    @ViewState private var importingFocused = false
+    @ViewState private var improving = false
+    @ViewState private var reservations = ProjectImprovementReservations.shared
+    @ViewState private var releasing = false
     @ViewState private var json = ""
     @ViewState private var dismissal: ProjectAudit.Finding?
     @ViewState private var reason = ""
@@ -34,9 +43,17 @@ struct ProjectHealthInspector: View {
                     if controller.request != nil {
                         Button("Import JSON") {
                             json = ""
+                            importingFocused = false
                             importing = true
                         }
                             .keyboardShortcut("i", modifiers: [.control, .command])
+                    }
+                    if controller.followUp != nil {
+                        Button("Import Focused JSON") {
+                            json = ""
+                            importingFocused = true
+                            importing = true
+                        }
                     }
                     if controller.result != nil {
                         Button("Refresh", systemImage: "arrow.clockwise") {
@@ -51,6 +68,23 @@ struct ProjectHealthInspector: View {
                 }
                 if let message = controller.message {
                     Text(verbatim: message).foregroundStyle(.red).textSelection(.enabled)
+                }
+                if let reservation = reservations.reservation(for: checkout) {
+                    Text(verbatim: "Implementation reserved for \(reservation.finding)")
+                    HStack {
+                        Button("Review Checkout", action: review)
+                        if reservation.inserted {
+                            Button("Release Implementation…") { releasing = true }
+                                .confirmationDialog("Release implementation reservation?", isPresented: $releasing) {
+                                    Button("Release") {
+                                        guard isCurrent() else { return }
+                                        reservations.release(reservation, in: checkout)
+                                    }
+                                } message: {
+                                    Text("Finish or cancel the request in the agent terminal before releasing. Release allows another implementation in this checkout.")
+                                }
+                        }
+                    }
                 }
                 if let result = controller.result { report(result) }
             } else {
@@ -67,6 +101,8 @@ struct ProjectHealthInspector: View {
             scope = ""
             importing = false
             dismissal = nil
+            improving = false
+            releasing = false
         }
         .sheet(isPresented: $importing) { importSheet }
         .sheet(item: $dismissal) { finding in
@@ -107,7 +143,7 @@ struct ProjectHealthInspector: View {
 
     private var importSheet: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Import Project Audit JSON").font(.headline)
+            Text(importingFocused ? "Import Focused Audit JSON" : "Import Project Audit JSON").font(.headline)
             TextEditor(text: $json).font(.body.monospaced()).accessibilityLabel("Project Audit JSON")
                 .frame(height: 260).border(.quaternary).focused($jsonFocused)
             HStack {
@@ -117,7 +153,8 @@ struct ProjectHealthInspector: View {
                     let bytes = Data(json.utf8)
                     importing = false
                     json = ""
-                    Task { _ = await controller.importReport(bytes, current: isCurrent) }
+                    let focused = importingFocused
+                    Task { _ = await controller.importReport(bytes, focused: focused, current: isCurrent) }
                 }.keyboardShortcut(.defaultAction).disabled(json.isEmpty)
             }
         }
@@ -145,6 +182,15 @@ struct ProjectHealthInspector: View {
                 if result.freshness == .unverified && !result.evidenceCovered {
                     Text("Some cited paths were outside the prepared working-tree snapshot.")
                         .foregroundStyle(.secondary)
+                }
+                if !result.report.findings.isEmpty {
+                    DisclosureGroup("Improve Project", isExpanded: $improving) {
+                        if let checkout {
+                            ProjectImprovementView(controller: controller, checkout: checkout, isCurrent: isCurrent,
+                                pendingGitChange: pendingGitChange, improve: improve, reaudit: reaudit,
+                                openProfile: openProfile, review: review)
+                        }
+                    }
                 }
                 if result.report.findings.isEmpty {
                     Text(result.report.incomplete
@@ -213,6 +259,16 @@ struct ProjectHealthInspector: View {
                     Button("Dismiss…") {
                         reason = ""
                         dismissal = finding
+                    }
+                    if improving, let request = controller.request {
+                        let included = controller.improvements.items.contains { $0.id == finding.id }
+                        Button(included ? "Exclude" : "Select") {
+                            if included {
+                                controller.improvements.exclude(finding.id)
+                            } else {
+                                controller.improvements.include(finding, from: request)
+                            }
+                        }
                     }
                 }.disabled(!verified || controller.busy)
             }

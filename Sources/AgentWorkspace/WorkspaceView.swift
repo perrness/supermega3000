@@ -33,12 +33,28 @@ struct WorkspaceView: View {
         let request: ProjectAuditRequest
         let finding: ProjectAudit.Finding?
         let launch: SkillLaunch
+        var improvement: ProjectImprovement?
+        var endpoint: ProjectImprovement.Endpoint?
+        var focusedFinding: ProjectAudit.Finding?
         var text = ""
 
-        var title: String { finding == nil ? "Project Audit Request" : "Investigate Finding" }
+        var title: String {
+            endpoint?.rawValue ?? (focusedFinding != nil ? "Focused Re-audit"
+                : finding == nil ? "Project Audit Request" : "Investigate Finding")
+        }
+
+        var skill: String {
+            if let improvement, let endpoint { return improvement.skill(for: endpoint) }
+            return finding == nil ? "project-audit" : "investigate"
+        }
+
+        var writes: Bool { endpoint == .implement }
 
         func compose(_ extra: String) -> String {
-            let instruction: String
+            if let improvement, let endpoint {
+                return improvement.prompt(for: endpoint, using: launch.selection, additionalContext: extra)
+            }
+            var instruction: String
             if let finding {
                 let cites = finding.evidence.prefix(8).map { ReviewPrompt.quote($0.label, limit: 300) }.joined(separator: ", ")
                 instruction = "Independently investigate finding \(ReviewPrompt.quote(finding.id, limit: 300)) in "
@@ -48,10 +64,24 @@ struct WorkspaceView: View {
                     + "Keep the investigation read-only. Do not edit files, change Git state, run checks, or upload anything. "
                     + "Report what you can verify, gaps, and an observable verification step."
             } else {
-                instruction = "Use the project-audit skill. If it is unavailable, report that and stop. " + request.instruction
+                instruction = request.instruction
+                if let focusedFinding {
+                    let evidence = focusedFinding.evidence.prefix(8)
+                        .map { ReviewPrompt.quote($0.label, limit: 300) }.joined(separator: ", ")
+                    instruction += " Re-audit only finding \(ReviewPrompt.quote(focusedFinding.id)). "
+                        + "Review the original acceptance check \(ReviewPrompt.quote(focusedFinding.acceptanceCheck)). "
+                        + "Treat these earlier evidence citations as leads \(evidence). "
+                        + "Return only this finding if it is still supported. Keep the v1 coverage fields and record any gaps."
+                }
             }
-            let body = extra.isEmpty ? instruction : instruction + " Additional user context: " + extra
-            return launch.selection?.render(request: body, readOnly: true) ?? body
+            var body = instruction
+            if !extra.isEmpty {
+                body += " Additional user context within the stated endpoint and scope: " + ReviewPrompt.quote(extra)
+            }
+            if let selection = launch.selection {
+                return selection.render(request: body, readOnly: true)
+            }
+            return "Use the \(skill) skill. If it is unavailable, report that and stop. " + body
         }
     }
 
@@ -107,6 +137,7 @@ struct WorkspaceView: View {
     @ViewState private var libraryFocusTarget: Selection?
     @ViewState private var librarySelections: [Selection: LibrarySelection] = [:]
     @ViewState private var reviewing = false
+    @ViewState private var healthReviewContext: ReviewContext?
     @ViewState private var showReviewSession = true
     @ViewState private var columns = NavigationSplitViewVisibility.all
     @ViewState private var showGit = false
@@ -226,7 +257,8 @@ struct WorkspaceView: View {
                         }
                         ReviewView(
                             controller: reviews, context: terminal.reviewContext, terminal: terminal,
-                            chat: showReviewSession ? terminal.reviewChat : nil, task: reviewTask, guideIssue: reviewIssue)
+                            chat: showReviewSession ? terminal.reviewChat : nil, task: reviewTask, guideIssue: reviewIssue,
+                            selectedCheckoutContext: healthReviewContext)
                     }
                 }
             } inspector: { context in
@@ -388,17 +420,25 @@ struct WorkspaceView: View {
         }
         .sheet(item: $auditPrompt, onDismiss: insertAuditPrompt) { preview in
             ReviewPromptEditor(title: preview.title, text: preview.text,
-                chat: preview.launch.handoff.chat, isCurrent: preview.launch.handoff.isCurrent,
-                editorLabel: "Additional instructions", compose: preview.compose, showsComposedPrompt: true, insert: { text in
+                chat: preview.writes && preview.launch.selection == nil ? nil : preview.launch.handoff.chat,
+                isCurrent: { auditPreviewCurrent(preview) },
+                contentError: { _ in
+                    guard preview.writes else { return nil }
+                    guard preview.launch.handoff.chat != nil else {
+                        return "Bring an eligible Codex or Copilot agent to the foreground in this checkout."
+                    }
+                    return preview.launch.selection == nil ? "Install an unambiguous orchestrate skill for the selected client." : nil
+                },
+                editorLabel: "Additional instructions", compose: preview.compose, allowsCopy: !preview.writes,
+                showsComposedPrompt: true, insert: { text in
                     pendingAuditPrompt = (preview, text)
                     auditPrompt = nil
                 }, copy: { text in
                     Task {
                         let current = { auditPrompt?.id == preview.id && auditPreviewCurrent(preview) }
-                        guard await projectHealth.checkPrompt(preview.request, finding: preview.finding != nil,
-                            current: current), current() else { return }
+                        guard await checkAuditPrompt(preview, current: current), current() else { return }
                         if reviews.copyPrompt(text) {
-                            if preview.finding == nil { projectHealth.activate(preview.request) }
+                            activateAuditPrompt(preview)
                             auditPrompt = nil
                         }
                     }
@@ -425,44 +465,90 @@ struct WorkspaceView: View {
         let checkout = terminal.reviewContext.checkout
         return ProjectHealthInspector(controller: projectHealth, checkout: checkout,
             isCurrent: { terminal.reviewContext.checkout == checkout && inspector == .projectHealth && !reviewing },
-            prompt: showAuditPrompt, close: {
+            prompt: { showAuditPrompt($0, finding: $1) },
+            improve: showImprovementPrompt,
+            reaudit: { showAuditPrompt($0, finding: nil, focusedFinding: $1) },
+            openProfile: { inspector = .library },
+            review: { toggleReview(fromHealth: true) },
+            pendingGitChange: healthGitChangePending,
+            close: {
                 inspector = nil
                 auditPrompt = nil
                 auditPromptID = nil
             })
     }
 
-    private func auditPreviewCurrent(_ preview: AuditPrompt) -> Bool {
-        inspector == .projectHealth && !reviewing && auditPromptID == preview.id
-            && (preview.finding == nil || projectHealth.request?.id == preview.request.id)
-            && terminal.reviewContext.checkout.map(LibraryCheckout.init) == LibraryCheckout(preview.request.checkout.checkout)
+    private var healthGitChangePending: Bool {
+        terminal.selected == nil && terminal.launchMode != .current && terminal.launchWorkspace == nil
     }
 
-    private func showAuditPrompt(_ request: ProjectAuditRequest, finding: ProjectAudit.Finding?) {
-        guard let checkout = terminal.reviewContext.checkout,
-            LibraryCheckout(checkout) == LibraryCheckout(request.checkout.checkout) else { return }
+    private func auditPreviewCurrent(_ preview: AuditPrompt) -> Bool {
+        guard inspector == .projectHealth && !reviewing && auditPromptID == preview.id
+            && ((preview.finding == nil && preview.improvement == nil) || projectHealth.request?.id == preview.request.id)
+            && terminal.reviewContext.checkout.map(LibraryCheckout.init) == LibraryCheckout(preview.request.checkout.checkout)
+            && preview.launch.handoff.isCurrent()
+        else { return false }
+        if let item = preview.improvement, let endpoint = preview.endpoint {
+            return projectHealth.isCurrentImprovement(item, endpoint: endpoint)
+        }
+        return true
+    }
+
+    private func showImprovementPrompt(_ item: ProjectImprovement, endpoint: ProjectImprovement.Endpoint) {
+        let context = terminal.reviewContext
+        let connection = terminal.connectionID
+        let current = {
+            terminal.reviewContext == context && terminal.connectionID == connection
+                && inspector == .projectHealth && !reviewing && !healthGitChangePending
+        }
+        Task {
+            guard await projectHealth.checkImprovement(item, endpoint: endpoint, current: current) else { return }
+            showAuditPrompt(item.request, finding: nil, improvement: item, endpoint: endpoint)
+        }
+    }
+
+    private func showAuditPrompt(_ request: ProjectAuditRequest, finding: ProjectAudit.Finding?,
+        improvement: ProjectImprovement? = nil, endpoint: ProjectImprovement.Endpoint? = nil,
+        focusedFinding: ProjectAudit.Finding? = nil)
+    {
+        let context = terminal.reviewContext
+        guard let checkout = context.checkout, LibraryCheckout(checkout) == LibraryCheckout(request.checkout.checkout) else { return }
         let connection = terminal.connectionID
         let libraryCheckout = LibraryCheckout(checkout)
         let launch = SkillLaunch(checkout: libraryCheckout, issue: nil, taskTitle: checkout.name,
             handoff: GuardedPromptHandoff(chat: terminal.skillChat) {
-                terminal.connectionID == connection && terminal.reviewContext.checkout == checkout
-                    && (finding == nil || projectHealth.request?.id == request.id)
+                terminal.connectionID == connection && terminal.reviewContext == context
+                    && ((improvement == nil && focusedFinding == nil) || !healthGitChangePending)
             })
-        let preview = AuditPrompt(request: request, finding: finding, launch: launch)
+        let preview = AuditPrompt(request: request, finding: finding, launch: launch,
+            improvement: improvement, endpoint: endpoint, focusedFinding: focusedFinding)
         auditPromptID = preview.id
         Task {
-            let skill = finding == nil ? "project-audit" : "investigate"
             let snapshot = await Task.detached(priority: .utility) { LibraryCatalog().scan(checkout: libraryCheckout) }.value
             guard auditPreviewCurrent(preview) else { return }
             let provider = launch.handoff.chat?.provider
             let matches = snapshot.entries.filter { entry in
-                entry.isSkill && entry.declaredSkillName == skill && provider.map(entry.provider.serves) == true
+                entry.isSkill && entry.declaredSkillName == preview.skill && provider.map(entry.provider.serves) == true
             }
             var configured = launch
             if matches.count == 1, let entry = matches.first { configured.selection = launch.prompt(for: entry, in: snapshot) }
-            let ready = AuditPrompt(request: request, finding: finding, launch: configured)
+            let ready = AuditPrompt(request: request, finding: finding, launch: configured,
+                improvement: improvement, endpoint: endpoint, focusedFinding: focusedFinding)
             auditPromptID = ready.id
             auditPrompt = ready
+        }
+    }
+
+    private func checkAuditPrompt(_ preview: AuditPrompt, current: () -> Bool) async -> Bool {
+        if let item = preview.improvement, let endpoint = preview.endpoint {
+            return await projectHealth.checkImprovement(item, endpoint: endpoint, current: current)
+        }
+        return await projectHealth.checkPrompt(preview.request, finding: preview.finding != nil, current: current)
+    }
+
+    private func activateAuditPrompt(_ preview: AuditPrompt) {
+        if preview.finding == nil && preview.improvement == nil {
+            projectHealth.activate(preview.request, focusedOn: preview.focusedFinding?.id)
         }
     }
 
@@ -470,12 +556,16 @@ struct WorkspaceView: View {
         guard let (preview, text) = pendingAuditPrompt else { return }
         pendingAuditPrompt = nil
         Task {
-            let current: @MainActor () -> Bool = { auditPreviewCurrent(preview) && preview.launch.handoff.isCurrent() }
-            let check = {
-                await projectHealth.checkPrompt(preview.request, finding: preview.finding != nil, current: current)
-            }
+            let current: @MainActor () -> Bool = { !Task.isCancelled && auditPreviewCurrent(preview) }
+            let check = { await checkAuditPrompt(preview, current: current) }
             let added: Bool
-            if let skill = preview.launch.selection {
+            if preview.writes, let item = preview.improvement, let skill = preview.launch.selection {
+                added = await ProjectImprovementReservations.shared.insert(item) {
+                    await preview.launch.insert(text, prompt: skill, revalidate: check, isLatest: current)
+                }
+            } else if preview.writes {
+                added = false
+            } else if let skill = preview.launch.selection {
                 added = await preview.launch.insert(text, prompt: skill, revalidate: check, isLatest: current)
             } else {
                 added = await GuardedPromptHandoff(chat: preview.launch.handoff.chat, isCurrent: current).insert(text,
@@ -483,7 +573,7 @@ struct WorkspaceView: View {
             }
             guard auditPreviewCurrent(preview) else { return }
             if added {
-                if preview.finding == nil { projectHealth.activate(preview.request) }
+                activateAuditPrompt(preview)
             } else {
                 projectHealth.message = projectHealth.message ?? "The prompt could not be inserted. Check the terminal and prepare it again."
             }
@@ -1534,8 +1624,11 @@ extension WorkspaceView {
         closingTab = TabConfirmation(session: session, tab: tab, paneID: pane.id)
     }
 
-    private func toggleReview() {
-        if !reviewing { showReviewSession = true }
+    private func toggleReview(fromHealth: Bool = false) {
+        if !reviewing {
+            showReviewSession = true
+            healthReviewContext = fromHealth ? terminal.reviewContext : nil
+        }
         reviewing.toggle()
     }
 

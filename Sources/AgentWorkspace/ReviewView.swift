@@ -7,6 +7,7 @@ struct ReviewView: View {
     var chat: ReviewChat?
     var task: ReviewPrompt.TaskContext?
     var guideIssue: ReviewRequirements.Issue = .none
+    var selectedCheckoutContext: ReviewContext?
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.workspacePalette) private var palette
@@ -67,7 +68,7 @@ struct ReviewView: View {
             sideBySide = false
             guideLanding = nil
             guideFileNavigation = nil
-            await controller.open(context) { isCurrent in
+            await controller.open(context, selectedCheckoutContext: selectedCheckoutContext) { isCurrent in
                 await terminal?.initialReviewCheckout(for: context, isCurrent: isCurrent)
             }
         }

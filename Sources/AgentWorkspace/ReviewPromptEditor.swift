@@ -9,6 +9,7 @@ struct ReviewPromptEditor: View {
     var editorLabel = "Review prompt"
     var compose: (String) -> String = { $0 }
     var copyWhenStale = false
+    var allowsCopy = true
     var showsComposedPrompt = false
     let insert: (String) -> Void
     let copy: (String) -> Void
@@ -56,7 +57,9 @@ struct ReviewPromptEditor: View {
                 }
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Copy Prompt") { copy(prompt) }.disabled(!valid || (!copyWhenStale && !isCurrent()))
+                if allowsCopy {
+                    Button("Copy Prompt") { copy(prompt) }.disabled(!valid || (!copyWhenStale && !isCurrent()))
+                }
                 if available {
                     Button("Insert into Chat") { insert(prompt) }
                         .buttonStyle(.borderedProminent)

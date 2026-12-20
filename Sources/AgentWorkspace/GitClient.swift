@@ -74,6 +74,12 @@ struct GitClient: Sendable {
         }
     }
 
+    func isIgnored(_ relativePath: String, in checkout: String) throws -> Bool {
+        // "./" makes a leading colon part of the path. check-ignore uses its own pathspec rules.
+        try run(["check-ignore", "--quiet", "--no-index", "--", "./" + relativePath],
+            in: checkout, allowingOne: true).status == 0
+    }
+
     func repository(at url: URL, expecting saved: LocalRepository? = nil) throws -> LocalRepository {
         guard url.isFileURL else { throw WorkspaceError.stale }
         let path = try physicalPath(url.path)

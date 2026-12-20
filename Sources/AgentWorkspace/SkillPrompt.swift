@@ -38,7 +38,7 @@ struct SkillPrompt {
     }
 
     var workspaceChoice: String? {
-        checkout.map { $0.admin != nil ? "Use worktree" : "Current" }
+        checkout.map(Self.workspaceChoice)
     }
 
     func value(for field: IssueField) -> String? {
@@ -55,17 +55,11 @@ struct SkillPrompt {
         let invocation = command ?? "Use the skill \(ReviewPrompt.quote(entry.title)) from "
             + "\(ReviewPrompt.quote(entry.sourcePath)). If it is unavailable, report that and ask before using another definition."
         var parts = [invocation]
-        if let checkout, let workspaceChoice {
-            let path = ReviewPrompt.quote(checkout.path)
+        if let checkout {
             if entry.title.lowercased() == "orchestrate" {
-                let admin = checkout.admin.map { " Worktree Git administration directory identity \(identity($0))." } ?? ""
-                parts.append("My explicit workspace choice is \(workspaceChoice). Reuse the existing checkout \(path)"
-                    + " in repository \(ReviewPrompt.quote(checkout.repository.path))."
-                    + " Checkout directory identity \(identity(checkout.directory)),"
-                    + " repository Git directory identity \(identity(checkout.repository.gitDirectory)).\(admin)"
-                    + " Do not create another worktree or change the selected workspace.")
+                parts.append(Self.workspaceInstruction(checkout))
             } else {
-                parts.append("Selected checkout: \(path).")
+                parts.append("Selected checkout: \(ReviewPrompt.quote(checkout.path)).")
             }
         }
         if readOnly { parts.append("Keep this request read-only. Do not edit files or change repository state.") }
@@ -82,7 +76,21 @@ struct SkillPrompt {
         return parts.joined(separator: " ")
     }
 
-    private func identity(_ id: DirectoryID) -> String {
+    static func workspaceChoice(_ checkout: LibraryCheckout) -> String {
+        checkout.admin == nil ? "Current" : "Use worktree"
+    }
+
+    static func workspaceInstruction(_ checkout: LibraryCheckout) -> String {
+        let admin = checkout.admin.map { " Worktree Git administration directory identity \(identity($0))." } ?? ""
+        return "My explicit workspace choice is \(workspaceChoice(checkout))."
+            + " Reuse the existing checkout \(ReviewPrompt.quote(checkout.path))"
+            + " in repository \(ReviewPrompt.quote(checkout.repository.path))."
+            + " Checkout directory identity \(identity(checkout.directory)),"
+            + " repository Git directory identity \(identity(checkout.repository.gitDirectory)).\(admin)"
+            + " Do not create another worktree or change the selected workspace."
+    }
+
+    private static func identity(_ id: DirectoryID) -> String {
         "\(id.device):\(id.inode):\(id.created):\(id.nanoseconds)"
     }
 
