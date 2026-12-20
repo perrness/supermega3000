@@ -164,6 +164,11 @@ struct LibraryInspector: View {
     @ViewState private var sourceProblem: String?
     @FocusState private var searchFocused: Bool
 
+    private struct MaintenanceContext: Hashable {
+        let project: LibraryCheckout
+        let source: LibraryCheckout?
+    }
+
     private struct ScanRequest: Equatable {
         let checkout: LibraryCheckout?
         let active: Bool
@@ -353,6 +358,13 @@ struct LibraryInspector: View {
                         if let snapshot {
                             if !snapshot.warnings.isEmpty { partialResults(snapshot.warnings) }
                             if let profile { profileDetails(profile, in: snapshot) }
+                            if let checkout {
+                                let source = browser.trustedSourceAvailable == true ? profile?.trustedSource : nil
+                                LibraryMaintenanceView(project: checkout, source: source, preferredClient: profile?.client,
+                                    active: visible, externalRefresh: refresh, service: LibraryMaintenance(profiles: profiles),
+                                    refreshLibrary: { refresh = UUID() })
+                                    .id(MaintenanceContext(project: checkout, source: source))
+                            }
                             if snapshot.entries.isEmpty {
                                 status("No documents found", symbol: "books.vertical",
                                     detail: "Add agent files or project notes in a supported location, or open Markdown.")

@@ -647,6 +647,20 @@ skill to record a local selection for sharing. Preferences are saved in
 a trusted source, pinning or selecting for sharing writes only to this local
 profile. The app keeps project and personal skills files in their original locations.
 
+Open **Maintenance** in Library to inspect available and installed skill files
+and the local Codex and Copilot role model and effort settings. **Preview
+Installation** runs the trusted checkout’s `scripts/link.py` with the selected
+client and any skipped skills. Review the paths and resolve conflicts before
+choosing **Apply Installation**. Apply repeats the preview and uses the installer
+for all changes. Start a fresh CLI session after installation.
+
+Maintenance requires Python 3.11 or newer. **Run Offline Evaluation** runs
+`python3 -B -m unittest discover -s evals -v` from the trusted checkout. You
+can copy the preview or evaluation command to a terminal. Library reports
+results from commands it observes. Optional
+model-backed trials require separate setup described in the skills checkout’s
+`evals/README.md`.
+
 To prepare a skill prompt, use **Run Skill** on a Library skill row, or press
 **⌘K**, search for **Run Skill** and press Return. Search the skill list and
 press Return again. Project profile suggestions appear first. Review the
