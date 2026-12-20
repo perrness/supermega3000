@@ -661,6 +661,67 @@ results from commands it observes. Optional
 model-backed trials require separate setup described in the skills checkout’s
 `evals/README.md`.
 
+### Review upstream skill updates
+
+In Library, open **Upstream Updates** beside **Maintenance**. Use **Open
+Report** with a local v1 JSON report, the weekly `upstream-report` ZIP from the
+skills repository’s GitHub Actions run, or its extracted `report.json`.
+Library shows the report file’s modification time and each source’s commit
+time. The report format carries these commit times and has no generation
+timestamp. Stale reports, partial results and unavailable checkouts can be
+inspected in Library. New, moved and deleted discoveries are informational.
+
+Use the trusted skills repository’s local mirrors and an approved, unlinked
+skills checkout on a clean proposal branch. Generate both files from that
+checkout so their pins agree. Keep outputs and any overlay outside it. For
+example, with local bare mirrors of the `matt` and `pstack` sources:
+
+```sh
+git switch -c upstream-review/grill
+review_dir=$(mktemp -d /private/tmp/skills-review.XXXXXXXX)
+matt_mirror=/path/to/matt.git
+pstack_mirror=/path/to/pstack.git
+python3 -B scripts/check_upstream.py --json --repo "matt=$matt_mirror" \
+  --repo "pstack=$pstack_mirror" > "$review_dir/report.json"
+python3 -B scripts/review_upstream.py --repo "matt=$matt_mirror" \
+  --repo "pstack=$pstack_mirror" preview --mapping grill-me > "$review_dir/preview.json"
+```
+
+Supply `--repo ID=/path/to/mirror.git` for every source in the skills manifest
+when generating a complete report, and use the same mirrors throughout the
+review. A missing mirror produces a partial report. See the trusted skills
+checkout’s `upstream/review.md` for the producer’s workflow.
+Use a private, user-owned directory with no symlinked path components when
+opening the report and preview in Library.
+
+Open that report and use **Import Review Preview**. **View Upstream Diff**
+shows the old-to-new comparison. **Compare with Mine** adds the old-to-local
+comparison. Both include supporting files, conflict indicators and producer
+warnings. Review large or binary content at its pinned blob as directed by
+the producer preview. **Adapt with Agent** opens an editable prompt to copy
+into a separate personal skills session, including when the configured skills
+checkout is unavailable. The prompt uses the report’s mapping and revision
+identifiers and excludes work repository context.
+
+A complete report that matches the trusted manifest and HEAD, and a fresh
+producer preview pinned to the same proposal branch, enable **Mark Reviewed**
+and **Skip This Revision**. Pick an eligible decision, explain it, and list
+skill-relative write or delete paths for Adapt. **Defer** leaves the mapping
+pending when you close the dialog. **Export Handoff** is available for Take,
+Adapt or Skip and saves a new JSON file outside Git checkouts. The handoff
+carries the selected decision and the other mappings’ existing deferrals. For
+adaptation writes, put the prepared files at `OVERLAY/MAPPING_ID/relative/path`.
+
+Continue in the skills checkout using the exported file as `--handoff`. Use
+`scripts/review_upstream.py candidate` to build and inspect the patch, then
+`verify` with the inspected candidate digest and `apply` with its verification
+receipt. Use `--overlay` consistently when applicable. Follow the test
+authorization and proposal branch steps in `upstream/review.md`. Opening a
+report, editing a decision and exporting only prepare review material. The
+producer’s apply stages the reviewed changes and manifest. After committing an
+approved proposal, generate and reopen a report for the new skills revision
+to see the updated review state.
+
 To prepare a skill prompt, use **Run Skill** on a Library skill row, or press
 **⌘K**, search for **Run Skill** and press Return. Search the skill list and
 press Return again. Project profile suggestions appear first. Review the

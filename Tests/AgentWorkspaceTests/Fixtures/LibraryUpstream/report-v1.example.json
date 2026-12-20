@@ -1,0 +1,100 @@
+{
+  "version": 1,
+  "localSha": "9ee8d197b1ff500c9ae98db991e4c3dbaf54670d",
+  "sources": [
+    {
+      "id": "matt",
+      "repository": "https://github.com/fixtures/matt",
+      "ref": "refs/heads/main",
+      "root": "skills",
+      "oldSha": "e6935fafedb0c946dc3ee963aa63c242a49bc143",
+      "newSha": "729d656a2a2e8c9b780d0b03da0caa28507be5f0",
+      "commitTime": "2026-12-20T14:07:37+01:00",
+      "diffUrl": "https://github.com/fixtures/matt/compare/e6935fafedb0c946dc3ee963aa63c242a49bc143...729d656a2a2e8c9b780d0b03da0caa28507be5f0",
+      "newSkills": [
+        {
+          "path": "skills/decision-record",
+          "url": "https://github.com/fixtures/matt/tree/729d656a2a2e8c9b780d0b03da0caa28507be5f0/skills/decision-record",
+          "treeOid": "e98e68610e29631e68df9d56bd78d8e95081db36"
+        }
+      ],
+      "movedSkills": [],
+      "deletedSkills": [],
+      "errors": []
+    },
+    {
+      "id": "pstack",
+      "repository": "https://github.com/fixtures/cursor",
+      "ref": "refs/heads/main",
+      "root": "pstack",
+      "oldSha": "5d2947fee964e4761fd316e67f19ebe6d85f4d2c",
+      "newSha": null,
+      "commitTime": null,
+      "diffUrl": null,
+      "newSkills": [],
+      "movedSkills": [],
+      "deletedSkills": [],
+      "errors": [
+        "local bare Git repository was not supplied"
+      ]
+    }
+  ],
+  "mappings": [
+    {
+      "id": "grill",
+      "source": "matt",
+      "upstreamDirs": [
+        "skills/grill"
+      ],
+      "localDestination": "grill",
+      "mode": "adapted",
+      "oldSha": "e6935fafedb0c946dc3ee963aa63c242a49bc143",
+      "newSha": "729d656a2a2e8c9b780d0b03da0caa28507be5f0",
+      "diffUrl": "https://github.com/fixtures/matt/compare/e6935fafedb0c946dc3ee963aa63c242a49bc143...729d656a2a2e8c9b780d0b03da0caa28507be5f0",
+      "status": "changed",
+      "directories": [
+        {
+          "path": "skills/grill",
+          "files": [
+            {
+              "path": "SKILL.md",
+              "status": "modified",
+              "oldMode": "100644",
+              "newMode": "100644",
+              "oldOid": "c915c206f407611fa2d518e0681c49384693eccc",
+              "newOid": "629addbc4530dfc563cd5ed98052736bb63d9c95"
+            },
+            {
+              "path": "references/questions.md",
+              "status": "added",
+              "oldMode": null,
+              "newMode": "100644",
+              "oldOid": null,
+              "newOid": "12a719a48a3ebbb443f72a7a11071885d7d7fca5"
+            }
+          ],
+          "status": "changed"
+        }
+      ],
+      "localStatus": "edited",
+      "localChanges": [
+        {
+          "path": "SKILL.md",
+          "status": "modified",
+          "oldMode": "100644",
+          "newMode": "100644",
+          "oldOid": "5667f170b0215925d43e9704851320263a544a9d",
+          "newOid": "8b7abf6b06d316903fba00674ba161f07ec39127"
+        }
+      ],
+      "errors": []
+    }
+  ],
+  "errors": [
+    {
+      "scope": "source",
+      "id": "pstack",
+      "message": "local bare Git repository was not supplied"
+    }
+  ]
+}

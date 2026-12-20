@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "sources": [
+    {
+      "id": "fixture",
+      "repository": "https://github.com/test/fixture",
+      "ref": "refs/heads/main",
+      "root": "skills",
+      "discoverySha": "d3cb6a009b94379638997649e5730a204155f357"
+    }
+  ],
+  "mappings": [
+    {
+      "id": "grill",
+      "source": "fixture",
+      "upstreamDirs": [
+        "skills/grill",
+        "skills/shared"
+      ],
+      "localDestination": "grill",
+      "mode": "adapted",
+      "reviewedSha": "d3cb6a009b94379638997649e5730a204155f357"
+    },
+    {
+      "id": "copy",
+      "source": "fixture",
+      "upstreamDirs": [
+        "skills/copy"
+      ],
+      "localDestination": "copy",
+      "mode": "unchanged",
+      "reviewedSha": "add8ec3c1a62c87f3ad967767724fe7ce0801b6d"
+    },
+    {
+      "id": "personal",
+      "source": null,
+      "upstreamDirs": [],
+      "localDestination": "personal",
+      "mode": "personal",
+      "reviewedSha": null
+    }
+  ]
+}

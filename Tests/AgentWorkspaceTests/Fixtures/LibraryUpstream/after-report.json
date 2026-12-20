@@ -1,0 +1,108 @@
+{
+  "version": 1,
+  "localSha": "8e47dc9f20fa8edfd1856175dd62d01eb09197e0",
+  "sources": [
+    {
+      "id": "fixture",
+      "repository": "https://github.com/test/fixture",
+      "ref": "refs/heads/main",
+      "root": "skills",
+      "oldSha": "d3cb6a009b94379638997649e5730a204155f357",
+      "newSha": "add8ec3c1a62c87f3ad967767724fe7ce0801b6d",
+      "commitTime": "2026-12-20T16:07:57+01:00",
+      "diffUrl": "https://github.com/test/fixture/compare/d3cb6a009b94379638997649e5730a204155f357...add8ec3c1a62c87f3ad967767724fe7ce0801b6d",
+      "newSkills": [],
+      "movedSkills": [],
+      "deletedSkills": [],
+      "errors": []
+    }
+  ],
+  "mappings": [
+    {
+      "id": "grill",
+      "source": "fixture",
+      "upstreamDirs": [
+        "skills/grill",
+        "skills/shared"
+      ],
+      "localDestination": "grill",
+      "mode": "adapted",
+      "oldSha": "d3cb6a009b94379638997649e5730a204155f357",
+      "newSha": "add8ec3c1a62c87f3ad967767724fe7ce0801b6d",
+      "diffUrl": "https://github.com/test/fixture/compare/d3cb6a009b94379638997649e5730a204155f357...add8ec3c1a62c87f3ad967767724fe7ce0801b6d",
+      "status": "changed",
+      "directories": [
+        {
+          "path": "skills/grill",
+          "files": [
+            {
+              "path": "SKILL.md",
+              "status": "modified",
+              "oldMode": "100644",
+              "newMode": "100644",
+              "oldOid": "0dcfde0b81c1f581ed401fc8d6bd37b0c29cf618",
+              "newOid": "b34d515c93654282edcb09f636651efb6f06d86c"
+            }
+          ],
+          "status": "changed"
+        },
+        {
+          "path": "skills/shared",
+          "files": [
+            {
+              "path": "scripts/helper.sh",
+              "status": "added",
+              "oldMode": null,
+              "newMode": "100644",
+              "oldOid": null,
+              "newOid": "29b6115bceaf937ac67d16bf7a8ce0c17bd42909"
+            }
+          ],
+          "status": "changed"
+        }
+      ],
+      "localStatus": "clean",
+      "localChanges": [],
+      "errors": []
+    },
+    {
+      "id": "copy",
+      "source": "fixture",
+      "upstreamDirs": [
+        "skills/copy"
+      ],
+      "localDestination": "copy",
+      "mode": "unchanged",
+      "oldSha": "add8ec3c1a62c87f3ad967767724fe7ce0801b6d",
+      "newSha": "add8ec3c1a62c87f3ad967767724fe7ce0801b6d",
+      "diffUrl": "https://github.com/test/fixture/compare/add8ec3c1a62c87f3ad967767724fe7ce0801b6d...add8ec3c1a62c87f3ad967767724fe7ce0801b6d",
+      "status": "unchanged",
+      "directories": [
+        {
+          "path": "skills/copy",
+          "files": [],
+          "status": "unchanged"
+        }
+      ],
+      "localStatus": "clean",
+      "localChanges": [],
+      "errors": []
+    },
+    {
+      "id": "personal",
+      "source": null,
+      "upstreamDirs": [],
+      "localDestination": "personal",
+      "mode": "personal",
+      "oldSha": null,
+      "newSha": null,
+      "diffUrl": null,
+      "status": "personal",
+      "directories": [],
+      "localStatus": "clean",
+      "localChanges": [],
+      "errors": []
+    }
+  ],
+  "errors": []
+}

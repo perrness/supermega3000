@@ -364,6 +364,9 @@ struct LibraryInspector: View {
                                     active: visible, externalRefresh: refresh, service: LibraryMaintenance(profiles: profiles),
                                     refreshLibrary: { refresh = UUID() })
                                     .id(MaintenanceContext(project: checkout, source: source))
+                                LibraryUpstreamView(project: checkout, source: profile?.trustedSource,
+                                    sourceAvailable: browser.trustedSourceAvailable, profiles: profiles, externalRefresh: refresh)
+                                    .id(MaintenanceContext(project: checkout, source: profile?.trustedSource))
                             }
                             if snapshot.entries.isEmpty {
                                 status("No documents found", symbol: "books.vertical",
