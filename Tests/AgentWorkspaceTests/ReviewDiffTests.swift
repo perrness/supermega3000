@@ -1,9 +1,103 @@
-import AppKit
+import SwiftUI
 import Testing
 
 @testable import AgentWorkspace
 
 struct ReviewDiffTests {
+    @Test func sideBySideProjectionKeepsRawRowsAcrossEditsContextAndMarkers() throws {
+        let file = ReviewFile(group: .staged, change: "Modified", name: "file.txt")
+        let absent = ReviewFile(group: .staged, change: "Modified", name: "unavailable.txt")
+        let before = "shared\nold one\nold two\nshared again\nold end"
+        let after = "shared\nnew one\nshared again\nnew end"
+        let patch = try ReviewPatch(Data(before.utf8), Data(after.utf8))
+        var diff = ReviewDiff()
+        diff.append(root: "repo", file: file, patch: patch, collapsed: false, expanded: false)
+        diff.append(root: "repo", file: absent, patch: nil, collapsed: false, expanded: false)
+        let rows = ReviewDiffRows(diff, sideBySide: true)
+        let section = diff.sections[0]
+        let old = try #require(diff.matches("old one").first)
+        let oldExtra = try #require(diff.matches("old two").first)
+        let new = try #require(diff.matches("new one").first)
+        let paired = try #require(rows.visual(for: old))
+        #expect(rows.visual(for: new) == paired)
+        #expect(rows.raw(at: paired, preferring: .before) == old)
+        #expect(rows.raw(at: paired, preferring: .after) == new)
+        #expect(rows.rawSelection(IndexSet(integer: paired)) == IndexSet([old, new]))
+        let extra = try #require(rows.visual(for: oldExtra))
+        #expect(rows.pair(at: extra) == .init(before: oldExtra, after: nil))
+        #expect(rows.raw(at: extra, preferring: .after) == oldExtra)
+        let context = try #require(diff.matches("shared again").first)
+        let contextRow = try #require(rows.visual(for: context))
+        #expect(rows.pair(at: contextRow) == .init(before: context, after: context))
+        #expect(rows.rawSelection(IndexSet(integer: contextRow)) == IndexSet(integer: context))
+        let markers = section.lines.filter { section.line(at: $0)?.text.hasPrefix("\\ No newline") == true }
+        #expect(markers.count == 2)
+        #expect(rows.visual(for: markers[0]) == rows.visual(for: markers[1]))
+        #expect(rows.pair(at: try #require(rows.visual(for: markers[0]))) == .init(before: markers[0], after: markers[1]))
+        #expect(rows.raw(at: try #require(rows.visual(for: diff.hunks[0]))) == diff.hunks[0])
+        let loading = diff.count - 1
+        #expect(rows.raw(at: try #require(rows.visual(for: loading))) == loading)
+    }
+
+    @Test @MainActor func sideBySideTableCopiesPairsAndKeepsFindOnItsRawSide() async throws {
+        _ = NSApplication.shared
+        let review = ReviewController()
+        let file = ReviewFile(group: .staged, change: "Modified", name: "example.txt")
+        let longText = String(repeating: "long text ", count: 32)
+        let patch = try ReviewPatch(
+            Data("before first\nbefore second\n".utf8), Data(("after first " + longText + "\nafter second\n").utf8))
+        review.browser.load([("repo", [file])])
+        review.browser.apply([file.id: patch])
+        let diff = review.browser.diff
+        let old = try #require(diff.matches("before").first)
+        let new = try #require(diff.matches("after").first)
+        let position = ReviewPosition()
+        var copied = IndexSet()
+        func document(_ split: Bool) -> ReviewCodeTable {
+            ReviewCodeTable(controller: review, diff: diff, navigation: review.browser.navigation,
+                position: position, width: 320, wrap: true, sideBySide: split,
+                copy: { copied = $0 }, ask: nil)
+        }
+        let host = NSHostingView(rootView: document(true))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 260),
+            styleMask: [.titled], backing: .buffered, defer: true)
+        window.contentView = host
+        defer { window.contentView = nil }
+        window.layoutIfNeeded()
+        host.layoutSubtreeIfNeeded()
+        let table = try #require(position.table)
+        let pair = try #require(ReviewDiffRows(diff, sideBySide: true).visual(for: new))
+        #expect(table.numberOfRows == diff.count - 2)
+        #expect(table.rect(ofRow: pair).height > 21)
+        #expect(table.view(atColumn: 1, row: pair, makeIfNecessary: true)?.subviews.count == 2)
+        table.selectRowIndexes(IndexSet(integer: pair), byExtendingSelection: false)
+        table.copy(nil)
+        #expect(copied == IndexSet([old, new]))
+        table.coordinator?.reveal(new, selecting: true)
+        table.copy(nil)
+        #expect(copied == IndexSet(integer: new))
+        host.rootView = document(false)
+        for _ in 0..<30 where table.numberOfRows != diff.count {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(table.numberOfRows == diff.count && table.rawSelection == IndexSet(integer: new))
+        #expect(position.table === table)
+
+        let removed = IndexSet(diff.matches("before"))
+        table.selectRowIndexes(removed, byExtendingSelection: false)
+        host.rootView = document(true)
+        for _ in 0..<30 where table.numberOfRows == diff.count {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(table.numberOfRows == diff.count - 2)
+        #expect(table.selectedRowIndexes.count == 2)
+        table.copy(nil)
+        #expect(copied == removed)
+        table.coordinator?.beginOrdinarySelection(in: table, at: pair)
+        table.copy(nil)
+        #expect(copied == removed.union(IndexSet(diff.matches("after"))))
+    }
+
     @Test @MainActor
     func syntaxAndTabExpansionAffectDisplayOnly() throws {
         let source = "\tlet url = \"https://example.org\" // source"

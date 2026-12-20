@@ -95,6 +95,75 @@ struct ReviewStructureTests {
         #expect(deleted.changes.first?.after == nil)
     }
 
+    @Test func methodPreviewsDistinguishOverloadsAndExposeChangesOutsideMethods() throws {
+        let before = """
+        class T {
+          int count = 1;
+          int value(int n) { return 1; }
+          int value(String s) { return 2; }
+        }
+        """
+        let after = """
+        class T {
+          int count = 2;
+          int value(int n) { return 3; }
+          int value(String s) { return 4; }
+        }
+        """
+        let version = try #require(source("T.java", before, after).after)
+        #expect(version.methods.map(\.name) == ["value", "value"])
+        #expect(version.methods[0].preview.contains("value(int n)"))
+        #expect(version.methods[1].preview.contains("value(String s)"))
+        #expect(version.firstChangeOutsideMethods == 2)
+        #expect(version.snippet(at: 2) == "int count = 2;")
+    }
+
+    @Test func nearbyMethodEditsKeepSeparateRangesAndShowBothAddedLines() throws {
+        let before = """
+        class T {
+          int first() {
+            return 1;
+          }
+          int second() {
+            return 2;
+          }
+        }
+        """
+        let after = """
+        class T {
+          int first() {
+            int subtotal = 1;
+            return subtotal + 10;
+          }
+          int second() {
+            return 20;
+          }
+        }
+        """
+        let patch = try ReviewPatch(Data(before.utf8), Data(after.utf8))
+        #expect(patch.changes.hunks.count == 1)
+        let compared = try source("T.java", before, after)
+        let changes = try summary(compared).changes
+        #expect(changes.compactMap(\.before?.lines) == [3...3, 6...6])
+        #expect(changes.compactMap(\.after?.lines) == [3...4, 7...7])
+        #expect(compared.after?.snippet(in: 3...4) == "int subtotal = 1;\nreturn subtotal + 10;")
+    }
+
+    @Test func manyEditBlocksInOneHunkRetainFormattingClassification() throws {
+        func fixture(_ space: String) -> String {
+            let fields = (1...301).map { "  int field\($0)\(space)=\($0);\n  int stable\($0);\n" }
+            return "class T {\n" + fields.joined() + "}\n"
+        }
+        let before = fixture("")
+        let after = fixture(" ")
+        let patch = try ReviewPatch(Data(before.utf8), Data(after.utf8))
+        #expect(patch.changes.hunks.count == 1)
+        let result = try summary(source("T.java", before, after))
+        #expect(result.kind == .formatting)
+        #expect(result.changes.count == 300)
+        #expect(result.omittedChanges == 1)
+    }
+
     @Test func unsafeAndUncertainInputsUseRawFallback() throws {
         for source in [
             try source("T.java", "class T {}", "class T { void broken("),

@@ -7,11 +7,13 @@ struct ReviewDiffView: View {
     var task: ReviewPrompt.TaskContext?
     let wrap: Bool
     @Binding var finding: Bool
+    @Binding var sideBySide: Bool
     var guideLanding: ReviewController.GuideLanding? = nil
     var guideFileNavigation: UUID? = nil
     @ViewState private var position = ReviewPosition()
     @State private var expandedCheckpoint: UUID?
     @State private var side: ReviewSource.Side?
+    @State private var compactToolbar = true
     @State private var showMethods = false
     @State private var showStructure = false
     @State private var loaded: LoadedSource?
@@ -57,33 +59,24 @@ struct ReviewDiffView: View {
         let anchor = diff.sourceSide == nil ? diffAnchor : sourceAnchor
         let load = SourceLoad(request: request, needed: side != nil || showMethods || showStructure)
         VStack(spacing: 0) {
-            if request != nil {
-                sourceControls(current, problem: failure?.request == request ? failure?.message : nil)
-                Divider()
-            }
+            sourceControls(current, problem: failure?.request == request ? failure?.message : nil,
+                available: request != nil)
+            Divider()
             if finding {
                 ReviewFindBar(diff: diff, position: position) { finding = false }
                 Divider()
             }
-            if let id = browser.selection, let checkpoint = controller.checkpoints[id] {
-                Button(expandedCheckpoint == id ? "Close changes since viewed" : "Compare changes since viewed",
-                    systemImage: expandedCheckpoint == id ? "chevron.down" : "chevron.right"
-                ) {
-                    expandedCheckpoint = expandedCheckpoint == id ? nil : id
-                }
-                .buttonStyle(.borderless).frame(maxWidth: .infinity, alignment: .leading).padding(8)
-                if expandedCheckpoint == id {
-                    ReviewCheckpointPanel(controller: controller, visit: visit, file: id, checkpoint: checkpoint)
-                        .id(id)
-                    Divider()
-                }
+            if let id = browser.selection, expandedCheckpoint == id, let checkpoint = controller.checkpoints[id] {
+                ReviewCheckpointPanel(controller: controller, visit: visit, file: id, checkpoint: checkpoint)
+                    .id(id)
+                Divider()
             }
             GeometryReader { space in
                 ReviewCodeTable(
                     controller: controller, diff: diff, navigation: browser.navigation, modeNavigation: navigation,
                     landing: anchor.flatMap { $0.file == browser.selection ? diff.row(for: $0) : nil },
                     position: position,
-                    width: space.size.width, wrap: wrap,
+                    width: space.size.width, wrap: diff.sourceSide == nil && sideBySide ? true : wrap, sideBySide: sideBySide,
                     copy: { copy($0, in: diff, source: source) },
                     ask: chat == nil ? nil : { insert($0, in: diff, source: source) },
                     preparePrompt: { prepare($0, rows: $1, in: diff, source: source) })
@@ -121,77 +114,138 @@ struct ReviewDiffView: View {
         }
     }
 
-    private func sourceControls(_ current: LoadedSource?, problem: String?) -> some View {
+    private func sourceControls(_ current: LoadedSource?, problem: String?, available: Bool) -> some View {
         let source = current?.source
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
-                Picker("Review display", selection: Binding(get: { side }, set: { changeMode($0) })) {
-                    Text("Diff").tag(nil as ReviewSource.Side?)
-                    ForEach(ReviewSource.Side.allCases) { side in
-                        Text(side.rawValue).tag(side as ReviewSource.Side?)
-                    }
+        let status = side.flatMap { side -> String? in
+            if let problem { return problem + " Showing diff." }
+            if !available || (source != nil && source?[side] == nil) {
+                return "The \(side.rawValue.lowercased()) source is unavailable. Showing diff."
+            }
+            return nil
+        }
+        return HStack(spacing: 6) {
+            Picker("Review display", selection: Binding(
+                get: { side == nil ? sideBySide : nil }, set: { split in
+                    guard let split else { return }
+                    sideBySide = split
+                    if side != nil { changeMode(nil) }
                 }
-                .pickerStyle(.segmented).labelsHidden().fixedSize()
+            )) {
+                Text("Diff").tag(false as Bool?)
+                Text("Side by Side").tag(true as Bool?)
+            }
+            .pickerStyle(.segmented).labelsHidden().fixedSize()
+            if available {
                 Button("Affected Methods", systemImage: "list.bullet.indent") { showMethods.toggle() }
-                    .popover(isPresented: $showMethods, arrowEdge: .bottom) { methodsPanel(source, problem: problem) }
+                    .modifier(ReviewHeaderLabel(compact: compactToolbar))
+                    .help("Affected Methods")
+                    .popover(isPresented: $showMethods, arrowEdge: .bottom) { methodsPanel(current, problem: problem) }
                 Button("Structural Changes", systemImage: "point.3.connected.trianglepath.dotted") {
                     showStructure.toggle()
                 }
+                .modifier(ReviewHeaderLabel(compact: compactToolbar))
+                .help("Structural Changes")
                 .popover(isPresented: $showStructure, arrowEdge: .bottom) {
                     structurePanel(current, problem: problem)
                 }
-                if let focusedMethod {
-                    Button("Show whole file", systemImage: "xmark") { changeMode(side) }
-                        .help("Leave \(focusedMethod.name) and show the complete source")
-                }
-                Spacer(minLength: 0)
-            }
-            if let side {
-                if let problem {
-                    Label { Text(verbatim: problem + " Showing diff.") } icon: {
-                        Image(systemName: "info.circle")
+                Menu {
+                    ForEach(ReviewSource.Side.allCases) { version in
+                        Button {
+                            changeMode(version)
+                        } label: {
+                            Label("Read \(version.rawValue)", systemImage: side == version ? "checkmark" : "doc.text")
+                        }
                     }
-                    .foregroundStyle(.secondary)
-                } else if let source, source[side] == nil {
-                    Label("The \(side.rawValue.lowercased()) side is absent. Showing diff.",
-                        systemImage: "info.circle").foregroundStyle(.secondary)
-                } else if source == nil {
-                    ProgressView("Verifying source…").controlSize(.small)
+                    if side != nil {
+                        Divider()
+                        Button("Return to Diff") { changeMode(nil) }
+                    }
+                    if let focusedMethod {
+                        Button("Show whole file") { changeMode(side) }
+                            .help("Leave \(focusedMethod.name) and show the complete source")
+                    }
+                } label: {
+                    Label(side.map { "Reading " + $0.rawValue } ?? "Read verified source",
+                        systemImage: side == nil ? "doc.text" : "doc.text.fill")
+                }
+                .modifier(ReviewHeaderLabel(compact: compactToolbar))
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .help(side.map { "Reading " + $0.rawValue } ?? "Read one verified version")
+            }
+            if let id = controller.browser.selection, controller.checkpoints[id] != nil {
+                Button(expandedCheckpoint == id ? "Close changes since viewed" : "Compare changes since viewed",
+                    systemImage: "clock.arrow.circlepath"
+                ) {
+                    expandedCheckpoint = expandedCheckpoint == id ? nil : id
+                }
+                .help(expandedCheckpoint == id ? "Close changes since viewed" : "Compare changes since viewed")
+            }
+            Spacer(minLength: 0)
+            if let status {
+                Image(systemName: "info.circle").foregroundStyle(.orange)
+                    .accessibilityLabel(Text(verbatim: status)).help(status)
+            } else if available && side != nil && source == nil {
+                ProgressView().controlSize(.small).accessibilityLabel("Verifying source…").help("Verifying source…")
+            } else if let side {
+                ViewThatFits(in: .horizontal) {
+                    Text(focusedMethod?.name ?? side.rawValue).fixedSize().foregroundStyle(.secondary)
+                    Color.clear.frame(width: 0, height: 0)
                 }
             }
         }
-        .font(.caption).controlSize(.small).padding(.horizontal, 12).padding(.vertical, 7)
+        .buttonStyle(.borderless).labelStyle(.iconOnly)
+        .font(.caption).controlSize(.small).padding(.horizontal, 8).frame(height: 32)
+        .onGeometryChange(for: Bool.self) { $0.size.width < 640 } action: { compactToolbar = $0 }
     }
 
-    private func methodsPanel(_ source: ReviewSource?, problem: String?) -> some View {
+    private func methodsPanel(_ current: LoadedSource?, problem: String?) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 10) {
-                if let source {
+                analysisFileHeading
+                if let current {
                     ForEach(ReviewSource.Side.allCases) { side in
-                        Text(side.rawValue).font(.headline)
-                        if let version = source[side] {
+                        changeCue(side, side == .before ? "Before · Removed lines" : "After · Added lines")
+                        if let version = current.source[side] {
                             if let problem = version.methodProblem {
                                 Text(problem).foregroundStyle(.secondary)
-                            } else if version.methods.isEmpty {
-                                Text("No affected methods on this side.").foregroundStyle(.secondary)
                             } else {
+                                if version.methods.isEmpty {
+                                    Text("No affected methods on this side.").foregroundStyle(.secondary)
+                                }
                                 ForEach(version.methods) { method in
-                                    HStack {
-                                        Button {
-                                            jump(to: version.change(in: method), side: side)
-                                        } label: {
-                                            Text(verbatim: "\(method.name) · \(method.lines.lowerBound)–\(method.lines.upperBound)")
-                                                .lineLimit(1).truncationMode(.middle)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        HStack {
+                                            Button {
+                                                jump(to: version.change(in: method), side: side, request: current.request)
+                                            } label: {
+                                                Text(verbatim: method.name).font(.callout.weight(.semibold))
+                                            }
+                                            .help("Show the corresponding diff")
+                                            Spacer()
+                                            Button("Focus", systemImage: "scope") {
+                                                guard current.request == controller.sourceRequest else { return }
+                                                changeMode(side, method: method, target: method.lines.lowerBound)
+                                                showMethods = false
+                                            }
+                                            .help("Read the complete method")
+                                        }
+                                        analysisPreview(method.preview)
+                                        Button(lineRange(method.lines, side: side)) {
+                                            jump(to: version.change(in: method), side: side, request: current.request)
                                         }
                                         .help("Show the corresponding diff")
-                                        Spacer()
-                                        Button("Focus", systemImage: "scope") {
-                                            changeMode(side, method: method, target: method.lines.lowerBound)
-                                            showMethods = false
-                                        }
-                                        .help("Read the complete method")
                                     }
                                     .buttonStyle(.borderless)
+                                }
+                                if let line = version.firstChangeOutsideMethods {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        changeCue(side, "Change outside a method")
+                                        if let snippet = version.snippet(at: line) { analysisPreview(snippet) }
+                                        Button(lineRange(line...line, side: side)) {
+                                            jump(to: line, side: side, request: current.request)
+                                        }
+                                            .buttonStyle(.borderless)
+                                    }
                                 }
                             }
                         } else {
@@ -206,12 +260,13 @@ struct ReviewDiffView: View {
             }
             .padding(12)
         }
-        .frame(width: 380, height: 260)
+        .frame(width: 440, height: 340)
     }
 
     private func structurePanel(_ current: LoadedSource?, problem: String?) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 10) {
+                analysisFileHeading
                 if let current {
                     switch current.source.structure {
                     case .unavailable(let reason):
@@ -230,14 +285,19 @@ struct ReviewDiffView: View {
                             ForEach(summary.moves.indices, id: \.self) { index in
                                 let change = summary.moves[index]
                                 VStack(alignment: .leading) {
-                                    if let name = change.name { Text(verbatim: name) }
-                                    structureLinks(change, request: current.request)
+                                    if let name = change.name { Text(verbatim: name).fontWeight(.semibold) }
+                                    structureDetails(change, current: current, candidate: true)
                                 }
                             }
                             Divider()
                         }
                         ForEach(summary.changes.indices, id: \.self) { index in
-                            structureLinks(summary.changes[index], request: current.request)
+                            structureDetails(summary.changes[index], current: current, candidate: false)
+                            Divider()
+                        }
+                        if summary.omittedChanges > 0 {
+                            Text("Showing \(summary.changes.count) of \(summary.changes.count + summary.omittedChanges) edit blocks. See the diff for the rest.")
+                                .foregroundStyle(.secondary)
                         }
                     }
                 } else if let problem {
@@ -252,36 +312,92 @@ struct ReviewDiffView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(12)
         }
-        .frame(width: 380, height: 260)
+        .frame(width: 440, height: 340)
     }
 
-    private func structureLinks(_ change: ReviewStructure.Change, request: ReviewController.SourceRequest) -> some View {
-        HStack {
-            structureLink(change.before, side: .before, request: request)
-            structureLink(change.after, side: .after, request: request)
+    private var analysisFileHeading: some View {
+        let file = controller.browser.current
+        let name = file?.name ?? "Selected file"
+        let split = name.lastIndex(of: "/")
+        let basename = split.map { String(name[name.index(after: $0)...]) } ?? name
+        return VStack(alignment: .leading, spacing: 3) {
+            Text(verbatim: ReviewFile.display(basename))
+                .font(.headline)
+                .lineLimit(1).truncationMode(.middle)
+            if let oldName = file?.oldName {
+                Text(verbatim: ReviewFile.display(oldName) + " → " + ReviewFile.display(name))
+                    .font(.caption.monospaced()).foregroundStyle(.secondary)
+                    .lineLimit(2).truncationMode(.head)
+            } else if let split {
+                Text(verbatim: ReviewFile.display(String(name[..<split])))
+                    .font(.caption.monospaced()).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.head)
+            }
         }
-        .buttonStyle(.borderless)
-        .monospacedDigit()
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func analysisPreview(_ snippet: String) -> some View {
+        Text(verbatim: snippet)
+            .font(.caption.monospaced())
+            .lineLimit(3).truncationMode(.tail)
+            .textSelection(.enabled)
+            .padding(5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 4))
+    }
+
+    private func changeCue(_ side: ReviewSource.Side, _ title: String) -> some View {
+        Label(title, systemImage: side == .before ? "minus" : "plus")
+            .font(.caption.weight(.medium))
+            .foregroundStyle(Color(nsColor: side == .before ? ReviewCodeStyle.deletion : ReviewCodeStyle.addition))
+    }
+
+    private func lineRange(_ lines: ClosedRange<Int>, side: ReviewSource.Side) -> String {
+        let first = lines.lowerBound
+        let last = lines.upperBound
+        return first == last ? "\(side.rawValue) line \(first)" : "\(side.rawValue) lines \(first)–\(last)"
+    }
+
+    private func structureDetails(_ change: ReviewStructure.Change, current: LoadedSource, candidate: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            structureLocation(change.before, side: .before, current: current, candidate: candidate)
+            structureLocation(change.after, side: .after, current: current, candidate: candidate)
+        }
     }
 
     @ViewBuilder
-    private func structureLink(
-        _ location: ReviewStructure.Location?, side: ReviewSource.Side, request: ReviewController.SourceRequest
+    private func structureLocation(
+        _ location: ReviewStructure.Location?, side: ReviewSource.Side, current: LoadedSource, candidate: Bool
     ) -> some View {
-        if let location {
-            let first = location.lines.lowerBound
-            let last = location.lines.upperBound
-            let range = first == last ? "\(first)" : "\(first)–\(last)"
-            Button("\(side.rawValue) \(range)") {
-                guard request == controller.sourceRequest else { return }
-                jump(to: location.landing, side: side, exact: true)
+        if let location, let version = current.source[side] {
+            VStack(alignment: .leading, spacing: 4) {
+                changeCue(side, candidate ? side.rawValue : (side == .before ? "Removed source" : "Added source"))
+                if !candidate {
+                    ForEach(version.methods.filter { $0.lines.overlaps(location.lines) }) { method in
+                        Button {
+                            jump(to: max(method.lines.lowerBound, location.landing), side: side, request: current.request)
+                        } label: {
+                            Text(verbatim: method.name).font(.callout.weight(.semibold))
+                        }
+                        .buttonStyle(.borderless)
+                        .help(method.preview)
+                    }
+                }
+                if let snippet = location.preview ?? version.snippet(in: location.lines) {
+                    analysisPreview(snippet)
+                }
+                Button(lineRange(location.lines, side: side)) {
+                    jump(to: location.landing, side: side, request: current.request)
+                }
+                .buttonStyle(.borderless)
+                .help("Show line \(location.landing) in the diff")
             }
-            .help("Show line \(location.landing) in the raw diff")
         }
     }
 
     private func currentAnchor(_ diff: ReviewDiff, side: ReviewSource.Side) -> ReviewDiff.Anchor? {
-        guard let file = controller.browser.selection, let row = position.table?.coordinator?.visibleAnchor
+        guard let file = controller.browser.selection, let row = position.table?.coordinator?.visibleAnchor(preferring: side)
         else { return nil }
         return diff.anchor(at: row, file: file, preferring: side)
     }
@@ -320,10 +436,10 @@ struct ReviewDiffView: View {
         navigation = UUID()
     }
 
-    private func jump(to line: Int, side: ReviewSource.Side, exact: Bool = false) {
-        guard let file = controller.browser.selection else { return }
+    private func jump(to line: Int, side: ReviewSource.Side, request: ReviewController.SourceRequest) {
+        guard request == controller.sourceRequest, let file = controller.browser.selection else { return }
         finding = false
-        diffAnchor = ReviewDiff.Anchor(file: file, side: side, line: line, exact: exact)
+        diffAnchor = ReviewDiff.Anchor(file: file, side: side, line: line, exact: true)
         self.side = nil
         focusedMethod = nil
         sourceDocument = nil
@@ -428,7 +544,7 @@ struct ReviewDiffView: View {
         let modeNavigation = navigation
         return {
             !Task.isCancelled && position.selectionRevision == revision
-                && position.table?.selectedRowIndexes == rows
+                && position.table?.rawSelection == rows
                 && position.table?.reviewDocument == diff.id
                 && controller.browser.navigation == browserNavigation && navigation == modeNavigation
                 && controller.isCurrentSelectionDocument(diff, visit: visit, source: source)
@@ -603,7 +719,7 @@ private struct ReviewFindBar: View {
         guard let table = position.table, !matches.isEmpty else { return }
         index = (next + matches.count) % matches.count
         let row = matches[index]
-        guard row < table.numberOfRows else { return }
+        guard row < diff.count else { return }
         table.coordinator?.reveal(row, selecting: true)
     }
 }

@@ -479,7 +479,7 @@ struct ReviewGuideTests {
         review.browser.jump(to: second.id)
         let secondHeader = try #require(review.browser.diff.sections.last?.header)
         let host = NSHostingView(rootView: ReviewDiffView(controller: review, visit: review.visit, chat: nil,
-            wrap: false, finding: .constant(false), guideFileNavigation: review.browser.navigation))
+            wrap: false, finding: .constant(false), sideBySide: .constant(false), guideFileNavigation: review.browser.navigation))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 400),
             styleMask: [.titled], backing: .buffered, defer: true)
         window.contentView = host
