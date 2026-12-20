@@ -647,6 +647,24 @@ skill to record a local selection for sharing. Preferences are saved in
 a trusted source, pinning or selecting for sharing writes only to this local
 profile. The app keeps project and personal skills files in their original locations.
 
+To prepare a skill prompt, use **Run Skill** on a Library skill row, or press
+**⌘K**, search for **Run Skill** and press Return. Search the skill list and
+press Return again. Project profile suggestions appear first. Review the
+selected definition, CLI and checkout, then edit the request. Issue reference,
+title and description are opt-in and appear as quoted text in the preview.
+
+Choose **Read-only** or **Stop after plan** when either constraint applies.
+An `orchestrate` prompt records **Current** or **Use worktree** from the selected
+checkout and asks the agent to reuse it. The launcher creates no worktree.
+When a skill command is ambiguous or unavailable, the preview uses a
+plain-language invocation with the selected definition's path. Copilot's
+built-in `/plan` also uses that fallback.
+
+**Insert into Chat** checks the selected definition and foreground Codex or
+Copilot session again before pasting. Press Enter in the terminal when you
+are ready to submit. Use **Copy Prompt** if the target is unavailable or a
+change prevents insertion. The editor keeps your request if insertion fails.
+
 **Open Markdown…** opens a local UTF-8 Markdown file you own, up to 64 KiB.
 The reader shows formatted Markdown and its source, or selectable TOML text.
 Use the document’s reload button to reread it from disk. Each task or session

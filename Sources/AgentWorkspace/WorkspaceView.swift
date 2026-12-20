@@ -64,6 +64,10 @@ struct WorkspaceView: View {
     @ViewState private var renamingSession: WorkspaceSession?
     @ViewState private var keyboardSheet: KeyboardSheet?
     @ViewState private var queuedCommand: WorkspaceCommandEntry?
+    @ViewState private var skillLaunch: SkillLaunch?
+    @ViewState private var skillAttempt: UUID?
+    @ViewState private var skillInserting = false
+    @ViewState private var pendingSkill: (SkillLaunch, SkillPrompt, String)?
     @ViewState private var repositoryWindow: NSWindow?
     @ViewState private var repositoryPick: RepositoryPick?
     @ViewState private var showIssue = false
@@ -340,6 +344,44 @@ struct WorkspaceView: View {
                 }
             }
         }
+        .sheet(item: $skillLaunch, onDismiss: insertSkillPrompt) { launch in
+            SkillLaunchView(launch: launch) { prompt, text in
+                skillInserting = true
+                pendingSkill = (launch, prompt, text)
+                skillLaunch = nil
+            } copy: { text in
+                if reviews.copyPrompt(text) { skillLaunch = nil }
+            } cancel: {
+                skillLaunch = nil
+            }
+        }
+    }
+
+    private func runSkill(_ entry: LibraryEntry? = nil, in snapshot: LibrarySnapshot? = nil) {
+        guard skillLaunch == nil, !skillInserting, terminal.operation == nil else { return }
+        let context = terminal.reviewContext
+        let connection = terminal.connectionID
+        let issue = reviewTask
+        var launch = SkillLaunch(checkout: context.checkout.map(LibraryCheckout.init), issue: issue,
+            taskTitle: taskTitle, handoff: GuardedPromptHandoff(chat: terminal.skillChat) {
+                terminal.connectionID == connection && terminal.reviewContext == context && reviewTask == issue
+            })
+        if let entry, let snapshot { launch.selection = launch.prompt(for: entry, in: snapshot) }
+        skillAttempt = launch.id
+        skillLaunch = launch
+    }
+
+    private func insertSkillPrompt() {
+        guard let (launch, prompt, text) = pendingSkill else { return }
+        pendingSkill = nil
+        Task {
+            let added = await launch.insert(text, prompt: prompt) { skillAttempt == launch.id }
+            skillInserting = false
+            guard !added, skillAttempt == launch.id else { return }
+            var recovery = launch
+            recovery.recovery = text
+            skillLaunch = recovery
+        }
     }
 
     private func tabConfirmation<V: View>(on view: V) -> some View {
@@ -426,6 +468,12 @@ struct WorkspaceView: View {
             canEditProfile: {
                 selection.wrappedValue == context && terminal.task == task && terminal.selectedID == sessionID
                     && terminal.reviewContext.checkout.map(LibraryCheckout.init) == checkout
+            },
+            runSkill: { entry, snapshot in
+                guard selection.wrappedValue == context, terminal.task == task, terminal.selectedID == sessionID,
+                    terminal.reviewContext.checkout.map(LibraryCheckout.init) == checkout
+                else { return }
+                runSkill(entry, in: snapshot)
             }
         ) {
             terminal.task == task && terminal.selectedID == sessionID
@@ -1024,7 +1072,8 @@ extension WorkspaceView {
     private var commandAvailability: WorkspaceCommandRouter.Availability {
         let menuCommands = WorkspaceCommand.actions + [.palette]
             + WorkspaceCommand.Kind.allCases.flatMap(WorkspaceCommand.navigation)
-        let available = keyboardSheet == nil && confirmation == nil && closingTab == nil && deletion == nil && renamingSession == nil
+        let available = keyboardSheet == nil && skillLaunch == nil && confirmation == nil && closingTab == nil
+            && deletion == nil && renamingSession == nil
             ? Set(menuCommands.filter { resolve($0) != nil }) : []
         return WorkspaceCommandRouter.Availability(
             commands: available,
@@ -1171,6 +1220,8 @@ extension WorkspaceView {
             return !reviewing && terminal.isSplit ? .paneAction(command, paneID) : nil
         case .review, .library:
             return .command(command)
+        case .runSkill:
+            return skillInserting ? nil : .command(command)
         case .reviewPanel:
             return reviewing && session != nil ? .paneAction(command, paneID) : nil
         case .numbered(let kind, let number):
@@ -1239,6 +1290,7 @@ extension WorkspaceView {
 
     private func perform(_ intent: WorkspaceIntent) {
         guard confirmation == nil, closingTab == nil, deletion == nil, renamingSession == nil, keyboardSheet == nil,
+            skillLaunch == nil,
             let window = NSApp.keyWindow, window.sheetParent == nil, window.attachedSheet == nil
         else { return }
         switch intent {
@@ -1265,6 +1317,8 @@ extension WorkspaceView {
             toggleReview()
         case .command(.library):
             toggleLibrary(in: window)
+        case .command(.runSkill):
+            runSkill()
         case .command:
             break
         case .repositorySession(let task):

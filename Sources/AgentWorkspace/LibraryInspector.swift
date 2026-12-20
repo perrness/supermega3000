@@ -152,6 +152,7 @@ struct LibraryInspector: View {
     @Binding var selection: LibrarySelection
     var keyboardFocusRequest: Binding<Bool> = .constant(false)
     var canEditProfile: () -> Bool = { true }
+    var runSkill: ((LibraryEntry, LibrarySnapshot) -> Void)?
     var canChooseMarkdown: () -> Bool = { true }
 
     @Environment(\.scenePhase) private var phase
@@ -560,6 +561,14 @@ struct LibraryInspector: View {
             ForEach(entries.filter { selection.shows($0) }) { entry in
                 HStack(spacing: 0) {
                     row(entry)
+                    if entry.isSkill, let snapshot, let runSkill {
+                        Button { runSkill(entry, snapshot) } label: {
+                            Image(systemName: "play.circle")
+                        }
+                        .buttonStyle(.borderless).padding(.trailing, 3)
+                        .accessibilityLabel("Run Skill \(entry.title)")
+                        .help("Run Skill")
+                    }
                     if let checkout, entry.isSkill { skillActions(entry, checkout: checkout) }
                     if !searching, let references = referenceCounts[entry.id] {
                         skillDisclosure(entry, count: references.count)

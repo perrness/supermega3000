@@ -6,6 +6,9 @@ struct ReviewPromptEditor: View {
     let chat: ReviewChat?
     let isCurrent: @MainActor () -> Bool
     var contentError: ((String) -> String?)? = nil
+    var editorLabel = "Review prompt"
+    var compose: (String) -> String = { $0 }
+    var copyWhenStale = false
     let insert: (String) -> Void
     let copy: (String) -> Void
 
@@ -15,8 +18,9 @@ struct ReviewPromptEditor: View {
     @State private var checking = false
 
     var body: some View {
-        let printable = ReviewPrompt.accepts(text)
-        let error = printable ? contentError?(text) : nil
+        let prompt = compose(text)
+        let printable = ReviewPrompt.accepts(prompt)
+        let error = printable ? contentError?(prompt) : nil
         let valid = printable && error == nil
         VStack(alignment: .leading, spacing: 12) {
             Text(verbatim: title).font(.headline)
@@ -24,7 +28,7 @@ struct ReviewPromptEditor: View {
                 .foregroundStyle(.secondary)
             TextEditor(text: $text)
                 .font(.body.monospaced()).focused($editing).disableAutocorrection(true)
-                .accessibilityLabel("Review prompt")
+                .accessibilityLabel(editorLabel)
                 .frame(minHeight: 220)
                 .border(.quaternary)
             HStack {
@@ -34,7 +38,7 @@ struct ReviewPromptEditor: View {
                 } else if let error {
                     Text(verbatim: error).foregroundStyle(.secondary)
                 } else if !isCurrent() {
-                    Text("The review selection changed.").foregroundStyle(.secondary)
+                    Text("The selection changed.").foregroundStyle(.secondary)
                 } else if checking {
                     ProgressView().controlSize(.small)
                     Text("Checking the selected terminal…").foregroundStyle(.secondary)
@@ -43,9 +47,9 @@ struct ReviewPromptEditor: View {
                 }
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Copy Prompt") { copy(text) }.disabled(!valid || !isCurrent())
+                Button("Copy Prompt") { copy(prompt) }.disabled(!valid || (!copyWhenStale && !isCurrent()))
                 if available {
-                    Button("Insert into Chat") { insert(text) }
+                    Button("Insert into Chat") { insert(prompt) }
                         .buttonStyle(.borderedProminent)
                         .disabled(!valid || !isCurrent())
                 }

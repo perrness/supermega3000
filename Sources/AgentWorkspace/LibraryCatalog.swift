@@ -67,6 +67,7 @@ struct LibraryEntry: Identifiable, Equatable, Sendable {
     struct Link: Equatable, Sendable {
         let path: String
         let target: String
+        let revision: Revision
     }
 
     struct Revision: Equatable, Sendable {
@@ -94,6 +95,7 @@ struct LibraryEntry: Identifiable, Equatable, Sendable {
     let provider: LibraryProvider
     let relativePath: String
     let title: String
+    let declaredSkillName: String?
     let skillDescription: String?
     let parentSkill: ID?
     let revision: Revision
@@ -224,6 +226,29 @@ struct LibraryCatalog: LibraryReading {
 
     static func verifies(_ checkout: LibraryCheckout) -> Bool {
         openCheckout(checkout) != nil
+    }
+
+    static func verifiesSkillRevision(_ entry: LibraryEntry) -> Bool {
+        guard entry.isSkill else { return false }
+        let folder: Directory?
+        switch entry.id.scope {
+        case .checkout(let checkout):
+            folder = openCheckout(checkout)?.descendant(components(entry.relativePath).dropLast())
+        case .personal:
+            if let link = entry.installLink {
+                let parent = Directory(path: (link.path as NSString).deletingLastPathComponent)
+                let name = (link.path as NSString).lastPathComponent
+                guard let info = parent?.info(name), info.st_mode & S_IFMT == S_IFLNK,
+                    LibraryEntry.Revision(info) == link.revision,
+                    target(of: link.path)?.utf8.elementsEqual(link.target.utf8) == true
+                else { return false }
+            }
+            folder = Directory(path: (entry.readPath as NSString).deletingLastPathComponent)
+        }
+        guard let info = folder?.info("SKILL.md"), info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
+            info.st_uid == getuid()
+        else { return false }
+        return LibraryEntry.Revision(info) == entry.revision
     }
 
     static func verifiesTrustedSource(_ checkout: LibraryCheckout) -> Bool {
@@ -493,7 +518,8 @@ struct LibraryCatalog: LibraryReading {
         private mutating func add(
             _ root: String, _ relative: String, _ scope: LibraryScope, _ provider: LibraryProvider,
             group: LibraryGroup, info: stat, title: String? = nil, parentSkill: LibraryEntry.ID? = nil,
-            readPath: String? = nil, installLink: LibraryEntry.Link? = nil, skillDescription: String? = nil
+            readPath: String? = nil, installLink: LibraryEntry.Link? = nil,
+            declaredSkillName: String? = nil, skillDescription: String? = nil
         ) {
             guard info.st_mode & S_IFMT == S_IFREG else { return }
             let path = root + "/" + relative
@@ -504,7 +530,7 @@ struct LibraryCatalog: LibraryReading {
                 : (name as NSString).deletingPathExtension
             entries[id] = LibraryEntry(
                 id: id, group: group, provider: provider, relativePath: relative,
-                title: title ?? display, skillDescription: skillDescription,
+                title: title ?? display, declaredSkillName: declaredSkillName, skillDescription: skillDescription,
                 parentSkill: parentSkill, revision: LibraryEntry.Revision(info),
                 readPath: readPath ?? path, installLink: installLink)
         }
@@ -543,7 +569,7 @@ struct LibraryCatalog: LibraryReading {
                         continue
                     }
                     readPath = target
-                    link = .init(path: installed, target: target)
+                    link = .init(path: installed, target: target, revision: LibraryEntry.Revision(installation))
                     skill = targetFolder
                 } else {
                     readPath = installed
@@ -566,7 +592,8 @@ struct LibraryCatalog: LibraryReading {
                 let base = relative + "/" + name
                 let skillFile = base + "/SKILL.md"
                 add(root, skillFile, scope, provider, group: .skills, info: info, title: metadata?.name ?? name,
-                    readPath: readPath + "/SKILL.md", installLink: link, skillDescription: metadata?.description)
+                    readPath: readPath + "/SKILL.md", installLink: link, declaredSkillName: metadata?.name,
+                    skillDescription: metadata?.description)
                 let id = LibraryEntry.ID(scope: scope, path: root + "/" + skillFile)
                 walk(skill, root: root, relative: base, readPath: readPath, scope: scope,
                     provider: provider, group: .skills, parentSkill: id, installLink: link)
@@ -614,7 +641,7 @@ struct LibraryCatalog: LibraryReading {
                         let parent = Directory(path: (target as NSString).deletingLastPathComponent),
                         let targetInfo = parent.info((target as NSString).lastPathComponent) {
                         add(root, file, scope, provider, group: group, info: targetInfo, readPath: target,
-                            installLink: .init(path: actual, target: target))
+                            installLink: .init(path: actual, target: target, revision: LibraryEntry.Revision(info)))
                     } else {
                         add(root, file, scope, provider, group: group, info: info, parentSkill: parentSkill,
                             readPath: actual, installLink: installLink)

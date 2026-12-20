@@ -25,7 +25,7 @@ enum ReviewIntent: String, CaseIterable, Identifiable {
 }
 
 struct ReviewPrompt {
-    struct TaskContext {
+    struct TaskContext: Equatable {
         let task: WorkspaceTask
         let reference: String
         let title: String

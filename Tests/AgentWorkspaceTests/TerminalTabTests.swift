@@ -122,7 +122,8 @@ struct ShellCommandTests {
         + [TerminalLaunch.find("fish", in: ProcessInfo.processInfo.environment["PATH"] ?? "")].compactMap { $0 }
 
     private func makeController(
-        _ fixture: GitFixture, _ tmux: PrivateTmux, shell: String = "/bin/zsh", customProfile: Bool = false
+        _ fixture: GitFixture, _ tmux: PrivateTmux, shell: String = "/bin/zsh", customProfile: Bool = false,
+        program: Program = .shell, task: WorkspaceTask? = nil
     ) async throws -> TerminalController {
         let helper = Assets.bundle.bundleURL.deletingLastPathComponent().appendingPathComponent("AgentWorkspace")
         try #require(FileManager.default.isExecutableFile(atPath: helper.path), "\(helper.path)")
@@ -191,12 +192,21 @@ struct ShellCommandTests {
                 /usr/bin/plutil -extract hooks.notification.0.env.AGENT_WORKSPACE_SESSION raw -o - "$2/hooks.json" > "$HOME/copilot-ready" ;;
               *) exit 6 ;;
             esac
-            read -r input
+            while IFS= read -r input; do
+                printf '%s\n' "$input" > "$HOME/entered"
+                test "$input" != leave || exit 19
+            done
             """#)
         let terminal = TerminalController(
             manager: SessionManager(environment: env, store: support, agentHelper: helper))
         await terminal.selectRepository(at: fixture.repository)
-        await terminal.startRepository()
+        if program == .shell, task == nil {
+            await terminal.startRepository()
+        } else {
+            if let task { terminal.select(task) }
+            terminal.resize(to: tmux.size, for: terminal.connectionID)
+            await terminal.start(terminal.launchRequest(program: program), observe: true)
+        }
         return terminal
     }
 
@@ -408,6 +418,97 @@ struct ShellCommandTests {
         #expect(try await !resumed.insert(reference))
         await terminal.refreshActivity()
         #expect(terminal.reviewChat == nil)
+    }
+
+    @Test(arguments: [Program.codex, .copilot], [false, true])
+    func skillPromptUsesTheCapturedClientCheckoutAndSession(_ program: Program, direct: Bool) async throws {
+        _ = NSApplication.shared
+        let tmux = try PrivateTmux()
+        defer { tmux.cleanup() }
+        let fixture = try GitFixture()
+        let issue = direct && program == .codex
+            ? ReviewPrompt.TaskContext(task: WorkspaceTask(cloudID: UUID(), issueID: 42),
+                reference: "FIX-42", title: "Private title", description: "first\r\n\tsecond")
+            : nil
+        let terminal = try await makeController(fixture, tmux, program: direct ? program : .shell, task: issue?.task)
+        defer { terminal.detachAll() }
+        let host = NSHostingView(
+            rootView: TerminalGrid(terminal: terminal, reviewing: false, hidden: false) { EmptyView() })
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 420),
+            styleMask: [.titled], backing: .buffered, defer: true)
+        window.contentView = host
+        defer { window.contentView = nil }
+        window.layoutIfNeeded()
+        host.layoutSubtreeIfNeeded()
+        let session = try #require(terminal.selected)
+        try await waitUntil { terminal.phase == .attached }
+        let command = try #require(program.executable)
+        if !direct {
+            #expect(terminal.skillChat == nil)
+            try FileManager.default.createDirectory(at: fixture.repository.appendingPathComponent("sub"),
+                withIntermediateDirectories: false)
+            try send("cd sub; \(command)", to: session, via: tmux)
+        }
+        _ = try await waitFor(command + "-ready", in: tmux, session: session)
+        await terminal.refreshActivity()
+        let chat = try #require(terminal.skillChat)
+        #expect(chat.provider == program)
+        #expect(try await chat.isAvailable())
+        let context = terminal.reviewContext
+        let checkout = try #require(context.checkout.map(LibraryCheckout.init))
+        let reader = LibraryCatalog(home: tmux.folder.path, environment: [:])
+        let file = try writeSkill("orchestrate", to: fixture.repository)
+        let snapshot = reader.scan(checkout: checkout)
+        let entry = try #require(snapshot.entries.first { $0.title == "orchestrate" })
+        #expect(!session.task.isIssue || issue?.task == session.task.source)
+        let launch = SkillLaunch(checkout: checkout, issue: issue, taskTitle: "Selected task",
+            handoff: GuardedPromptHandoff(chat: chat) { terminal.reviewContext == context }, reader: reader)
+        let prompt = launch.prompt(for: entry, in: snapshot)
+        let text = prompt.render(request: "Review the project", fields: issue == nil ? [] : [.description],
+            readOnly: true, stopAfterPlan: true)
+        #expect(text.hasPrefix(program == .codex ? "$orchestrate " : "/orchestrate "))
+        #expect(text.contains("explicit workspace choice is Current"))
+        if let description = issue?.description {
+            #expect(text.contains(ReviewPrompt.quote(description)))
+            #expect(!text.contains("FIX-42") && !text.contains("Private title"))
+        } else {
+            #expect(!text.contains("issue"))
+        }
+        let worktrees = try fixture.git("worktree", "list", "--porcelain")
+        #expect(await !launch.insert(text, prompt: prompt) { false })
+        try #require(await launch.insert(text, prompt: prompt) { true })
+        try await waitUntil {
+            (try? tmux.command(session.socket, ["capture-pane", "-pJ"]))?.contains("Review the project") == true
+        }
+        #expect(!FileManager.default.fileExists(atPath: tmux.folder.appendingPathComponent("entered").path))
+        try tmux.command(session.socket, ["send-keys", "Enter"])
+        try #require(try await waitFor("entered", in: tmux, session: session) == text)
+        #expect(try fixture.git("worktree", "list", "--porcelain") == worktrees)
+        try FileManager.default.removeItem(at: file)
+        #expect(await !launch.insert(text, prompt: prompt) { true })
+        _ = try writeSkill("orchestrate", to: fixture.repository)
+        let revised = reader.scan(checkout: checkout)
+        let revisedEntry = try #require(revised.entries.first { $0.id == entry.id })
+        #expect(await !launch.insert(text, prompt: prompt) { true })
+        let revisedPrompt = launch.prompt(for: revisedEntry, in: revised)
+        if !direct {
+            // The next invocation shares this tab but is outside the selected checkout.
+            try FileManager.default.removeItem(at: tmux.folder.appendingPathComponent(command + "-ready"))
+            try send("leave", to: session, via: tmux)
+            try await waitUntil {
+                (try? tmux.command(session.socket, ["display-message", "-p", "#{@aw-agent-v1}"])) == ""
+            }
+            try send("cd /; \(command)", to: session, via: tmux)
+            _ = try await waitFor(command + "-ready", in: tmux, session: session)
+            await terminal.refreshActivity()
+            let outside = try #require(terminal.skillChat)
+            #expect(try await !outside.isAvailable())
+            #expect(await !launch.insert(text, prompt: revisedPrompt) { true })
+        }
+        terminal.detach()
+        await terminal.startRepository()
+        try #require(terminal.selectedID != nil && terminal.selectedID != session.id)
+        #expect(await !launch.insert(text, prompt: revisedPrompt) { true })
     }
 
     @Test func specialistHistorySurvivesTmuxTimeoutAndClearsWhenTheStaleSocketIsConfirmed() async throws {
