@@ -21,7 +21,7 @@ struct VerificationObservedReports: View {
     }
 }
 
-private struct VerificationJUnitResults: View {
+struct VerificationJUnitResults: View {
     let report: VerificationJUnit
     var ambiguous: Set<VerificationJUnit.Test.Identity> = []
 
@@ -202,7 +202,7 @@ struct VerificationEvidenceSources: View {
     }
 }
 
-private struct VerificationArtifactView: View {
+struct VerificationArtifactView: View {
     let label: String
     let file: VerificationEvidenceFile
     let current: @MainActor () -> Bool

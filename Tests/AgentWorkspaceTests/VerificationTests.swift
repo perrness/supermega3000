@@ -477,6 +477,9 @@ struct VerificationTests {
         #expect(run.invocations.first?.log == "note not found\n")
         #expect(run.summary == "Commands returned nonzero exit codes")
         #expect(run.gaps.contains { $0.contains("Journey outcomes are unverified") })
+        let link = ReviewRequirementEvidence.Link(plan: plan, target: .journey(journey))
+        #expect(ReviewRequirementEvidence.resolve(link, run: run, checkout: plan.checkout, current: run.end,
+            revision: run.end.revision, headOnly: false).status == .unknown)
     }
 
     @Test func cancellationTerminatesInheritedGroupMembers() async throws {
@@ -500,7 +503,9 @@ struct VerificationTests {
         let run = try await running.value
         #expect(run.cancelled)
         #expect(run.invocations.count == 1)
-        #expect(run.invocations.first?.exitCode == nil)
+        // The shell may be killed directly or exit with its wait status for the killed child.
+        let exitCode = run.invocations.first?.exitCode
+        #expect(exitCode == nil || exitCode == 128 + SIGKILL)
         try Data().write(to: ignored.appendingPathComponent("go"))
         try await Task.sleep(for: .seconds(1))
         #expect(!FileManager.default.fileExists(atPath: marker.path))
@@ -699,5 +704,281 @@ struct VerificationVideoTests {
         #expect(VerificationVideo.containerExtension(bytes) == "mp4")
         let thumbnail = try #require(await VerificationVideo.thumbnail(bytes))
         #expect(thumbnail.width == 32 && thumbnail.height == 32)
+    }
+}
+
+@MainActor
+struct ReviewRequirementExecutionTests {
+    @Test func resolvesExactParameterizedResultsAndChecksLocalSnapshotAndCheckout() async throws {
+        let fixture = try VerificationFixture()
+        let checkout = try #require(fixture.context.checkout)
+        let git = ReviewGit(store: fixture.store)
+        try fixture.git.git("switch", "--detach")
+        let root = fixture.git.repository
+        let reports = root.appendingPathComponent("ignored/reports")
+        try FileManager.default.createDirectory(at: reports, withIntermediateDirectories: true)
+        let resource = try #require(Bundle.module.resourceURL)
+        let xml = resource.appendingPathComponent("Verification/TEST-example.CalculatorTest.xml")
+        let plan = try fixture.runner.prepare(context: fixture.context, catalog: nil, source: nil, checks: [
+            ("Maven", .init(argv: ["/bin/sh", "-c", #"/bin/cat "$1" > ignored/reports/results.xml; exit 1"#,
+                "fixture", xml.path], cwd: ".")),
+            ("Additional check", .init(argv: ["/bin/sh", "-c", #"/usr/bin/printf '%s' '<testsuite name="Other"><testcase name="ok"/></testsuite>' > ignored/reports/other.xml"#],
+                cwd: ".")),
+        ], journeys: [], evidenceDirectory: "ignored/reports")
+        try Data("uncommitted implementation\n".utf8).write(to: root.appendingPathComponent("tracked"))
+        let run = try await fixture.runner.run(plan, cancellation: VerificationCancellation())
+        let current = VerificationRun.Snapshot(try git.read(checkout))
+        let cases = ReviewRequirementEvidence.cases(in: run)
+        #expect(cases.count == 5)
+        #expect(run.invocations.last?.evidence?.issues.contains("results.xml · Old or unchanged report") == true)
+        #expect(cases[0].test.identity != cases[1].test.identity)
+        for (test, status) in zip(cases, [ReviewRequirementEvidence.Status.passed, .failed, .failed, .skipped, .passed]) {
+            let link = try #require(ReviewRequirementEvidence.link(test, in: run))
+            let result = ReviewRequirementEvidence.resolve(link, run: run, checkout: checkout, current: current,
+                revision: current.revision, headOnly: false)
+            #expect(result.status == status)
+            #expect(result.test?.id == test.id)
+        }
+        let failure = try #require(cases.first { $0.test.identity.name == "calculate(String)[2]" })
+        #expect(failure.test.detail.contains("second line"))
+        #expect(failure.report.id == "results.xml")
+        let passed = try #require(ReviewRequirementEvidence.link(cases[0], in: run))
+        try FileManager.default.removeItem(at: reports.appendingPathComponent("results.xml"))
+        let rerun = try fixture.runner.prepareRerun(run.plan, commands: [failure.command], journeys: [])
+        let controller = VerificationController(runner: fixture.runner)
+        await controller.execute(rerun)
+        let completed = try #require(controller.completed[fixture.context])
+        #expect(completed.id == rerun.id && completed.id != run.id)
+        #expect(ReviewRequirementEvidence.resolve(passed, run: completed, checkout: checkout, current: current,
+            revision: current.revision, headOnly: false).status == .passed)
+        #expect(ReviewRequirementEvidence.resolve(passed, run: run, checkout: checkout, current: current,
+            revision: current.revision, headOnly: true).status == .stale)
+        let sibling = fixture.git.root.appendingPathComponent("other-worktree")
+        let revision = try #require(current.revision)
+        try fixture.git.git("worktree", "add", "--detach", sibling.path, revision)
+        let (identity, _) = try git.linkedIdentity(at: sibling.path, repository: checkout.repository)
+        let other = ReviewCheckout(task: checkout.task, repository: checkout.repository, managed: nil, linked: identity)
+        try Data(contentsOf: root.appendingPathComponent("tracked")).write(to: sibling.appendingPathComponent("tracked"))
+        let otherInputs = VerificationRun.Snapshot(try git.read(other))
+        #expect(checkout.path != other.path)
+        #expect(current == otherInputs)
+        // Both physical worktrees qualify by revision and digest. Checkout identity distinguishes them.
+        #expect(ReviewRequirementEvidence.resolve(passed, run: run, checkout: checkout, current: current,
+            revision: revision, headOnly: false).status == .passed)
+        #expect(ReviewRequirementEvidence.resolve(passed, run: run, checkout: other, current: otherInputs,
+            revision: revision, headOnly: false).status == .stale)
+        try Data("edited after run\n".utf8).write(to: root.appendingPathComponent("tracked"))
+        let edited = VerificationRun.Snapshot(try git.read(checkout))
+        #expect(ReviewRequirementEvidence.resolve(passed, run: run, checkout: checkout, current: edited,
+            revision: edited.revision, headOnly: false).status == .stale)
+
+        let manual = ReviewRequirementEvidence.Manual(checkout: checkout, snapshot: edited, name: "Keyboard playtest",
+            notes: "Opened the exact failed case", blocked: false, artifact: nil)
+        #expect(ReviewRequirementEvidence.resolve(manual, current: edited, revision: edited.revision, headOnly: false)
+            .status == .manual)
+        let blocked = ReviewRequirementEvidence.Manual(checkout: checkout, snapshot: edited, name: "Camera playtest",
+            notes: "Camera unavailable", blocked: true, artifact: nil)
+        #expect(ReviewRequirementEvidence.resolve(blocked, current: edited, revision: edited.revision, headOnly: false)
+            .status == .blocked)
+    }
+
+    @Test func blocksInvestigationWhenLocalInputsChangeUnderAnUnchangedHEADComparison() async throws {
+        let fixture = try VerificationFixture()
+        let checkout = try #require(fixture.context.checkout)
+        let root = fixture.git.repository
+        let tracked = root.appendingPathComponent("tracked")
+        try fixture.git.git("switch", "-qc", "topic")
+        try Data("topic implementation\n".utf8).write(to: tracked)
+        try fixture.git.git("commit", "-qam", "Commit topic implementation")
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("ignored/reports"),
+            withIntermediateDirectories: true)
+        let plan = try fixture.runner.prepare(context: fixture.context, catalog: nil, source: nil, checks: [
+            ("check", .init(argv: ["/bin/sh", "-c", #"/usr/bin/printf '%s' '<testsuite name="Suite"><testcase name="ok"/></testsuite>' > ignored/reports/results.xml"#],
+                cwd: ".")),
+        ], journeys: [], evidenceDirectory: "ignored/reports")
+        let run = try await fixture.runner.run(plan, cancellation: VerificationCancellation())
+        let test = try #require(ReviewRequirementEvidence.cases(in: run).first)
+        let link = try #require(ReviewRequirementEvidence.link(test, in: run))
+
+        let review = ReviewController(git: ReviewGit(store: fixture.store))
+        await review.open(fixture.context)
+        await review.chooseComparison(ReviewBranchRequest(ref: Data("refs/heads/main".utf8)),
+            at: checkout, visit: review.visit)
+        let draft = try #require(review.prepareGuide(requirements: ReviewRequirements.manual("Check topic behavior")))
+        #expect(review.activateGuide(draft))
+        let request = draft.request.id
+        try await review.importGuide("""
+            {"version":1,"request":"\(request)","requirements":[{"criterion":"R1"}]}
+            """)
+        #expect(review.setRequirementRecord(.observed(link), criterion: "R1", request: request))
+        let originalScope = review.guideScope
+        let inputs = try #require(await review.readRequirementInputs(request: request))
+        let selected = review.resolveRequirement(link, run: run, inputs: inputs)
+        #expect(selected.status == .passed)
+        #expect(await review.revalidateRequirementInvestigation(link, expected: selected, request: request))
+        let prompt = link.investigation(criterion: "Check topic behavior", result: selected)
+        var pasted: [String] = []
+        let chat = ReviewChat(sessionID: UUID(), isAvailable: { true }) { text, current in
+            guard current() else { return false }
+            pasted.append(text)
+            return true
+        }
+        var insertion = VerificationInvestigationInsertion()
+        insertion.queue(prompt, handoff: GuardedPromptHandoff(chat: chat,
+            isCurrent: { review.requirementEvidenceKey(criterion: "R1", request: request) != nil }),
+            revalidate: { await review.revalidateRequirementInvestigation(link, expected: selected, request: request) })
+
+        try Data("local edit while prompt open\n".utf8).write(to: tracked)
+        await review.checkForChanges(visit: review.visit)
+        #expect(review.guideScope == originalScope)
+        let refreshed = try #require(await review.readRequirementInputs(request: request))
+        let stale = review.resolveRequirement(link, run: run, inputs: refreshed)
+        #expect(stale.status == .stale)
+        #expect(!(await review.revalidateRequirementInvestigation(link, expected: selected, request: request)))
+        let queued = insertion.take()
+        let insert = try #require(queued)
+        #expect(!(await insert()))
+        #expect(pasted.isEmpty)
+        #expect(await review.revalidateRequirementInvestigation(link, expected: stale, request: request))
+    }
+
+    @Test func uniquelyLinkedCasesRematchButAnExplicitDuplicateExpiresWithItsRun() async throws {
+        let fixture = try VerificationFixture()
+        let checkout = try #require(fixture.context.checkout)
+        let reports = fixture.git.repository.appendingPathComponent("ignored/reports")
+        try FileManager.default.createDirectory(at: reports, withIntermediateDirectories: true)
+        let one = #"<testsuite name="Suite"><testcase classname="C" name="test[1]"/></testsuite>"#
+        let two = #"<testsuite name="Suite"><testcase classname="C" name="test[1]"/><testcase classname="C" name="test[1]"><skipped/></testcase></testsuite>"#
+        _ = try fixture.install(VerificationFixture.featureMap())
+        try fixture.git.git("add", ".agents")
+        try fixture.git.git("commit", "-qm", "Install fixture recipe")
+        let catalog = try fixture.runner.catalog(checkout)
+        let source = try #require(catalog.sources.first)
+        let input = reports.deletingLastPathComponent().appendingPathComponent("input.xml")
+        let output = reports.appendingPathComponent("results.xml")
+        func capture(_ xml: String, name: String = "JUnit", cwd: String = ".", extra: [String] = [],
+            source: VerificationSource? = nil, catalog: VerificationCatalog? = nil) async throws -> VerificationRun
+        {
+            try Data(xml.utf8).write(to: input)
+            if FileManager.default.fileExists(atPath: output.path) { try FileManager.default.removeItem(at: output) }
+            let command = ["/bin/sh", "-c", #"/bin/cat "$1" > "$2""#, "fixture", input.path, output.path] + extra
+            let plan = try fixture.runner.prepare(context: fixture.context, catalog: catalog, source: source,
+                checks: [(name, .init(argv: command, cwd: cwd))], journeys: [], evidenceDirectory: "ignored/reports")
+            return try await fixture.runner.run(plan, cancellation: VerificationCancellation())
+        }
+        let run = try await capture(one)
+        let current = run.end
+        let candidate = try #require(ReviewRequirementEvidence.cases(in: run).first)
+        let link = try #require(ReviewRequirementEvidence.link(candidate, in: run))
+        func resolve(_ link: ReviewRequirementEvidence.Link, in run: VerificationRun?) -> ReviewRequirementEvidence.Status {
+            ReviewRequirementEvidence.resolve(link, run: run, checkout: checkout, current: current,
+                revision: current.revision, headOnly: true).status
+        }
+        #expect(resolve(link, in: run) == .passed)
+        let duplicates = try await capture(two)
+        #expect(resolve(link, in: duplicates) == .unknown)
+        let second = try #require(ReviewRequirementEvidence.cases(in: duplicates).last)
+        let explicit = try #require(ReviewRequirementEvidence.link(second, in: duplicates))
+        #expect(resolve(explicit, in: duplicates) == .skipped)
+        let first = try #require(ReviewRequirementEvidence.cases(in: duplicates).first)
+        let firstLink = try #require(ReviewRequirementEvidence.link(first, in: duplicates))
+        let firstPrompt = firstLink.investigation(criterion: "Exact duplicate", result: .init(
+            status: .passed, detail: first.label, test: first, run: duplicates))
+        let secondPrompt = explicit.investigation(criterion: "Exact duplicate", result: .init(
+            status: .skipped, detail: second.label, test: second, run: duplicates))
+        #expect(firstPrompt != secondPrompt)
+        #expect(firstPrompt.contains(#"case "1""#) && firstPrompt.contains(#"outcome "Passed""#))
+        #expect(secondPrompt.contains(#"case "2""#) && secondPrompt.contains(#"outcome "Skipped""#))
+        #expect(secondPrompt.contains(second.id.invocation.uuidString))
+        #expect(secondPrompt.contains("results.xml"))
+        #expect(ReviewPrompt.accepts(secondPrompt))
+        let uniqueAgain = try await capture(one)
+        #expect(resolve(link, in: uniqueAgain) == .passed)
+        #expect(resolve(explicit, in: uniqueAgain) == .stale)
+        #expect(resolve(explicit, in: nil) == .stale)
+        let expiredPrompt = explicit.investigation(criterion: "Exact duplicate", result: .init(
+            status: .stale, detail: "Retained run expired."))
+        #expect(expiredPrompt.contains("selected occurrence is unavailable"))
+        #expect(expiredPrompt.contains(second.id.invocation.uuidString))
+
+        let unrelatedRuns = [
+            try await capture(one, name: "Module B"),
+            try await capture(one, extra: ["module-b"]),
+            try await capture(one, cwd: "ignored"),
+            try await capture(one, source: source, catalog: catalog),
+        ]
+        for unrelated in unrelatedRuns {
+            let sameIdentifier = try #require(ReviewRequirementEvidence.cases(in: unrelated).first)
+            #expect(sameIdentifier.test.identity == candidate.test.identity)
+            #expect(sameIdentifier.verified && unrelated.start == current && unrelated.end == current)
+            #expect(resolve(link, in: unrelated) == .unknown)
+        }
+
+        let missing = try fixture.runner.prepare(context: fixture.context, catalog: nil, source: nil,
+            checks: [("JUnit", .init(argv: ["/usr/bin/true"], cwd: "."))],
+            journeys: [], evidenceDirectory: "ignored/reports")
+        let noReport = try await fixture.runner.run(missing, cancellation: VerificationCancellation())
+        #expect(resolve(link, in: noReport) == .unknown)
+    }
+
+    @Test func rerunsEachLinkedCheckAndTheOriginalOrderedJourneyAfterReplacingTheFullRun() async throws {
+        let fixture = try VerificationFixture()
+        let checkout = try #require(fixture.context.checkout)
+        let reports = fixture.git.repository.appendingPathComponent("ignored/reports")
+        try FileManager.default.createDirectory(at: reports, withIntermediateDirectories: true)
+        _ = try fixture.install(VerificationFixture.featureMap())
+        let catalog = try fixture.runner.catalog(checkout)
+        let source = try #require(catalog.sources.first)
+        let journey = try #require(source.recipe.journeys.first)
+        let names = source.recipe.relevant(to: [journey.id])
+        #expect(names == ["add-note", "read-note"])
+        let plan = try fixture.runner.prepare(context: fixture.context, catalog: catalog, source: source,
+            checks: names.reversed().map { name in
+                (name, .init(argv: ["/bin/sh", "-c", #"/usr/bin/printf '%s' "$1" > "$2""#, "fixture",
+                    "<testsuite name=\"notes\"><testcase name=\"\(name)\"/></testsuite>",
+                    reports.appendingPathComponent(name + ".xml").path], cwd: "."))
+            }, journeys: [journey], evidenceDirectory: "ignored/reports")
+        let controller = VerificationController(runner: fixture.runner)
+        await controller.execute(plan)
+        let full = try #require(controller.completed[fixture.context])
+        let cases = ReviewRequirementEvidence.cases(in: full)
+        let add = try #require(cases.first { $0.command.name == "add-note" })
+        let read = try #require(cases.first { $0.command.name == "read-note" })
+        let addLink = try #require(ReviewRequirementEvidence.link(add, in: full))
+        let readLink = try #require(ReviewRequirementEvidence.link(read, in: full))
+        let journeyLink = ReviewRequirementEvidence.Link(plan: full.plan, target: .journey(journey))
+
+        func replay(_ link: ReviewRequirementEvidence.Link) async throws -> VerificationRun {
+            for command in link.rerunCommands {
+                try FileManager.default.removeItem(at: reports.appendingPathComponent(command.name + ".xml"))
+            }
+            let preview = try fixture.runner.prepareRerun(link.plan, commands: link.rerunCommands,
+                journeys: link.rerunJourneys)
+            await controller.execute(preview)
+            let latest = try #require(controller.completed[link.context])
+            #expect(latest.id == preview.id)
+            return latest
+        }
+        let addOnly = try await replay(addLink)
+        #expect(addOnly.invocations.map(\.command.name) == ["add-note"])
+        let unknown = ReviewRequirementEvidence.resolve(readLink, run: addOnly, checkout: checkout,
+            current: full.end, revision: full.end.revision, headOnly: false)
+        #expect(unknown.status == .unknown)
+        let readOnly = try await replay(readLink)
+        #expect(readOnly.invocations.map(\.command.name) == ["read-note"])
+        let journeyRun = try await replay(journeyLink)
+        #expect(journeyRun.invocations.map(\.command.name) == names)
+        #expect(journeyRun.plan.source == source)
+        let journeyResult = ReviewRequirementEvidence.resolve(journeyLink, run: journeyRun, checkout: checkout,
+            current: full.end, revision: full.end.revision, headOnly: false)
+        let prompt = journeyLink.investigation(criterion: "Read a note", result: journeyResult)
+        #expect(prompt.contains(journey.id) && prompt.contains("No independently observed journey outcome"))
+        #expect(prompt.contains(source.path))
+
+        _ = try fixture.runner.profiles.update(LibraryCheckout(checkout)) { $0.client = .codex }
+        #expect(throws: WorkflowError.self) {
+            try fixture.runner.prepareRerun(journeyLink.plan, commands: journeyLink.rerunCommands,
+                journeys: journeyLink.rerunJourneys)
+        }
     }
 }

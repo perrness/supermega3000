@@ -259,7 +259,7 @@ struct WorkspaceView: View {
                         ReviewView(
                             controller: reviews, context: terminal.reviewContext, terminal: terminal,
                             chat: showReviewSession ? terminal.reviewChat : nil, task: reviewTask, guideIssue: reviewIssue,
-                            selectedCheckoutContext: healthReviewContext)
+                            selectedCheckoutContext: healthReviewContext, verification: verification)
                     }
                 }
             } inspector: { context in

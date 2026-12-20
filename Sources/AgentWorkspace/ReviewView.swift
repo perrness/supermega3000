@@ -8,6 +8,7 @@ struct ReviewView: View {
     var task: ReviewPrompt.TaskContext?
     var guideIssue: ReviewRequirements.Issue = .none
     var selectedCheckoutContext: ReviewContext?
+    var verification: VerificationController?
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.workspacePalette) private var palette
@@ -42,7 +43,8 @@ struct ReviewView: View {
                 }
                 if guiding {
                     ReviewGuideView(controller: controller,
-                        chat: chat?.sessionID == context.sessionID ? chat : nil, task: task
+                        chat: chat?.sessionID == context.sessionID ? chat : nil, task: task, verification: verification,
+                        evidenceChat: chat == nil ? nil : terminal?.skillChat
                     ) { change in
                         guard controller.openGuideChange(change) else { return }
                         guideLanding = nil

@@ -857,13 +857,48 @@ copying it or inserting it into chat. You can edit the instructions while
 keeping the quoted criteria intact. If the issue is unavailable, you can
 enter criteria or request a regular guide.
 
-**Requirements evidence** shows the original criterion, verified implementation
-and test source links, and gaps reported by the agent. A verified source link
-identifies a location in the review snapshot or pinned commit. Test execution
-and passing results require separate evidence. Use **Confirm evidence** or
-**Flag for follow-up** to record a decision for the current mapping during this
-Review visit. Decisions are local to Review. If the loaded criteria or
-comparison change, generate a fresh mapping.
+**Requirements evidence** shows implementation and test source links,
+execution results, evidence origin, and your decision for each criterion.
+Use **Link Test or Journey** to pick a full JUnit suite, class, and case,
+including parameterized names and tests whose source did not change. If
+several results share an identity, choose the specific run, invocation,
+report, and case. An unambiguous link can follow an exact identity into
+the next retained run when the verification source, check, arguments, and
+working directory also match. An explicit duplicate expires with its selected run.
+
+Review checks the task, checkout, tested revision, Git inputs, and criteria
+before showing a current result. A HEAD-only Branch Review requires a clean
+run and checkout. Missing or uncertain reports show **Unknown**. A journey
+linked to recipe commands shows **Unknown** until you record your own
+observation, or **Blocked** when its checks could not complete. Use
+**Record Playtest** for a named manual observation or blocker with notes
+and an optional local artifact. A manual playtest stays separate from JUnit
+results. The criteria, selected evidence and attached artifacts are local
+to this Review visit.
+
+Use **Open Report**, **Open Failure**, or **Open Playtest Artifact** to
+inspect the retained evidence. **Rerun Relevant Checks** previews commands
+from the link’s original verification plan, even after a different check
+has replaced the retained results. **Investigate** opens an editable request you
+can copy or insert into the verified foreground agent in the matching
+checkout. **Confirm evidence** and **Flag for follow-up** record your
+decision without changing execution results, viewed files, or the issue.
+
+To check the UI with a disposable checkout:
+
+1. Run a check in **Verification** that writes a fresh JUnit report to the
+   selected ignored evidence folder. Include a passing and a failing
+   parameterized case and skip a third. Keep the test source tracked and
+   unchanged, and make a local implementation edit before running.
+2. Open **Review**, map at least two criteria, and import the guide. Link
+   the failing case to one criterion. Open its exact report and failure
+   and confirm the other criterion still shows **Unknown**. Set a human
+   decision, preview a rerun, cancel it, and confirm the decision and
+   viewed marks stay as they were.
+3. Record a named playtest and open its attached artifact. Edit a tracked
+   file or change the loaded issue criteria and check that the former
+   execution mapping is stale. Switch to a different worktree at the same
+   commit and check that the first worktree’s run cannot be linked there.
 
 Open **Complexity** in an imported guide and choose **Measure Changes** for
 local line totals and declaration counts by checkout and comparison group.

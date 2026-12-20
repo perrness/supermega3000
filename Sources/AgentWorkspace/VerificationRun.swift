@@ -180,6 +180,16 @@ struct VerificationRunner: Sendable {
             evidenceRoot: evidenceRoot)
     }
 
+    func prepareRerun(_ previous: VerificationPlan, commands: [VerificationPlan.Command],
+        journeys: [VerificationRecipe.Journey]) throws -> VerificationPlan
+    {
+        guard !commands.isEmpty, commands.allSatisfy(previous.commands.contains),
+            journeys.allSatisfy(previous.journeys.contains) else { throw WorkspaceError.stale }
+        try validate(previous, commands: commands)
+        return VerificationPlan(context: previous.context, checkout: previous.checkout, source: previous.source,
+            profile: previous.profile, commands: commands, journeys: journeys, evidenceRoot: previous.evidenceRoot)
+    }
+
     private func command(_ name: String, check: VerificationRecipe.Check, checkout: ReviewCheckout) throws
         -> VerificationPlan.Command
     {

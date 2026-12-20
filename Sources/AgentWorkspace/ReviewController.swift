@@ -60,6 +60,8 @@ final class ReviewController {
     var guideIssue: ReviewRequirements.Issue = .none
     private(set) var requirementDecisions: [String: ReviewRequirements.Decision] = [:]
 
+    private var requirementEvidence: [String: (ReviewRequirementEvidence.Key, ReviewRequirementEvidence.Record)] = [:]
+
     init(git: ReviewGit = ReviewGit(), pasteboard: NSPasteboard? = nil) {
         self.git = git
         checkpointStore = ReviewCheckpointStore(workspace: git.store)
@@ -80,6 +82,7 @@ final class ReviewController {
         guideRequest = nil
         guide = nil
         requirementDecisions = [:]
+        requirementEvidence = [:]
         context = nil
         busy = false
         comparisons = []
@@ -438,6 +441,9 @@ final class ReviewController {
     func activateGuide(_ draft: ReviewGuideDraft) -> Bool {
         guard draft.isCurrent(in: self) else { return false }
         guideRequest = draft.request
+        requirementEvidence = requirementEvidence.filter { _, value in
+            value.0.scope == draft.request.scope && value.0.requirements == draft.request.requirements
+        }
         requirementDecisions = [:]
         return true
     }
@@ -453,6 +459,76 @@ final class ReviewController {
 
     func isCurrentRequirementsMapping(_ request: ReviewGuideRequest) -> Bool {
         request.id == guideRequest?.id && isCurrentGuideRequest(request)
+    }
+
+    func requirementEvidenceKey(criterion: String, request: UUID) -> ReviewRequirementEvidence.Key? {
+        guard let guide, guide.request.id == request, isCurrentRequirementsMapping(guide.request),
+            guide.requirements.contains(where: { $0.id == criterion }), let input = guide.request.requirements
+        else { return nil }
+        return .init(scope: guide.request.scope, requirements: input, criterion: criterion)
+    }
+
+    func requirementRecord(criterion: String, request: UUID) -> ReviewRequirementEvidence.Record? {
+        guard let (key, record) = requirementEvidence[criterion],
+            key == requirementEvidenceKey(criterion: criterion, request: request)
+        else { return nil }
+        return record
+    }
+
+    @discardableResult
+    func setRequirementRecord(_ record: ReviewRequirementEvidence.Record?, criterion: String, request: UUID) -> Bool {
+        guard let key = requirementEvidenceKey(criterion: criterion, request: request) else { return false }
+        if case .manual(let playtest) = record, let artifact = playtest.artifact {
+            let retained = requirementEvidence.reduce(into: 0) { total, entry in
+                if entry.key != criterion, case .manual(let saved) = entry.value.1 {
+                    total += saved.artifact?.data.count ?? 0
+                }
+            }
+            guard retained + artifact.data.count <= VerificationEvidenceFile.sizeLimit else { return false }
+        }
+        requirementEvidence[criterion] = record.map { (key, $0) }
+        return true
+    }
+
+    func readRequirementInputs(request: UUID) async -> [ReviewCheckout: VerificationRun.Snapshot]? {
+        guard let current = guide?.request, current.id == request, isCurrentRequirementsMapping(current) else { return nil }
+        let visit = self.visit
+        let comparisons = current.scope.comparisons.map { (checkout: $0.checkout, request: $0.request, digest: $0.digest) }
+        let read = Task.detached(priority: .utility) { [git] in
+            var inputs: [ReviewCheckout: VerificationRun.Snapshot] = [:]
+            for entry in comparisons {
+                guard !Task.isCancelled,
+                    let local = try? git.read(entry.checkout),
+                    let compared = entry.request == nil ? local : try? git.read(entry.checkout, branch: entry.request),
+                    compared.digest == entry.digest, local.target.head == compared.target.head
+                else { return nil as [ReviewCheckout: VerificationRun.Snapshot]? }
+                inputs[entry.checkout] = VerificationRun.Snapshot(local)
+            }
+            return inputs
+        }
+        let inputs = await withTaskCancellationHandler { await read.value } onCancel: { read.cancel() }
+        guard !Task.isCancelled, self.visit == visit, guide?.request.id == request,
+            isCurrentRequirementsMapping(current) else { return nil }
+        return inputs
+    }
+
+    func resolveRequirement(_ link: ReviewRequirementEvidence.Link, run: VerificationRun?,
+        inputs: [ReviewCheckout: VerificationRun.Snapshot]?) -> ReviewRequirementEvidence.Resolution
+    {
+        let checkout = link.plan.checkout
+        guard let comparison = comparisons.first(where: { $0.checkout == checkout }) else {
+            return .init(status: .stale, detail: "The linked checkout is outside this comparison.")
+        }
+        return ReviewRequirementEvidence.resolve(link, run: run, checkout: checkout, current: inputs?[checkout],
+            revision: comparison.snapshot?.target.head, headOnly: comparison.branchRequest?.includeWorkingTree == false)
+    }
+
+    func revalidateRequirementInvestigation(_ link: ReviewRequirementEvidence.Link,
+        expected: ReviewRequirementEvidence.Resolution, request: UUID) async -> Bool
+    {
+        guard let inputs = await readRequirementInputs(request: request) else { return false }
+        let fresh = resolveRequirement(link, run: expected.run, inputs: inputs)
+        return fresh.status == expected.status && fresh.test?.id == expected.test?.id
     }
 
     func decideRequirement(_ decision: ReviewRequirements.Decision?, criterion: String, request: UUID) {

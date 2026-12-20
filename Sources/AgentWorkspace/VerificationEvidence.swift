@@ -98,6 +98,9 @@ struct VerificationEvidence: Sendable {
     let issues: [String]
     let ambiguous: Set<VerificationJUnit.Test.Identity>
 
+    // Older reports remain visible as diagnostics while fresh captured cases keep their provenance.
+    let caseCaptureComplete: Bool
+
     var uncertain: Bool { !issues.isEmpty || !ambiguous.isEmpty }
 
     struct Inventory {
@@ -237,6 +240,7 @@ struct VerificationEvidence: Sendable {
         var identities: Set<VerificationJUnit.Test.Identity> = []
         var ambiguous: Set<VerificationJUnit.Test.Identity> = []
         var foundFailure = false
+        var oldReports = 0
         if before.partial || after.partial { issues.append("The evidence folder inventory was incomplete.") }
         if cancelled || invocation.exitCode == nil { issues.append("Command completion is uncertain.") }
         if !before.unreadable.isEmpty || !after.unreadable.isEmpty {
@@ -253,7 +257,11 @@ struct VerificationEvidence: Sendable {
             guard !previousDigests.contains(entry.digest), before.entries[path]?.stamp != entry.stamp,
                 !before.unreadable.contains(path),
                 modified >= invocation.startedAt, modified <= invocation.endedAt
-            else { issues.append("\(path) · Old or unchanged report"); continue }
+            else {
+                issues.append("\(path) · Old or unchanged report")
+                oldReports += 1
+                continue
+            }
             guard data.count <= remainingBytes, remainingTests > 0 else {
                 issues.append("The run exceeded evidence capture limits.")
                 break
@@ -283,6 +291,7 @@ struct VerificationEvidence: Sendable {
         if invocation.exitCode == 0, foundFailure {
             issues.append("JUnit reported a failure or error despite the command exiting 0.")
         }
+        caseCaptureComplete = issues.count == oldReports
         if !ambiguous.isEmpty { issues.append("Some test identifiers occur more than once in this invocation.") }
         self.reports = reports
         self.issues = issues

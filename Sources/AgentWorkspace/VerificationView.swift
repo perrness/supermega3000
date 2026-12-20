@@ -445,7 +445,7 @@ private struct VerificationSetup: View {
     }
 }
 
-private struct VerificationPreview: View {
+struct VerificationPreview: View {
     let plan: VerificationPlan
     let current: @MainActor () -> Bool
     let execute: () -> Void
