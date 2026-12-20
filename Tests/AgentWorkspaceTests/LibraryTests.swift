@@ -35,6 +35,34 @@ private struct LibraryFixture {
 }
 
 struct LibraryTests {
+    @Test @MainActor func cheatSheetSearchMatchesStepsRoutesAndExamples() {
+        let topics = LibraryCheatSheet.topics
+        #expect(topics.filter { $0.matches(" \n ") }.count == topics.count)
+        #expect(topics.filter { $0.matches("AUDIT revision json") }.map(\.title) == ["Analyze a project"])
+        #expect(topics.filter { $0.matches("make test JUnit") }.map(\.title) == ["Run verification checks"])
+        #expect(topics.filter { $0.matches("repository-does-not-exist") }.isEmpty)
+    }
+
+    @Test @MainActor func cheatSheetCopiesVerificationArgumentsAsJSON() throws {
+        let topic = try #require(LibraryCheatSheet.topics.first { $0.title == "Run verification checks" })
+        let example = try #require(topic.example)
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        #expect(example.copy(to: pasteboard))
+        let copied = try #require(pasteboard.string(forType: .string))
+        #expect(copied == example.text)
+        #expect(try JSONDecoder().decode([String].self, from: Data(copied.utf8)) == [
+            "make", "test", "TEST_OPTIONS=--no-parallel --force-resolved-versions"
+        ])
+    }
+
+    @Test @MainActor func cheatSheetCriteriaExampleParsesAsTwoRequirements() throws {
+        let topic = try #require(LibraryCheatSheet.topics.first { $0.title == "Map acceptance requirements" })
+        let example = try #require(topic.example)
+        let requirements = try #require(ReviewRequirements.manual(example.text))
+        #expect(requirements.criteria.count == 2)
+    }
+
     @Test @MainActor func nativeLibraryContentThresholds() {
         #expect(!LibraryTextView.prefersNativeText(String(repeating: "line\n", count: 498) + "last"))
         #expect(LibraryTextView.prefersNativeText(String(repeating: "line\r\n", count: 499) + "last"))

@@ -614,6 +614,9 @@ and instructions. The panel labels personal and checkout files and follows
 the selected session or launch checkout. With no checkout, it shows your
 personal files.
 
+Open **Cheat Sheet** in the Library toolbar for searchable workflow steps,
+keyboard shortcuts and examples you can copy while you work.
+
 - **Project notes** discovers Markdown under `.agent`, `.agents`, `docs/plans`,
   `docs/superpowers`, `plans` and provider planning folders in the checkout.
 - **Skills** includes `SKILL.md` and related Markdown from shared `.agents/skills`,

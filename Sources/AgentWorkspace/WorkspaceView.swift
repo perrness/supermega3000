@@ -548,7 +548,13 @@ struct WorkspaceView: View {
             improve: showImprovementPrompt,
             reaudit: { showAuditPrompt($0, finding: nil, focusedFinding: $1) },
             history: history,
-            openProfile: { inspector = .library },
+            openProfile: {
+                if let context = selection.wrappedValue {
+                    librarySelections[context]?.showingCheatSheet = false
+                    librarySelections[context]?.backToResults()
+                }
+                inspector = .library
+            },
             review: { toggleReview(fromHealth: true) },
             pendingGitChange: healthGitChangePending,
             close: {
