@@ -65,7 +65,7 @@ enum WorkspaceCommand: Hashable {
 
     case palette, guide, openRepository, newSession, launch, resume, refresh, detach, stop, restart
     case gitOptions, issueDetails, rename, copyAttach, ghostty
-    case focus, newTab, closeTab, split, closePane, paneCount(Int), review, reviewPanel, library, runSkill, analyzeProject
+    case focus, newTab, closeTab, split, closePane, paneCount(Int), review, reviewPanel, library, runSkill, analyzeProject, verification
     case keepAwake(KeepAwakeController.Choice)
     case numbered(Kind, Int), cycle(Kind, Direction)
 
@@ -97,6 +97,7 @@ enum WorkspaceCommand: Hashable {
         case .library: "Toggle Library"
         case .runSkill: "Run Skill"
         case .analyzeProject: "Analyze Project"
+        case .verification: "Open Verification"
         case .keepAwake(let choice): "Keep Awake · \(choice.title)"
         case .numbered(let kind, let number): "Show \(kind.rawValue) \(number)"
         case .cycle(let kind, let direction): "Show \(direction.title) \(kind.rawValue)"
@@ -139,7 +140,7 @@ enum WorkspaceCommand: Hashable {
     static let actions: [Self] = [
         .focus, .newTab, .closeTab, .openRepository, .newSession, .launch, .resume, .refresh, .detach, .stop,
         .restart, .gitOptions, .issueDetails, .rename, .copyAttach, .ghostty, .split, .paneCount(2), .paneCount(3), .paneCount(4), .closePane, .review, .reviewPanel,
-        .library, .runSkill, .analyzeProject, .guide,
+        .library, .runSkill, .analyzeProject, .verification, .guide,
     ] + KeepAwakeController.Choice.allCases.map { .keepAwake($0) }
 
     static func navigation(_ kind: Kind) -> [Self] {
@@ -256,6 +257,7 @@ final class WorkspaceCommandRouter: NSObject, NSMenuItemValidation {
             menu.addItem(makeItem(.library))
             menu.addItem(makeItem(.runSkill))
             menu.addItem(makeItem(.analyzeProject))
+            menu.addItem(makeItem(.verification))
             menu.addItem(.separator())
             addNavigation(.session, to: menu)
         }

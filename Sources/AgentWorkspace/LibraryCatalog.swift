@@ -229,7 +229,20 @@ struct LibraryCatalog: LibraryReading {
     }
 
     static func verifiesSkillRevision(_ entry: LibraryEntry) -> Bool {
-        guard entry.isSkill else { return false }
+        verifiedSkillFolder(entry) != nil
+    }
+
+    static func verificationFeatureMap(_ entry: LibraryEntry) throws -> (path: String, data: Data)? {
+        guard let folder = verifiedSkillFolder(entry) else { throw WorkspaceError.stale }
+        guard folder.info("features.json") != nil else { return nil }
+        let data = try folder.read("features.json", limit: WorkflowText.resultLimit)
+        guard verifiedSkillFolder(entry)?.identity == folder.identity else { throw WorkspaceError.stale }
+        let path = (entry.sourcePath as NSString).deletingLastPathComponent + "/features.json"
+        return (path, data)
+    }
+
+    private static func verifiedSkillFolder(_ entry: LibraryEntry) -> Directory? {
+        guard entry.isSkill else { return nil }
         let folder: Directory?
         switch entry.id.scope {
         case .checkout(let checkout):
@@ -241,14 +254,14 @@ struct LibraryCatalog: LibraryReading {
                 guard let info = parent?.info(name), info.st_mode & S_IFMT == S_IFLNK,
                     LibraryEntry.Revision(info) == link.revision,
                     target(of: link.path)?.utf8.elementsEqual(link.target.utf8) == true
-                else { return false }
+                else { return nil }
             }
             folder = Directory(path: (entry.readPath as NSString).deletingLastPathComponent)
         }
-        guard let info = folder?.info("SKILL.md"), info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
-            info.st_uid == getuid()
-        else { return false }
-        return LibraryEntry.Revision(info) == entry.revision
+        guard let folder, let info = folder.info("SKILL.md"), info.st_mode & S_IFMT == S_IFREG,
+            info.st_nlink == 1, info.st_uid == getuid(), LibraryEntry.Revision(info) == entry.revision
+        else { return nil }
+        return folder
     }
 
     static func verifiesTrustedSource(_ checkout: LibraryCheckout) -> Bool {

@@ -35,7 +35,7 @@ let package = Package(
             ]
         ),
         .testTarget(name: "AgentWorkspaceTests", dependencies: ["AgentWorkspace"],
-            resources: [.copy("Fixtures/ProjectAudit")]),
+            resources: [.copy("Fixtures/ProjectAudit"), .copy("Fixtures/Verification")]),
         .testTarget(name: "AgentWorkspaceUpdateTests", dependencies: ["AgentWorkspaceUpdate"]),
     ]
 )

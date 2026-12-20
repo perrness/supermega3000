@@ -132,3 +132,25 @@ struct WorkspaceStore: Sendable {
         }
     }
 }
+
+// Both Verification and managed removal hold this advisory lock on the checkout
+// itself. Opening the existing directory keeps the lock tied to its identity,
+// even if another app window or process opens the same checkout.
+enum CheckoutReservation {
+    static func withExclusiveAccess<T>(_ path: String, identity: DirectoryID, _ body: () throws -> T) throws -> T {
+        let descriptor = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+        guard descriptor >= 0 else { throw WorkspaceError.stale }
+        defer { close(descriptor) }
+        guard try DirectoryID(descriptor: descriptor) == identity else { throw WorkspaceError.stale }
+        while flock(descriptor, LOCK_EX | LOCK_NB) == -1 {
+            if errno == EINTR { continue }
+            if errno == EWOULDBLOCK {
+                throw WorkspaceError("Verification or worktree removal is already using this checkout.")
+            }
+            throw WorkspaceError("The checkout could not be reserved.")
+        }
+        // A concurrent child spawn can briefly inherit this open description before exec.
+        defer { flock(descriptor, LOCK_UN) }
+        return try body()
+    }
+}

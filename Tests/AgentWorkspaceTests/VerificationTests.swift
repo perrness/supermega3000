@@ -1,0 +1,507 @@
+import Darwin
+import Foundation
+import Testing
+
+@testable import AgentWorkspace
+
+private struct VerificationFixture {
+    let git: GitFixture
+    let store: WorkspaceStore
+    let runner: VerificationRunner
+    let context: ReviewContext
+
+    init() throws {
+        git = try GitFixture()
+        let repository = try LocalRepository(path: git.repository.path)
+        let home = git.root.appendingPathComponent("home")
+        try FileManager.default.createDirectory(at: git.support, withIntermediateDirectories: false)
+        store = WorkspaceStore(location: git.support.appendingPathComponent("Agent Workspace"))
+        runner = VerificationRunner(library: LibraryCatalog(home: home.path, environment: [:]),
+            profiles: LibraryProfileStore(support: git.support), store: store,
+            environment: git.environment.merging(["PATH": "/usr/bin:/bin"]) { _, next in next })
+        context = ReviewContext(task: WorkspaceTask(repository: repository), repository: repository)
+    }
+
+    static func featureMap() throws -> Data {
+        let resource = try #require(Bundle.module.resourceURL)
+        return try Data(contentsOf: resource.appendingPathComponent("Verification/features.json"))
+    }
+
+    func install(_ data: Data, at checkout: URL? = nil) throws -> URL {
+        let folder = (checkout ?? git.repository).appendingPathComponent(".agents/skills/verify-notes-cli")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("---\nname: verify-notes-cli\ndescription: Check the notes app\n---\n".utf8)
+            .write(to: folder.appendingPathComponent("SKILL.md"))
+        let file = folder.appendingPathComponent("features.json")
+        try data.write(to: file)
+        return file
+    }
+
+    func plan(_ argv: [String], cwd: String = ".", context: ReviewContext? = nil) throws -> VerificationPlan {
+        try runner.prepare(context: context ?? self.context, catalog: nil, source: nil,
+            checks: [("example", .init(argv: argv, cwd: cwd))], journeys: [])
+    }
+
+    static let shellWaitForFile = """
+        wait_for_file() {
+            deadline=$(( $(/bin/date +%s) + 30 ))
+            until [ -f "$1" ]; do
+                if [ "$(/bin/date +%s)" -ge "$deadline" ]; then return 1; fi
+                sleep 0.1
+            done
+        }
+
+        """
+
+    func awaitFile(_ url: URL) async -> Bool {
+        for _ in 0..<500 {
+            if FileManager.default.fileExists(atPath: url.path) { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return false
+    }
+}
+
+struct VerificationTests {
+    @Test func strictProducerMapAndOrderedSelection() throws {
+        let data = try VerificationFixture.featureMap()
+        let recipe = try VerificationRecipe(data)
+        #expect(recipe.project == "notes-cli")
+        #expect(recipe.relevant(to: ["reject-missing-note", "add-and-read-note"]) ==
+            ["add-note", "read-note", "read-missing-note"])
+        let text = String(decoding: data, as: UTF8.self)
+        let shared = text.replacingOccurrences(of: #""checkNames": ["read-missing-note"]"#,
+            with: #""checkNames": ["read-note", "read-missing-note"]"#)
+        #expect(try VerificationRecipe(Data(shared.utf8)).relevant(to: ["reject-missing-note", "add-and-read-note"]) ==
+            ["add-note", "read-note", "read-missing-note"])
+        for (old, new) in [
+            (#""version": 1"#, #""version": 1.0"#),
+            (#""version": 1"#, #""version": true"#),
+            (#""version": 1"#, #""version": 1, "versio\u006e": 1"#),
+            (#""surface": "cli""#, #""surface": "cli", "surface": "cli""#),
+            (#""cwd": ".""#, #""cwd": "../outside""#),
+            (#""cwd": ".""#, #""cwd": ".", "extra": true"#),
+            (#""failurePath": true"#, #""failurePath": 1"#),
+            (#""status": "unverified""#, #""status": "passed""#),
+            (#""artifacts": ["evidence.json"]"#, #""artifacts": ["/tmp/other"]"#),
+        ] {
+            let invalid = Data(text.replacingOccurrences(of: old, with: new).utf8)
+            #expect(throws: (any Error).self) { try VerificationRecipe(invalid) }
+        }
+        #expect(throws: (any Error).self) { try VerificationRecipe(Data([0xef, 0xbb, 0xbf]) + data) }
+        #expect(throws: (any Error).self) { try VerificationRecipe(try #require(text.data(using: .utf16))) }
+    }
+
+    @Test func activeProfileGuardsSourceAndWorkingDirectory() async throws {
+        let fixture = try VerificationFixture()
+        let data = try VerificationFixture.featureMap()
+        let file = try fixture.install(data)
+        let checkout = try #require(fixture.context.checkout)
+        let libraryCheckout = LibraryCheckout(checkout)
+        let catalog = try fixture.runner.catalog(checkout)
+        let source = try #require(catalog.sources.first)
+        let plan = try fixture.runner.prepare(context: fixture.context, catalog: catalog, source: source,
+            checks: [("add-note", try #require(source.recipe.checks["add-note"]))], journeys: [])
+        _ = try fixture.runner.profiles.update(libraryCheckout) { $0.client = .copilot }
+        await #expect(throws: WorkflowError.self) {
+            try await fixture.runner.run(plan, cancellation: VerificationCancellation())
+        }
+        _ = try fixture.runner.profiles.update(libraryCheckout) { $0 = LibraryProfile() }
+        try (data + Data([10])).write(to: file)
+        await #expect(throws: WorkflowError.self) {
+            try await fixture.runner.run(plan, cancellation: VerificationCancellation())
+        }
+
+        try FileManager.default.removeItem(at: file)
+        let other = fixture.git.root.appendingPathComponent("external.json")
+        try data.write(to: other)
+        try FileManager.default.createSymbolicLink(at: file, withDestinationURL: other)
+        let linked = try fixture.runner.catalog(checkout)
+        #expect(linked.sources.isEmpty)
+        #expect(!linked.problems.isEmpty)
+        let path = fixture.git.repository.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: path, withDestinationURL: fixture.git.root)
+        #expect(throws: (any Error).self) { try fixture.plan(["/bin/pwd"], cwd: "link") }
+        #expect(throws: (any Error).self) { try fixture.plan(["/bin/pwd"], cwd: "../") }
+
+        let directory = fixture.git.repository.appendingPathComponent("working")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        let reviewed = try fixture.plan(["/bin/pwd"], cwd: "working")
+        try FileManager.default.moveItem(at: directory, to: fixture.git.root.appendingPathComponent("moved"))
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        await #expect(throws: WorkflowError.self) {
+            try await fixture.runner.run(reviewed, cancellation: VerificationCancellation())
+        }
+    }
+
+    @Test func literalArgumentsDirtyIdentityFailureAndFreshRetry() async throws {
+        let fixture = try VerificationFixture()
+        let checkout = try #require(fixture.context.checkout)
+        let tracked = fixture.git.repository.appendingPathComponent("tracked")
+        try Data("staged\n".utf8).write(to: tracked)
+        try fixture.git.git("add", "tracked")
+        try Data("unstaged\n".utf8).write(to: tracked)
+        try Data("untracked\n".utf8).write(to: fixture.git.repository.appendingPathComponent("untracked"))
+        let marker = fixture.git.repository.appendingPathComponent("unexpected")
+        let literal = #"$(touch unexpected) ; ' *"#
+        let plan = try fixture.plan(["printf", "<%s>\n", literal, ""])
+        #expect(plan.copyText == nil) // A raw line break in an argument is unsuitable for terminal paste.
+        #expect(!FileManager.default.fileExists(atPath: marker.path))
+        let result = try await fixture.runner.run(plan, cancellation: VerificationCancellation())
+        let invocation = try #require(result.invocations.first)
+        #expect(invocation.exitCode == 0)
+        #expect(invocation.log == "<\(literal)>\n<>\n")
+        #expect(!FileManager.default.fileExists(atPath: marker.path))
+        #expect(result.start == result.end)
+        #expect(result.start.complete)
+        #expect(result.start.changeState == "changed")
+        #expect(result.start.revision == (try fixture.git.git("rev-parse", "HEAD")))
+        #expect(result.plan.checkout == checkout)
+        #expect(result.plan.context.task == fixture.context.task)
+        #expect(result.startedAt <= invocation.startedAt && invocation.endedAt <= result.endedAt)
+        let log = try #require(invocation.logPath)
+        #expect(try Data(contentsOf: URL(fileURLWithPath: log)) == Data(invocation.log.utf8))
+        #expect(try #require(fileInfo(log)).st_mode & 0o777 == 0o600)
+
+        let failurePlan = try fixture.plan(["/bin/sh", "-c", "printf failure >&2; exit 7"])
+        let failure = try await fixture.runner.run(failurePlan, cancellation: VerificationCancellation())
+        #expect(failure.failed)
+        #expect(failure.invocations.first?.exitCode == 7)
+        #expect(failure.invocations.first?.log == "failure")
+        #expect(failure.investigation().contains(failure.id.uuidString))
+        let retry = try await fixture.runner.run(try fixture.plan(["/bin/sh", "-c", "exit 7"]),
+            cancellation: VerificationCancellation())
+        #expect(retry.id != failure.id)
+        #expect(retry.invocations.first?.logPath != failure.invocations.first?.logPath)
+    }
+
+    @Test func missingExecutableDoesNotFallBackToCheckout() async throws {
+        let fixture = try VerificationFixture()
+        let name = "fixture-only-command"
+        try fixture.git.script(fixture.git.repository.appendingPathComponent(name), "touch unexpected")
+        let plan = try fixture.plan([name])
+        #expect(plan.commands.first?.executable == nil)
+        #expect(plan.copyText == nil)
+        let run = try await fixture.runner.run(plan, cancellation: VerificationCancellation())
+        #expect(run.invocations.count == 1)
+        #expect(run.invocations.first?.exitCode == nil)
+        #expect(run.invocations.first?.problem?.contains("Executable unavailable") == true)
+        #expect(!FileManager.default.fileExists(atPath: fixture.git.repository.appendingPathComponent("unexpected").path))
+    }
+
+    @Test @MainActor func changesDuringRunAndDelayedCompletionRemainWithOriginalCheckout() async throws {
+        let fixture = try VerificationFixture()
+        let clone = fixture.git.root.appendingPathComponent("second clone")
+        let cloneCommand = Process()
+        cloneCommand.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        cloneCommand.environment = fixture.git.environment.merging(["GIT_ALLOW_PROTOCOL": "file"]) { _, new in new }
+        cloneCommand.arguments = ["clone", "--quiet", "--no-local", fixture.git.repository.path, clone.path]
+        try #require(try CommandOutput(cloneCommand, timeout: 8).status == 0)
+        let other = try LocalRepository(path: clone.path)
+        let otherContext = ReviewContext(task: WorkspaceTask(repository: other), repository: other)
+        let controller = VerificationController(runner: fixture.runner)
+        let command = VerificationFixture.shellWaitForFile + """
+            touch ignored/ready
+            wait_for_file ignored/go || { touch ignored/timed-out; exit 1; }
+            """
+        let first = try fixture.plan(["/bin/sh", "-c", command])
+        let ignored = fixture.git.repository.appendingPathComponent("ignored")
+        try FileManager.default.createDirectory(at: ignored, withIntermediateDirectories: false)
+        let pending = Task { await controller.execute(first) }
+        defer { controller.cancel(first.id) }
+        try #require(await fixture.awaitFile(ignored.appendingPathComponent("ready")))
+        let sameCheckout = try fixture.plan(["/bin/true"])
+        await #expect(throws: WorkspaceError.self) {
+            try await fixture.runner.run(sameCheckout, cancellation: VerificationCancellation())
+        }
+        let second = try fixture.plan(["/bin/true"], context: otherContext)
+        await controller.execute(second)
+        #expect(controller.completed[otherContext]?.id == second.id)
+        #expect(controller.completed[fixture.context] == nil)
+        try Data("mid-run\n".utf8).write(to: fixture.git.repository.appendingPathComponent("tracked"))
+        try Data().write(to: ignored.appendingPathComponent("go"))
+        await pending.value
+        let original = try #require(controller.completed[fixture.context])
+        let separate = try #require(controller.completed[otherContext])
+        #expect(original.stale)
+        #expect(original.invocations.first?.exitCode == 0)
+        #expect(!FileManager.default.fileExists(atPath: ignored.appendingPathComponent("timed-out").path))
+        #expect(original.start.revision == separate.start.revision)
+        #expect(original.plan.checkout.path != separate.plan.checkout.path)
+        #expect(original.invocations.first?.logPath != separate.invocations.first?.logPath)
+        #expect(separate.id == second.id && separate.start == separate.end)
+    }
+
+    @Test func copiedArgumentsRoundTripThroughShellWithCombiningMarkAfterApostrophe() throws {
+        let fixture = try VerificationFixture()
+        let literal = "left'\u{301} right"
+        let plan = try fixture.plan(["/usr/bin/printf", "<%s>", literal, ""])
+        let command = Process()
+        command.executableURL = URL(fileURLWithPath: "/bin/sh")
+        command.arguments = ["-c", try #require(plan.copyText)]
+        let output = try CommandOutput(command, timeout: 5)
+        #expect(output.status == 0)
+        #expect(output.stdout == Data("<\(literal)><>".utf8))
+    }
+
+    @Test func inheritedGitRedirectsAreRemovedAndPWDIdentifiesTheReviewedDirectory() async throws {
+        let fixture = try VerificationFixture()
+        let other = try GitFixture()
+        let working = fixture.git.repository.appendingPathComponent("nested")
+        try FileManager.default.createDirectory(at: working, withIntermediateDirectories: false)
+        let redirected = fixture.git.environment.merging([
+            "PWD": other.repository.path,
+            "GIT_DIR": other.repository.appendingPathComponent(".git").path,
+            "GIT_WORK_TREE": other.repository.path,
+            "GIT_INDEX_FILE": other.repository.appendingPathComponent(".git/index").path,
+            "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "alias.reviewed", "GIT_CONFIG_VALUE_0": "status",
+        ]) { _, replacement in replacement }
+        let runner = VerificationRunner(library: fixture.runner.library, profiles: fixture.runner.profiles,
+            store: fixture.store, environment: redirected)
+        let plan = try runner.prepare(context: fixture.context, catalog: nil, source: nil,
+            checks: [("location", .init(argv: ["/bin/sh", "-c",
+                #"printf '%s\n' "$PWD" "${GIT_INDEX_FILE-unset}" "${GIT_CONFIG_COUNT-unset}"; /usr/bin/git rev-parse --show-toplevel"#],
+                cwd: "nested"))], journeys: [])
+        let run = try await runner.run(plan, cancellation: VerificationCancellation())
+        let invocation = try #require(run.invocations.first)
+        #expect(invocation.exitCode == 0)
+        #expect(invocation.log == working.path + "\nunset\nunset\n" + fixture.git.repository.path + "\n")
+    }
+
+    @Test @MainActor func investigationInsertsEditedTextAfterDismissAndOnlyOnce() async throws {
+        final class EditorState {
+            var sheetAttached = true
+            var current = true
+            var inserted: [String] = []
+        }
+        let editor = EditorState()
+        let chat = ReviewChat(sessionID: UUID(), isAvailable: { true }, paste: { text, current in
+            guard !editor.sheetAttached, current() else { return false }
+            editor.inserted.append(text)
+            return true
+        })
+        var insertion = VerificationInvestigationInsertion()
+        let handoff = GuardedPromptHandoff(chat: chat, isCurrent: { editor.current })
+        insertion.queue("Edited investigation prompt", handoff: handoff, revalidate: { true })
+        #expect(insertion.isPending)
+        #expect(editor.inserted.isEmpty)
+        editor.sheetAttached = false
+        let queued = insertion.take()
+        let dismissed = try #require(queued)
+        #expect(await dismissed())
+        #expect(editor.inserted == ["Edited investigation prompt"])
+        #expect(insertion.take() == nil)
+        insertion.queue("Stale prompt", handoff: handoff, revalidate: {
+            editor.current = false
+            return true
+        })
+        let staleQueue = insertion.take()
+        let stale = try #require(staleQueue)
+        #expect(await stale() == false)
+        #expect(editor.inserted.count == 1)
+    }
+
+    @Test @MainActor func sameCheckoutKeepsRunCancellationWhenSessionChangesAndQuitWaits() async throws {
+        let fixture = try VerificationFixture()
+        let checkout = try #require(fixture.context.checkout)
+        let replacement = WorkspaceSession(id: UUID(), task: fixture.context.task, program: .shell,
+            directory: fixture.git.repository, worktreeID: nil)
+        let reselected = ReviewContext(task: fixture.context.task, repository: checkout.repository, session: replacement)
+        let controller = VerificationController(runner: fixture.runner)
+        let ready = fixture.git.root.appendingPathComponent("ready-for-quit")
+        let marker = fixture.git.root.appendingPathComponent("orphan-output")
+        let gate = fixture.git.root.appendingPathComponent("allow-child-output")
+        let command = VerificationFixture.shellWaitForFile + """
+            trap "" TERM
+            (trap "" TERM; wait_for_file "$3"; status=$?; touch "$2"; exit "$status") &
+            child=$!
+            touch "$1"
+            wait "$child"
+            """
+        let first = try fixture.plan(["/bin/sh", "-c", command, "verification", ready.path, marker.path, gate.path])
+        let running = Task { await controller.execute(first) }
+        defer { controller.cancel(first.id) }
+        try #require(await fixture.awaitFile(ready))
+        #expect(controller.runningID(in: reselected) == first.id)
+        #expect(controller.completed[reselected] == nil)
+        controller.cancel(try #require(controller.runningID(in: reselected)))
+        await running.value
+        #expect(controller.completed[fixture.context]?.cancelled == true)
+        #expect(controller.completed[reselected] == nil)
+        try FileManager.default.removeItem(at: ready)
+
+        let second = try fixture.plan(["/bin/sh", "-c", command, "verification", ready.path, marker.path, gate.path])
+        let quitting = Task { await controller.execute(second) }
+        defer { controller.cancel(second.id) }
+        try #require(await fixture.awaitFile(ready))
+        await controller.stopForQuit()
+        #expect(!controller.hasActiveRuns)
+        #expect(controller.completed[fixture.context]?.id == second.id)
+        #expect(controller.completed[fixture.context]?.cancelled == true)
+        let later = try fixture.plan(["/bin/true"])
+        await controller.execute(later)
+        #expect(controller.completed[fixture.context]?.id == second.id)
+        controller.resumeAfterCancelledQuit()
+        await controller.execute(later)
+        #expect(controller.completed[fixture.context]?.id == later.id)
+        await quitting.value
+        try Data().write(to: gate)
+        try await Task.sleep(for: .seconds(1))
+        #expect(!FileManager.default.fileExists(atPath: marker.path))
+    }
+
+    @Test func managedRemovalAndQuietCheckHoldTheSameExclusiveCheckoutReservation() async throws {
+        let fixture = try VerificationFixture()
+        let manager = SessionManager(environment: fixture.git.environment, store: fixture.store)
+        let preview = try await manager.preview(task: .investigate, at: fixture.git.repository)
+        let base = try #require(preview.bases.first { $0.name == "main" })
+        let catalog = try await manager.create(preview, from: base)
+        let tree = try #require(catalog.workspace(for: preview.task))
+        let context = ReviewContext(task: preview.task, repository: tree.repository, managed: tree)
+        let ready = fixture.git.root.appendingPathComponent("quiet-ready")
+        let plan = try fixture.plan(["/bin/sh", "-c", #"touch "$1"; sleep 20"#, "verification", ready.path],
+            context: context)
+        let cancellation = VerificationCancellation()
+        let running = Task { try await fixture.runner.run(plan, cancellation: cancellation) }
+        defer { cancellation.cancel() }
+        try #require(await fixture.awaitFile(ready))
+        let status = try await manager.inspect(tree)
+        #expect(status.removalBlock == nil)
+        await #expect(throws: WorkspaceError("Verification or worktree removal is already using this checkout.")) {
+            try await manager.remove(status)
+        }
+        #expect(FileManager.default.fileExists(atPath: tree.path))
+        cancellation.cancel()
+        #expect(try await running.value.cancelled)
+
+        // Hold the reservation removal acquires before revalidation and mutation.
+        let removalReady = fixture.git.root.appendingPathComponent("removal-reserved")
+        let release = DispatchSemaphore(value: 0)
+        let removal = Task.detached {
+            try CheckoutReservation.withExclusiveAccess(tree.path, identity: tree.directory) {
+                try Data().write(to: removalReady)
+                _ = release.wait(timeout: .now() + 10)
+            }
+        }
+        defer { release.signal() }
+        try #require(await fixture.awaitFile(removalReady))
+        let fresh = try fixture.plan(["/bin/true"], context: context)
+        await #expect(throws: WorkspaceError("Verification or worktree removal is already using this checkout.")) {
+            try await fixture.runner.run(fresh, cancellation: VerificationCancellation())
+        }
+        release.signal()
+        try await removal.value
+        #expect(try await manager.remove(status).worktrees.isEmpty)
+        await #expect(throws: WorkspaceError.self) {
+            try await fixture.runner.run(plan, cancellation: VerificationCancellation())
+        }
+    }
+
+    @Test func partialRunReportsAttemptCountAndReasonEvenAfterNonzeroExit() async throws {
+        let fixture = try VerificationFixture()
+        let directory = fixture.git.repository.appendingPathComponent("second")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        let plan = try fixture.runner.prepare(context: fixture.context, catalog: nil, source: nil,
+            checks: [
+                ("first", .init(argv: ["/bin/sh", "-c", "rmdir second; exit 7"], cwd: ".")),
+                ("second", .init(argv: ["/bin/pwd"], cwd: "second")),
+            ], journeys: [])
+        let run = try await fixture.runner.run(plan, cancellation: VerificationCancellation())
+        #expect(run.invocations.first?.exitCode == 7)
+        #expect(run.summary == "Incomplete run")
+        #expect(run.attempts == "1 of 2 commands attempted")
+        #expect(run.stopReason?.contains("second could not start") == true)
+        #expect(run.gaps.contains("Unattempted checks: second"))
+    }
+
+    @Test func legacyManagedWorktreeUsesItsOwnCheckoutAndBoundedLogs() async throws {
+        let fixture = try VerificationFixture()
+        let original = try #require(fixture.context.checkout)
+        let task = WorkspaceTask.change
+        let path = try fixture.store.root + "/Worktrees/" + task.workspaceName
+        let worktree = URL(fileURLWithPath: path)
+        let branch = "aw/" + task.workspaceName
+        try FileManager.default.createDirectory(at: worktree.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fixture.git.git("worktree", "add", "--quiet", "-b", branch, path, "main")
+        let git = ReviewGit(store: fixture.store)
+        let (identity, _) = try git.linkedIdentity(at: path, repository: original.repository)
+        let head = try fixture.git.git("rev-parse", "HEAD")
+        let managed = ManagedWorktree(id: UUID(), task: task, repository: original.repository,
+            base: LocalBranch(name: "main", tip: head), branch: branch, path: path,
+            directory: identity.directory, admin: identity.admin)
+        _ = try fixture.store.update { $0.worktrees.append(managed) }
+        let context = ReviewContext(task: task, repository: original.repository, managed: managed)
+        let checkout = try #require(context.checkout)
+
+        let text = String(decoding: try VerificationFixture.featureMap(), as: UTF8.self)
+        let argv = #"["/bin/sh", "-c", "pwd; yes fixture | head -c 300000"]"#
+        let recipe = Data(text.replacingOccurrences(of: #"["python3", "notes.py", "add", "Pack lunch"]"#,
+            with: argv).utf8)
+        _ = try fixture.install(recipe, at: worktree)
+        _ = try fixture.runner.profiles.update(LibraryCheckout(checkout)) { $0.client = .codex }
+        let catalog = try fixture.runner.catalog(checkout)
+        let source = try #require(catalog.sources.first)
+        let check = try #require(source.recipe.checks["add-note"])
+        let plan = try fixture.runner.prepare(context: context, catalog: catalog, source: source,
+            checks: [("add-note", check)], journeys: Array(source.recipe.journeys.prefix(1)))
+        let run = try await fixture.runner.run(plan, cancellation: VerificationCancellation())
+        let invocation = try #require(run.invocations.first)
+        #expect(run.plan.checkout.managed == managed)
+        #expect(run.start.revision == head)
+        #expect(run.start == run.end)
+        #expect(invocation.log.hasPrefix(path + "\n"))
+        #expect(invocation.exitCode == 0)
+        #expect(!run.failed)
+        #expect(run.gaps.contains { $0.contains("truncated") })
+        #expect(run.gaps.contains { $0.contains("Journey outcomes are unverified") })
+        let logPath = try #require(invocation.logPath)
+        #expect(try #require(fileInfo(logPath)).st_size == 256 * 1024)
+    }
+
+    @Test func expectedNonzeroExitRemainsACommandStatusAndJourneyOutcomeIsUnknown() async throws {
+        let fixture = try VerificationFixture()
+        let text = String(decoding: try VerificationFixture.featureMap(), as: UTF8.self)
+        let argv = #"["/bin/sh", "-c", "echo note not found >&2; exit 1"]"#
+        let data = Data(text.replacingOccurrences(of: #"["python3", "notes.py", "show", "999"]"#, with: argv).utf8)
+        _ = try fixture.install(data)
+        let catalog = try fixture.runner.catalog(try #require(fixture.context.checkout))
+        let source = try #require(catalog.sources.first)
+        let journey = try #require(source.recipe.journeys.first { $0.failurePath })
+        let check = try #require(source.recipe.checks["read-missing-note"])
+        let plan = try fixture.runner.prepare(context: fixture.context, catalog: catalog, source: source,
+            checks: [("read-missing-note", check)], journeys: [journey])
+        let run = try await fixture.runner.run(plan, cancellation: VerificationCancellation())
+        #expect(journey.expectedOutcome.contains("exits 1"))
+        #expect(run.invocations.first?.exitCode == 1)
+        #expect(run.invocations.first?.log == "note not found\n")
+        #expect(run.summary == "Commands returned nonzero exit codes")
+        #expect(run.gaps.contains { $0.contains("Journey outcomes are unverified") })
+    }
+
+    @Test func cancellationTerminatesInheritedGroupMembers() async throws {
+        let fixture = try VerificationFixture()
+        let ignored = fixture.git.repository.appendingPathComponent("ignored")
+        try FileManager.default.createDirectory(at: ignored, withIntermediateDirectories: false)
+        let marker = ignored.appendingPathComponent("escaped")
+        let command = VerificationFixture.shellWaitForFile + """
+            trap "" TERM
+            (trap "" TERM; wait_for_file ignored/go; status=$?; touch ignored/escaped; exit "$status") &
+            child=$!
+            echo "$child" > ignored/child
+            wait "$child"
+            """
+        let plan = try fixture.plan(["/bin/sh", "-c", command])
+        let cancellation = VerificationCancellation()
+        let running = Task { try await fixture.runner.run(plan, cancellation: cancellation) }
+        defer { cancellation.cancel() }
+        try #require(await fixture.awaitFile(ignored.appendingPathComponent("child")))
+        cancellation.cancel()
+        let run = try await running.value
+        #expect(run.cancelled)
+        #expect(run.invocations.count == 1)
+        #expect(run.invocations.first?.exitCode == nil)
+        try Data().write(to: ignored.appendingPathComponent("go"))
+        try await Task.sleep(for: .seconds(1))
+        #expect(!FileManager.default.fileExists(atPath: marker.path))
+    }
+}

@@ -9,7 +9,7 @@ struct WorkspaceView: View {
         case session(UUID)
     }
     private enum Inspector {
-        case library, pullRequests, projectHealth
+        case library, pullRequests, projectHealth, verification
     }
     private struct PullRequestContext: Equatable {
         let active: Bool
@@ -112,6 +112,7 @@ struct WorkspaceView: View {
     @Binding var theme: WorkspaceTheme
     let keyboardCommands: WorkspaceCommandRouter
     var updates = UpdateController()
+    var verification = VerificationController()
     var acceptsInput = true
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var appearance
@@ -268,6 +269,15 @@ struct WorkspaceView: View {
                     }
                 } else if inspector == .projectHealth {
                     projectHealthInspector
+                } else if inspector == .verification {
+                    let context = terminal.reviewContext
+                    let connection = terminal.connectionID
+                    VerificationView(controller: verification, context: context, current: {
+                        terminal.reviewContext == context && terminal.connectionID == connection
+                            && inspector == .verification && !reviewing
+                    }, chat: terminal.skillChat, close: { inspector = nil })
+                    .id(connection)
+                    .id(context)
                 } else {
                     libraryInspector(context)
                 }
@@ -1445,7 +1455,7 @@ extension WorkspaceView {
             return .command(command)
         case .runSkill:
             return skillInserting ? nil : .command(command)
-        case .analyzeProject:
+        case .analyzeProject, .verification:
             return terminal.reviewContext.checkout == nil ? nil : .command(command)
         case .reviewPanel:
             return reviewing && session != nil ? .paneAction(command, paneID) : nil
@@ -1544,6 +1554,9 @@ extension WorkspaceView {
             toggleLibrary(in: window)
         case .command(.runSkill):
             runSkill()
+        case .command(.verification):
+            reviewing = false
+            inspector = .verification
         case .command(.analyzeProject):
             reviewing = false
             projectHealth.select(terminal.reviewContext.checkout)
