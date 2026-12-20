@@ -64,6 +64,7 @@ struct VerificationPlan: Identifiable, Sendable {
     let profile: LibraryProfile?
     let commands: [Command]
     let journeys: [VerificationRecipe.Journey]
+    let evidenceRoot: VerificationEvidenceRoot?
 
     var copyText: String? {
         let lines = commands.compactMap(\.shellText)
@@ -96,6 +97,7 @@ struct VerificationRun: Identifiable, Sendable {
         let logPath: String?
         let log: String
         let problem: String?
+        var evidence: VerificationEvidence? = nil
     }
 
     let plan: VerificationPlan
@@ -109,6 +111,14 @@ struct VerificationRun: Identifiable, Sendable {
     let stopReason: String?
 
     var id: UUID { plan.id }
+    func currency(_ current: Snapshot) -> String {
+        guard start.complete, end.complete, current.complete, start.revision != nil,
+            end.revision != nil, current.revision != nil, start.digest != nil, end.digest != nil,
+            current.digest != nil else { return "Revision or checkout inputs unverified" }
+        if start != end || end != current { return "Stale checkout inputs" }
+        return current.changeState == "clean" ? "Current clean checkout" : "Current local changes"
+    }
+
     var stale: Bool { start.complete && end.complete && start != end }
     var failed: Bool { invocations.contains { $0.exitCode != 0 } }
     var summary: String {
@@ -158,12 +168,16 @@ struct VerificationRunner: Sendable {
     }
 
     func prepare(context: ReviewContext, catalog: VerificationCatalog?, source: VerificationSource?,
-        checks: [(String, VerificationRecipe.Check)], journeys: [VerificationRecipe.Journey]) throws -> VerificationPlan
+        checks: [(String, VerificationRecipe.Check)], journeys: [VerificationRecipe.Journey],
+        evidenceDirectory: String = "") throws -> VerificationPlan
     {
         guard let checkout = context.checkout, !checks.isEmpty else { throw WorkspaceError.stale }
         let commands = try checks.map { try command($0.0, check: $0.1, checkout: checkout) }
+        let evidenceRoot = evidenceDirectory.isEmpty ? nil
+            : try VerificationEvidenceRoot(checkout: checkout, relative: evidenceDirectory)
         return VerificationPlan(context: context, checkout: checkout, source: source, profile: catalog?.profile,
-            commands: commands, journeys: journeys)
+            commands: commands, journeys: journeys,
+            evidenceRoot: evidenceRoot)
     }
 
     private func command(_ name: String, check: VerificationRecipe.Check, checkout: ReviewCheckout) throws
@@ -216,6 +230,8 @@ struct VerificationRunner: Sendable {
         ]
         var invocations: [VerificationRun.Invocation] = []
         var stopReason: String?
+        var remainingBytes = VerificationEvidence.runByteLimit
+        var remainingTests = 2_000
         for (index, reviewed) in plan.commands.enumerated() {
             if cancellation.requested {
                 stopReason = "The run was cancelled before the remaining commands could start."
@@ -226,8 +242,14 @@ struct VerificationRunner: Sendable {
                 break
             }
             let childEnvironment = TerminalLaunch.checkoutEnvironment(environment, directory: reviewed.directory)
-            let invocation = VerificationProcess.run(reviewed, environment: childEnvironment, cancellation: cancellation,
+            let before = plan.evidenceRoot.map { VerificationEvidence.inventory($0, capture: false) }
+            var invocation = VerificationProcess.run(reviewed, environment: childEnvironment, cancellation: cancellation,
                 in: run, filename: "check-\(index + 1).log")
+            if let root = plan.evidenceRoot, let before {
+                invocation.evidence = VerificationEvidence(before: before,
+                    after: VerificationEvidence.inventory(root, capture: true), invocation: invocation,
+                    cancelled: cancellation.requested, remainingBytes: &remainingBytes, remainingTests: &remainingTests)
+            }
             invocations.append(invocation)
             if let problem = invocation.problem { gaps.append("\(reviewed.name): \(problem)") }
         }

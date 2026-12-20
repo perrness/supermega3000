@@ -57,6 +57,7 @@ struct GitHubPullRequest: Identifiable, Sendable {
     let reviewDecision: String?
     let checkState: String?
     var unavailableSignals: Set<Signal> = []
+    var checkCommit: String? = nil
 
     var url: URL {
         URL(string: "https://github.com/\(repository.slug)/pull/\(number)")!
@@ -103,7 +104,7 @@ struct GitHubPullRequestClient: Sendable {
         repository { nameWithOwner owner { id } }
         headRepository { nameWithOwner }
         headRefName updatedAt totalCommentsCount reviewDecision
-        commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+        commits(last: 1) { nodes { commit { oid statusCheckRollup { state } } } }
         """
     private typealias Signal = GitHubPullRequest.Signal
 
@@ -120,6 +121,7 @@ struct GitHubPullRequestClient: Sendable {
         struct Node: Decodable {
             struct Commit: Decodable {
                 struct Rollup: Decodable { let state: String? }
+                let oid: String?
                 let statusCheckRollup: Rollup?
             }
             let commit: Commit?
@@ -153,6 +155,7 @@ struct GitHubPullRequestClient: Sendable {
                 let number, number > 0, let title, !title.isEmpty,
                 let state, let isDraft, let headRefName, !headRefName.isEmpty, let updatedAt
             else { return nil }
+            let commit = commits?.nodes.flatMap { nodes in nodes.count == 1 ? nodes[0]?.commit : nil }
             return GitHubPullRequest(
                 id: id, number: number, title: title, state: state, isDraft: isDraft,
                 repository: slug, headRepository: signals.contains(.head) ? nil
@@ -161,8 +164,11 @@ struct GitHubPullRequestClient: Sendable {
                 comments: signals.contains(.comments) ? nil : totalCommentsCount.flatMap { $0 >= 0 ? $0 : nil },
                 reviewDecision: signals.contains(.review) ? nil : reviewDecision,
                 checkState: signals.contains(.checks) ? nil
-                    : commits?.nodes?.compactMap { $0 }.first?.commit?.statusCheckRollup?.state,
-                unavailableSignals: signals)
+                    : commit?.statusCheckRollup?.state,
+                unavailableSignals: signals,
+                checkCommit: signals.contains(.checks) ? nil : commit?.oid.flatMap {
+                    $0.wholeMatch(of: /[a-fA-F0-9]{40}/) != nil ? $0.lowercased() : nil
+                })
         }
     }
 
@@ -208,7 +214,8 @@ struct GitHubPullRequestClient: Sendable {
                 case [.key("reviewDecision")]: return (index, .suppress(.review))
                 case [.key("headRepository")], [.key("headRepository"), .key("nameWithOwner")]:
                     return (index, .suppress(.head))
-                case [.key("commits"), .key("nodes"), .index(0), .key("commit"), .key("statusCheckRollup")],
+                case [.key("commits"), .key("nodes"), .index(0), .key("commit"), .key("oid")],
+                    [.key("commits"), .key("nodes"), .index(0), .key("commit"), .key("statusCheckRollup")],
                     [.key("commits"), .key("nodes"), .index(0), .key("commit"), .key("statusCheckRollup"), .key("state")]:
                     return (index, .suppress(.checks))
                 case [], [.key("id")], [.key("number")], [.key("title")], [.key("state")], [.key("isDraft")],

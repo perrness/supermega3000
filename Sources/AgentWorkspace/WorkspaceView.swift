@@ -275,7 +275,8 @@ struct WorkspaceView: View {
                     VerificationView(controller: verification, context: context, current: {
                         terminal.reviewContext == context && terminal.connectionID == connection
                             && inspector == .verification && !reviewing
-                    }, chat: terminal.skillChat, close: { inspector = nil })
+                    }, chat: terminal.skillChat, pullRequests: pullRequests,
+                        agent: terminal.selected.map { terminal.paneActivity($0).reading }, close: { inspector = nil })
                     .id(connection)
                     .id(context)
                 } else {

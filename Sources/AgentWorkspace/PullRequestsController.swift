@@ -27,6 +27,19 @@ struct PullRequestCheckout: Sendable {
 @MainActor
 @Observable
 final class PullRequestsController {
+    struct CheckSnapshot: Identifiable {
+        let id: String
+        let number: UInt64
+        let account: PullRequestViewer
+        let scope: PullRequestScope
+        let session: UUID
+        let baseRepository: GitHubRepository
+        let headRepository: GitHubRepository
+        let commit: String
+        let status: String
+        let observed: Date
+    }
+
     struct Link: Identifiable {
         let id: String
         let request: GitHubPullRequest?
@@ -45,6 +58,8 @@ final class PullRequestsController {
     private let defaults: UserDefaults
     private let list: @Sendable (PullRequestScope, PullRequestFilter, String?) async throws -> PullRequestPage
     private let lookup: @Sendable (PullRequestScope, [String], String) async throws -> PullRequestLookup
+    private let now: @MainActor () -> Date
+    @ObservationIgnored private var feedChecks: [String: (request: GitHubPullRequest, observed: Date)] = [:]
     private var feedToken: UUID?
     private var linkToken: UUID?
     @ObservationIgnored private var linkTask: Task<PullRequestLookup, any Error>?
@@ -54,6 +69,8 @@ final class PullRequestsController {
     private var linkedIDs: [String] = []
     private var linkRecords: [String: GitHubPullRequest] = [:]
     private var checkout: PullRequestCheckout?
+    private var checkAccount: PullRequestViewer?
+    private var checkCache: [CheckSnapshot] = []
 
     private(set) var visible = false
     private(set) var sessionID: UUID?
@@ -71,11 +88,13 @@ final class PullRequestsController {
         list: @escaping @Sendable (PullRequestScope, PullRequestFilter, String?) async throws -> PullRequestPage =
             GitHubPullRequestClient().list,
         lookup: @escaping @Sendable (PullRequestScope, [String], String) async throws -> PullRequestLookup =
-            GitHubPullRequestClient().lookup
+            GitHubPullRequestClient().lookup,
+        now: @escaping @MainActor () -> Date = { Date() }
     ) {
         self.defaults = defaults
         self.list = list
         self.lookup = lookup
+        self.now = now
         scope = PullRequestScope(rawValue: defaults.string(forKey: Self.scopeKey) ?? "") ?? .personal
     }
 
@@ -138,6 +157,7 @@ final class PullRequestsController {
     func updateCheckout(_ checkout: PullRequestCheckout?, session: UUID) {
         guard visible, sessionID == session, !Task.isCancelled else { return }
         self.checkout = checkout
+        cacheFeedChecks(feedChecks.values.compactMap { checkout?.matches($0.request) == true ? $0.request.id : nil })
     }
 
     func suggests(_ request: GitHubPullRequest) -> Bool {
@@ -150,6 +170,7 @@ final class PullRequestsController {
         else { return }
         linkedIDs.append(id)
         linkRecords[id] = row
+        cacheFeedChecks([id])
         defaults.set(linkedIDs, forKey: key)
     }
 
@@ -157,6 +178,7 @@ final class PullRequestsController {
         guard visible, sessionID == session, let key = linkKey, linkedIDs.contains(id) else { return }
         linkedIDs.removeAll { $0 == id }
         linkRecords[id] = nil
+        checkCache.removeAll { $0.session == session && $0.id == id }
         if linkedIDs.isEmpty {
             defaults.removeObject(forKey: key)
             cancelLinkLookup()
@@ -194,7 +216,11 @@ final class PullRequestsController {
             guard page.viewer.valid, page.nextCursor.map({ !cursors.contains($0) && $0 != cursor }) ?? true else {
                 throw PullRequestError.invalid
             }
+            let observed = now()
+            for row in page.rows { feedChecks[row.id] = (row, observed) }
             let firstPage = viewer == nil
+            if checkAccount?.id != page.viewer.id { checkCache.removeAll() }
+            checkAccount = page.viewer
             viewer = page.viewer
             var known = Set(rows.map(\.id))
             rows.append(contentsOf: page.rows.filter { known.insert($0.id).inserted })
@@ -206,10 +232,12 @@ final class PullRequestsController {
             if let cursor = page.nextCursor { cursors.insert(cursor) }
             if firstPage { readLinks() }
             for row in page.rows where linkedIDs.contains(row.id) { linkRecords[row.id] = row }
+            cacheChecks(page.rows.filter { linkedIDs.contains($0.id) || checkout?.matches($0) == true }, at: observed)
             feedToken = nil
             await resolveLinks()
         } catch {
             guard feedToken == token, !Task.isCancelled else { return }
+            if error as? PullRequestError == .accountChanged { clearCheckAccount() }
             resetFeed()
             checkout = nil
             self.error = error as? PullRequestError ?? .request
@@ -238,12 +266,15 @@ final class PullRequestsController {
                 guard linkToken == token, !Task.isCancelled else { return }
                 guard response.viewer.id == expectedViewer.id else { throw PullRequestError.accountChanged }
                 let currentIDs = Set(linkedIDs)
-                for row in response.rows where currentIDs.contains(row.id) && ids.contains(row.id) {
+                let verified = response.rows.filter { currentIDs.contains($0.id) && ids.contains($0.id) }
+                cacheChecks(verified, at: now())
+                for row in verified {
                     linkRecords[row.id] = row
                 }
             } catch {
                 guard linkToken == token, !Task.isCancelled else { return }
                 if error as? PullRequestError == .accountChanged {
+                    clearCheckAccount()
                     resetFeed()
                     checkout = nil
                     self.error = .accountChanged
@@ -252,6 +283,46 @@ final class PullRequestsController {
                 linkError = true
             }
         }
+    }
+
+    func checks(session: UUID, repository: GitHubRepository, revision: String) -> [CheckSnapshot] {
+        guard let checkAccount, session == sessionID else { return [] }
+        return checkCache.filter {
+            $0.account.id == checkAccount.id && $0.scope == scope && $0.session == session
+                && $0.headRepository.slug.lowercased() == repository.slug.lowercased()
+                && $0.commit == revision.lowercased()
+        }
+    }
+
+    private func cacheFeedChecks(_ ids: [String]) {
+        for id in ids {
+            guard let record = feedChecks[id] else { continue }
+            cacheChecks([record.request], at: record.observed)
+        }
+    }
+
+    private func cacheChecks(_ requests: [GitHubPullRequest], at observed: Date) {
+        guard let viewer, let sessionID else { return }
+        for request in requests {
+            let sameRequest: (CheckSnapshot) -> Bool = {
+                $0.id == request.id && $0.session == sessionID && $0.scope == self.scope && $0.account.id == viewer.id
+            }
+            if checkCache.contains(where: { sameRequest($0) && $0.observed > observed }) { continue }
+            checkCache.removeAll(where: sameRequest)
+            guard let commit = request.checkCommit, let status = request.checkState,
+                ["EXPECTED", "ERROR", "FAILURE", "PENDING", "SUCCESS"].contains(status),
+                let headRepository = request.headRepository
+            else { continue }
+            checkCache.append(.init(id: request.id, number: request.number, account: viewer, scope: scope,
+                session: sessionID, baseRepository: request.repository, headRepository: headRepository,
+                commit: commit, status: status, observed: observed))
+        }
+        if checkCache.count > 64 { checkCache.removeFirst(checkCache.count - 64) }
+    }
+
+    private func clearCheckAccount() {
+        checkAccount = nil
+        checkCache.removeAll()
     }
 
     private func cancelLinkLookup() {
@@ -272,12 +343,14 @@ final class PullRequestsController {
         }
         let linked = Set(linkedIDs)
         for row in rows where linked.contains(row.id) { linkRecords[row.id] = row }
+        cacheFeedChecks(linkedIDs)
     }
 
     private func resetFeed() {
         feedToken = nil
         viewer = nil
         rows = []
+        feedChecks = [:]
         cursors = []
         cursor = nil
         pageCount = 0

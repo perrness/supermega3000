@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+           xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report.xsd"
+           name="example.CalculatorTest" time="0.018" tests="4" errors="1" skipped="1" failures="1">
+  <properties><property name="example" value="disposable Maven Surefire fixture"/></properties>
+  <testcase name="calculate(String)[1]" classname="example.CalculatorTest" time="0.005"/>
+  <testcase name="calculate(String)[2]" classname="example.CalculatorTest" time="0.004">
+    <failure message="expected: 2 but was: 3" type="AssertionFailedError"><![CDATA[first line
+second line]]></failure>
+  </testcase>
+  <testcase name="opensFile" classname="example.CalculatorTest" time="0.009">
+    <error message="missing file" type="IOException"/>
+  </testcase>
+  <testcase name="needsDatabase" classname="example.CalculatorTest" time="0">
+    <skipped message="disabled for this environment"/>
+  </testcase>
+  <system-out>private fixture output</system-out>
+</testsuite>

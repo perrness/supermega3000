@@ -1,3 +1,4 @@
+import AVFoundation
 import Darwin
 import Foundation
 import Testing
@@ -503,5 +504,200 @@ struct VerificationTests {
         try Data().write(to: ignored.appendingPathComponent("go"))
         try await Task.sleep(for: .seconds(1))
         #expect(!FileManager.default.fileExists(atPath: marker.path))
+    }
+}
+
+struct JUnitTests {
+    @Test func capturesFreshMavenReportAfterFailureAndKeepsItOffline() async throws {
+        let fixture = try VerificationFixture()
+        let folder = fixture.git.repository.appendingPathComponent("ignored/surefire-reports")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let resource = try #require(Bundle.module.resourceURL)
+        let xml = resource.appendingPathComponent("Verification/TEST-example.CalculatorTest.xml")
+        let plan = try fixture.runner.prepare(context: fixture.context, catalog: nil, source: nil, checks: [
+            ("Maven check", .init(argv: [
+                "/bin/sh", "-c", #"/bin/cat "$1" > ignored/surefire-reports/TEST-example.xml; exit 1"#, "fixture",
+                xml.path,
+            ], cwd: ".")),
+        ], journeys: [], evidenceDirectory: "ignored/surefire-reports")
+        let run = try await fixture.runner.run(plan, cancellation: VerificationCancellation())
+        #expect(run.invocations.first?.exitCode == 1)
+        let evidence = try #require(run.invocations.first?.evidence)
+        #expect(!evidence.uncertain)
+        try FileManager.default.removeItem(at: folder)
+        let parsed = try #require(evidence.reports.first?.parsed)
+        let suite = try #require(parsed.suites.first)
+        #expect(suite.names == ["example.CalculatorTest"])
+        #expect(suite.duration == 0.018)
+        #expect(suite.tests.map(\.identity.name) == [
+            "calculate(String)[1]", "calculate(String)[2]", "opensFile", "needsDatabase",
+        ])
+        #expect(suite.tests.map(\.outcome) == [.passed, .failed, .error, .skipped])
+        #expect(suite.tests[1].duration == 0.004)
+        #expect(suite.tests[1].detail.contains("second line"))
+        #expect(suite.tests[2].detail.contains("missing file"))
+        #expect(!run.evidenceSummary.contains("missing file"))
+        #expect(!run.evidenceSummary.contains(fixture.git.root.path))
+        #expect(!run.evidenceSummary.contains("TEST-example.xml"))
+
+        let checkout = try #require(fixture.context.checkout)
+        let git = ReviewGit(store: fixture.store)
+        #expect(run.currency(.init(try git.read(checkout))) == "Current clean checkout")
+        try Data("modified".utf8).write(to: fixture.git.repository.appendingPathComponent("tracked"))
+        let refreshed = await VerificationRevisionCheck.read(checkout, git: git, includeInputs: true)
+        #expect(run.currency(try #require(refreshed.snapshot)) == "Stale checkout inputs")
+        #expect(run.currency(.init(nil)) == "Revision or checkout inputs unverified")
+    }
+
+    @Test func detectsOldTouchedPartialMissingAndDuplicateReports() async throws {
+        let fixture = try VerificationFixture()
+        let folder = fixture.git.repository.appendingPathComponent("ignored/reports")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let skipped = #"<testsuite name="example" tests="1" skipped="1"><testcase name="skip[1]" classname="C"><skipped/></testcase></testsuite>"#
+        try Data(skipped.utf8).write(to: folder.appendingPathComponent("old.xml"))
+        try Data(skipped.utf8).write(to: folder.appendingPathComponent("disappears.xml"))
+        let runPlan = try fixture.runner.prepare(context: fixture.context, catalog: nil, source: nil, checks: [
+            ("mixed", .init(argv: ["/bin/sh", "-c", """
+                /usr/bin/touch ignored/reports/old.xml
+                /bin/rm ignored/reports/disappears.xml
+                /usr/bin/printf '%s' '<testsuite name="broken">' > ignored/reports/truncated.xml
+                /usr/bin/printf '%s' '<testsuite name="partial" tests="2"><testcase name="only"/></testsuite>' > ignored/reports/count.xml
+                /usr/bin/printf '%s' '<testsuite name="dupe"><testcase name="duplicate"/><testcase name="duplicate"/></testsuite>' > ignored/reports/duplicates.xml
+                """], cwd: ".")),
+        ], journeys: [], evidenceDirectory: "ignored/reports")
+        let run = try await fixture.runner.run(runPlan, cancellation: VerificationCancellation())
+        let evidence = try #require(run.invocations.first?.evidence)
+        #expect(evidence.uncertain)
+        #expect(evidence.issues.contains("old.xml · Old or unchanged report"))
+        #expect(evidence.issues.contains("disappears.xml · Report disappeared"))
+        #expect(evidence.issues.contains("truncated.xml · Malformed or unsupported JUnit report"))
+        #expect(evidence.issues.contains("count.xml · Empty or incomplete report"))
+        #expect(evidence.ambiguous.map(\.name) == ["duplicate"])
+        let parsed = try VerificationJUnit(Data(skipped.utf8))
+        #expect(!parsed.incomplete)
+        #expect(parsed.suites.first?.tests.first?.outcome == .skipped)
+    }
+
+    @Test func inventoryOnlyMarksLimitsWhenExceeded() throws {
+        let fixture = try VerificationFixture()
+        let checkout = try #require(fixture.context.checkout)
+        let folder = fixture.git.repository.appendingPathComponent("ignored/reports")
+        let nested = folder.appendingPathComponent("nested")
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        let root = try VerificationEvidenceRoot(checkout: checkout, relative: "ignored/reports")
+        let xml = Data(#"<testsuite name="suite"><testcase name="case"/></testsuite>"#.utf8)
+        for index in 1...32 { try xml.write(to: nested.appendingPathComponent("report-\(index).xml")) }
+        #expect(!VerificationEvidence.inventory(root, capture: false).partial)
+        let additionalReport = nested.appendingPathComponent("report-33.xml")
+        try xml.write(to: additionalReport)
+        #expect(VerificationEvidence.inventory(root, capture: true).partial)
+        try FileManager.default.removeItem(at: additionalReport)
+        // The nested directory counts as one of the 512 visited entries.
+        for index in 1...479 { try Data().write(to: folder.appendingPathComponent("other-\(index).txt")) }
+        #expect(!VerificationEvidence.inventory(root, capture: true).partial)
+        try Data().write(to: folder.appendingPathComponent("other-480.txt"))
+        #expect(VerificationEvidence.inventory(root, capture: true).partial)
+    }
+
+    @Test func rejectsUnsafeRootsImportsAndActiveXML() async throws {
+        let fixture = try VerificationFixture()
+        let checkout = try #require(fixture.context.checkout)
+        let file = fixture.git.root.appendingPathComponent("outside.txt")
+        try Data("outside".utf8).write(to: file)
+        let link = fixture.git.repository.appendingPathComponent("linked")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: fixture.git.root)
+        #expect(throws: (any Error).self) { try VerificationEvidenceRoot(checkout: checkout, relative: "../") }
+        #expect(throws: (any Error).self) { try VerificationEvidenceRoot(checkout: checkout, relative: ".git") }
+        #expect(throws: (any Error).self) { try VerificationEvidenceRoot(checkout: checkout, relative: "linked") }
+        #expect(throws: (any Error).self) {
+            try VerificationEvidenceFile(importing: link.appendingPathComponent("outside.txt"))
+        }
+        let external = #"< !DOCTYPE testsuite SYSTEM "https://example.invalid/never"><testsuite name="suite"/>"#
+            .replacingOccurrences(of: "< !", with: "<!")
+        let entity = #"< !DOCTYPE testsuite [<!ENTITY local SYSTEM "file:///etc/passwd">]><testsuite name="&local;"/>"#
+            .replacingOccurrences(of: "< !", with: "<!")
+        for xml in [external, entity] {
+            #expect(throws: (any Error).self) { try VerificationJUnit(Data(xml.utf8)) }
+        }
+        #expect(throws: (any Error).self) {
+            try VerificationJUnit(Data(repeating: 32, count: VerificationJUnit.byteLimit + 1))
+        }
+        let unsupported = try VerificationJUnit(Data("""
+            <testsuite name="suite"><testcase name="not run" status="notrun"/>
+              <testcase name="unexpected"><system-out><failure/></system-out></testcase></testsuite>
+            """.utf8))
+        #expect(unsupported.incomplete)
+        #expect(unsupported.suites.first?.tests.map(\.outcome) == [.unknown, .unknown])
+
+        let folder = fixture.git.repository.appendingPathComponent("ignored/reports")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let plan = try fixture.runner.prepare(context: fixture.context, catalog: nil, source: nil,
+            checks: [("missing", .init(argv: ["/usr/bin/true"], cwd: "."))], journeys: [],
+            evidenceDirectory: "ignored/reports")
+        try FileManager.default.removeItem(at: folder)
+        try FileManager.default.createSymbolicLink(at: folder, withDestinationURL: fixture.git.root)
+        let run = try await fixture.runner.run(plan, cancellation: VerificationCancellation())
+        #expect(run.invocations.first?.evidence?.uncertain == true)
+        #expect(run.invocations.first?.evidence?.reports.isEmpty == true)
+    }
+}
+
+struct VerificationVideoTests {
+    @Test func videoPreviewRejectsPlaylistsAndForbidsExternalMedia() async throws {
+        let playlist = Data("#EXTM3U\n#EXTINF:1,\nhttps://example.invalid/video.ts\n".utf8)
+        #expect(await VerificationVideo.thumbnail(playlist) == nil)
+        #expect(VerificationVideo.containerExtension(Data([0, 0, 0, 40] + Array("ftypmp42".utf8))) == nil)
+
+        // A reference movie can contain a movie declaration and a URL without local media.
+        func box(_ type: String, _ payload: Data) -> Data {
+            var size = UInt32(payload.count + 8).bigEndian
+            return withUnsafeBytes(of: &size) { Data($0) } + Data(type.utf8) + payload
+        }
+        let remote = Data("https://example.invalid/clip.mov\0".utf8)
+        let reference = box("rdrf", Data([0, 0, 0, 0]) + Data("url ".utf8)
+            + Data([0, 0, 0, UInt8(remote.count)]) + remote)
+        let movie = box("ftyp", Data("qt  ".utf8) + Data(repeating: 0, count: 4))
+            + box("moov", box("rmra", box("rmda", reference)))
+        #expect(VerificationVideo.containerExtension(movie) == nil)
+        #expect(await VerificationVideo.thumbnail(movie) == nil)
+
+        let local = URL(fileURLWithPath: "/private/tmp/unavailable-verification-movie.mov")
+        #expect(VerificationVideo.asset(local).referenceRestrictions == .forbidAll)
+    }
+
+    @Test func producesAFrameFromASelfContainedMP4() async throws {
+        let fixture = try GitFixture()
+        let destination = fixture.root.appendingPathComponent("sample.mp4")
+        let writer = try AVAssetWriter(outputURL: destination, fileType: .mp4)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: 32,
+            AVVideoHeightKey: 32,
+        ])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: 32,
+            kCVPixelBufferHeightKey as String: 32,
+        ])
+        try #require(writer.canAdd(input))
+        writer.add(input)
+        try #require(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+        var buffer: CVPixelBuffer?
+        let pool = try #require(adaptor.pixelBufferPool)
+        try #require(CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &buffer) == kCVReturnSuccess)
+        let frame = try #require(buffer)
+        try #require(CVPixelBufferLockBaseAddress(frame, []) == kCVReturnSuccess)
+        if let base = CVPixelBufferGetBaseAddress(frame) { memset(base, 0, CVPixelBufferGetDataSize(frame)) }
+        CVPixelBufferUnlockBaseAddress(frame, [])
+        try #require(adaptor.append(frame, withPresentationTime: .zero))
+        writer.endSession(atSourceTime: CMTime(value: 1, timescale: 30))
+        input.markAsFinished()
+        await writer.finishWriting()
+        try #require(writer.status == .completed)
+        let bytes = try Data(contentsOf: destination)
+        #expect(VerificationVideo.containerExtension(bytes) == "mp4")
+        let thumbnail = try #require(await VerificationVideo.thumbnail(bytes))
+        #expect(thumbnail.width == 32 && thumbnail.height == 32)
     }
 }

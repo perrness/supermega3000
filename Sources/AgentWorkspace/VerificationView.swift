@@ -11,6 +11,7 @@ final class VerificationController {
     private var active: [DirectoryID: ActiveRun] = [:]
     private(set) var completed: [ReviewContext: VerificationRun] = [:]
     private(set) var errors: [ReviewContext: String] = [:]
+    private(set) var imports: [ReviewContext: VerificationImports] = [:]
     private var quitting = false
     let runner: VerificationRunner
 
@@ -42,6 +43,17 @@ final class VerificationController {
         active[directory] = ActiveRun(id: plan.id, cancellation: token, task: task)
         await task.value
     }
+
+    func addImport(_ file: VerificationEvidenceFile, slot: VerificationImports.Slot, context: ReviewContext) {
+        imports[context, default: VerificationImports()].set(file, slot: slot)
+        let byteLimit = VerificationEvidenceFile.sizeLimit * 3
+        while imports.count > 4 || imports.values.reduce(0, { $0 + $1.byteCount }) > byteLimit {
+            guard let discarded = imports.keys.first(where: { $0 != context }) else { break }
+            imports.removeValue(forKey: discarded)
+        }
+    }
+
+    func clearImports(context: ReviewContext) { imports[context] = nil }
 
     func cancel(_ id: UUID) {
         active.values.first { $0.id == id }?.cancellation.cancel()
@@ -89,6 +101,8 @@ struct VerificationView: View {
     let context: ReviewContext
     let current: @MainActor () -> Bool
     let chat: ReviewChat?
+    let pullRequests: PullRequestsController
+    let agent: AgentReading?
     let close: () -> Void
 
     @State private var catalog: VerificationCatalog?
@@ -100,6 +114,7 @@ struct VerificationView: View {
     @State private var refresh = UUID()
     @State private var manualArguments = ""
     @State private var manualDirectory = "."
+    @State private var evidenceDirectory = ""
     @State private var preparing = false
     @State private var preview: VerificationPlan?
     @State private var investigation: Investigation?
@@ -124,6 +139,8 @@ struct VerificationView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     if let checkout = context.checkout {
                         Text(verbatim: checkout.path).font(.caption).textSelection(.enabled)
+                        TextField("JUnit evidence subfolder (optional, checkout-relative)", text: $evidenceDirectory)
+                            .disabled(preparing)
                         if loading {
                             ProgressView("Loading verification recipes…").controlSize(.small)
                         } else if let catalog {
@@ -147,6 +164,9 @@ struct VerificationView: View {
                         Divider()
                         result(run)
                     }
+                    Divider()
+                    VerificationEvidenceSources(controller: controller, context: context, current: current,
+                        pullRequests: pullRequests, agent: agent)
                 }.padding().frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -259,7 +279,8 @@ struct VerificationView: View {
 
     private func result(_ run: VerificationRun) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(verbatim: run.summary).font(.headline)
+            Text("Observed local run").font(.headline)
+            Text(verbatim: run.summary).font(.subheadline)
             Text(verbatim: run.attempts).font(.caption)
             if let reason = run.stopReason { Text(verbatim: reason).font(.caption).foregroundStyle(.secondary) }
             Text(verbatim: run.id.uuidString).font(.caption.monospaced()).textSelection(.enabled)
@@ -271,6 +292,11 @@ struct VerificationView: View {
                     if let problem = invocation.problem { Text(verbatim: problem).foregroundStyle(.secondary) }
                     if let path = invocation.logPath { Text(verbatim: path).font(.caption).textSelection(.enabled) }
                     Text(verbatim: invocation.log).font(.caption.monospaced()).textSelection(.enabled)
+                    if let evidence = invocation.evidence {
+                        VerificationObservedReports(evidence: evidence)
+                    } else {
+                        Text("JUnit evidence uncertain. No report folder selected.").font(.caption)
+                    }
                 } label: {
                     let status = invocation.exitCode.map { "exit \($0)" } ?? "exit unavailable"
                     Text(verbatim: "\(invocation.command.name) · \(status)")
@@ -281,6 +307,10 @@ struct VerificationView: View {
             }
             ForEach(run.gaps, id: \.self) { Text(verbatim: $0).font(.caption).foregroundStyle(.secondary) }
             HStack {
+                Button("Copy Run Summary") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(run.evidenceSummary, forType: .string)
+                }
                 Button("Review Retry") {
                     let source = run.plan.source.flatMap { previous in catalog?.sources.first { $0.id == previous.id } }
                     if let source {
@@ -371,12 +401,13 @@ struct VerificationView: View {
         let runner = controller.runner
         let catalog = self.catalog
         let context = self.context
+        let evidenceDirectory = self.evidenceDirectory
         Task {
             defer { preparing = false }
             do {
                 let plan = try await Task.detached(priority: .utility) {
                     try runner.prepare(context: context, catalog: catalog, source: source, checks: commands,
-                        journeys: journeys)
+                        journeys: journeys, evidenceDirectory: evidenceDirectory)
                 }.value
                 if current() { preview = plan }
             } catch {
@@ -428,6 +459,11 @@ private struct VerificationPreview: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(verbatim: plan.source.map { "Source: " + encoded($0.path) } ?? "Source: Manual entry")
                         .textSelection(.enabled)
+                    if let root = plan.evidenceRoot {
+                        Text(verbatim: "JUnit evidence folder: " + encoded(root.path)).textSelection(.enabled)
+                    } else {
+                        Text("No JUnit evidence folder selected.")
+                    }
                     if let recipe = plan.source?.recipe { VerificationSetup(recipe: recipe) }
                     ForEach(plan.journeys) { journey in
                         VStack(alignment: .leading, spacing: 4) {
