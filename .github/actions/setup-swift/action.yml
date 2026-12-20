@@ -1,0 +1,25 @@
+name: Set up Swift
+description: Select Xcode 26.6 and install the macOS test dependencies
+
+runs:
+  using: composite
+  steps:
+    - name: Select Xcode 26.6
+      shell: bash
+      run: |
+        developer_dir=/Applications/Xcode_26.6.app/Contents/Developer
+        if [[ ! -d "$developer_dir" ]]; then
+          printf 'Required Xcode developer directory is missing: %s\n' "$developer_dir" >&2
+          exit 1
+        fi
+        printf 'DEVELOPER_DIR=%s\n' "$developer_dir" >> "$GITHUB_ENV"
+    - name: Log toolchain versions
+      shell: bash
+      run: |
+        xcode-select -p
+        xcodebuild -version
+        swift --version
+        sw_vers
+    - name: Install tmux
+      shell: bash
+      run: command -v tmux >/dev/null || brew install tmux

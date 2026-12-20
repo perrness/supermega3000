@@ -38,12 +38,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BUMP: ${{ inputs.bump }}
         run: python3 Support/plan-release.py --bump "$BUMP" --sha "$GITHUB_SHA" --notes "$RUNNER_TEMP/release-notes.md"
-      - name: Install tmux
-        run: command -v tmux >/dev/null || brew install tmux
-      - name: Test
-        run: |
-          make test TEST_OPTIONS='--no-parallel --force-resolved-versions'
-          python3 Support/test-release-plan.py
+      - uses: ./.github/actions/setup-swift
+      - name: Verify
+        run: make verify
       - name: Build universal macOS app
         env:
           VERSION: ${{ steps.plan.outputs.version }}

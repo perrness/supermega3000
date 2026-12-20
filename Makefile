@@ -12,7 +12,7 @@ TEST_FLAGS += -Xswiftc -Xfrontend -Xswiftc -disable-cross-import-overlays
 endif
 endif
 
-.PHONY: app run test release
+.PHONY: app run test verify release
 app:
 	swift build --disable-keychain --product AgentWorkspace
 	mkdir -p "$(APP)/MacOS" "$(APP)/Resources"
@@ -36,6 +36,10 @@ run: app
 
 test:
 	swift test --disable-keychain --disable-xctest $(TEST_FLAGS) $(TEST_OPTIONS)
+
+verify:
+	$(MAKE) test TEST_OPTIONS='--no-parallel --force-resolved-versions'
+	python3 Support/test-release-plan.py
 
 release:
 	/bin/bash Support/package-release.sh "$(VERSION)"
