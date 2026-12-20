@@ -10,10 +10,11 @@ struct ReviewView: View {
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.workspacePalette) private var palette
-    @ViewState private var compactCheckoutPicker = false
+    @State private var comparing = false
     @ViewState private var details = false
     @ViewState private var finding = false
     @State private var guiding = false
+    @State private var sideBySide = false
     @State private var guideLanding: ReviewController.GuideLanding?
     @State private var guideFileNavigation: UUID?
     @AppStorage("reviewWrapLines") private var wrap = true
@@ -25,30 +26,10 @@ struct ReviewView: View {
         VStack(spacing: 0) {
             if controller.context == context {
                 GeometryReader { space in
-                    header(compact: space.size.width < 420)
+                    header(choices, compact: space.size.width < 620)
                 }
                 .frame(height: 44)
                 Divider()
-                if context.sessionID != nil, !choices.alternatives.isEmpty || controller.usingSessionWorktree {
-                    sessionCheckoutPicker(choices)
-                    Divider()
-                }
-                if !controller.comparisons.isEmpty {
-                    ReviewComparisonPicker(controller: controller).id(controller.visit)
-                    Divider()
-                }
-                if controller.canRequestGuide || controller.guideRequest != nil || guiding {
-                    HStack {
-                        Picker("Review mode", selection: $guiding) {
-                            Text("All Files").tag(false)
-                            Text("Guide").tag(true)
-                        }
-                        .pickerStyle(.segmented).labelsHidden().fixedSize()
-                        Spacer()
-                    }
-                    .controlSize(.small).padding(.horizontal, 12).padding(.vertical, 5)
-                    Divider()
-                }
                 if let error = controller.error {
                     HStack {
                         ReviewWarning(error)
@@ -83,6 +64,7 @@ struct ReviewView: View {
         .task(id: context) {
             finding = false
             guiding = false
+            sideBySide = false
             guideLanding = nil
             guideFileNavigation = nil
             await controller.open(context) { isCurrent in
@@ -135,16 +117,8 @@ struct ReviewView: View {
             .accessibilityValue(Text(verbatim: selectedLabel))
             .help(selectedLabel)
             if controller.usingSessionWorktree, controller.stale != nil {
-                Group {
-                    if compactCheckoutPicker {
-                        Image(systemName: "exclamationmark.circle")
-                            .accessibilityLabel("Unavailable")
-                            .help("Unavailable")
-                    } else {
-                        Label("Unavailable", systemImage: "exclamationmark.circle")
-                    }
-                }
-                .font(.caption).foregroundStyle(.secondary).fixedSize()
+                Label("Unavailable", systemImage: "exclamationmark.circle")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize()
             }
             Spacer(minLength: 0)
             if controller.usingSessionWorktree {
@@ -157,39 +131,64 @@ struct ReviewView: View {
         }
         .disabled(controller.busy)
         .padding(.horizontal, 12).padding(.vertical, 5)
-        .onGeometryChange(for: Bool.self) { $0.size.width < 420 } action: { compact in
-            compactCheckoutPicker = compact
-        }
-        .background(palette.accent.opacity(0.055))
     }
 
-    private func header(compact: Bool) -> some View {
+    private func header(_ choices: SessionReviewChoices, compact: Bool) -> some View {
         let comparison = controller.selectedComparison
         let browser = controller.browser
         let visit = controller.visit
         let request = browser.loadRequest
+        let snapshot = comparison?.snapshot
+        let branch = snapshot.map { ReviewFile.display($0.target.branch ?? "Detached HEAD") } ?? "Working tree"
+        let canChooseCheckout = context.sessionID != nil && (!choices.alternatives.isEmpty || controller.usingSessionWorktree)
+        let hasGuide = controller.canRequestGuide || controller.guideRequest != nil || guiding
         return HStack(spacing: compact ? 5 : 10) {
-            if let comparison, comparison.problem == nil, let snapshot = comparison.snapshot {
-                let branch = ReviewFile.display(snapshot.target.branch ?? "Detached HEAD")
+            if snapshot != nil || canChooseCheckout || comparison?.problem != nil {
                 Button {
                     details.toggle()
                 } label: {
-                    HStack(spacing: 5) {
-                        if !compact { Image(systemName: "arrow.triangle.branch") }
+                    Label {
                         Text(verbatim: branch).font(.callout.monospaced().weight(.medium))
                             .lineLimit(1).truncationMode(.middle)
-                        Image(systemName: "chevron.down").font(.caption2)
+                    } icon: {
+                        Image(systemName: comparison?.problem == nil ? "arrow.triangle.branch" : "exclamationmark.circle")
                     }
-                    .padding(.horizontal, 8).padding(.vertical, 4)
-                    .background(palette.accent.opacity(0.11), in: RoundedRectangle(cornerRadius: 6))
+                    .modifier(ReviewHeaderLabel(compact: compact))
                 }
-                .buttonStyle(.plain)
-                .help("\(ReviewFile.display(comparison.id)) · Show checkout details")
+                .foregroundStyle(comparison?.problem == nil ? palette.accent : .orange)
+                .accessibilityLabel("Review checkout")
+                .accessibilityValue(branch)
+                .help(branch + " · Review checkout")
                 .popover(isPresented: $details) {
-                    ReviewLocation(snapshot: snapshot, checked: comparison.checked).padding().frame(width: 400)
+                    VStack(alignment: .leading, spacing: 8) {
+                        if canChooseCheckout { sessionCheckoutPicker(choices) }
+                        if let snapshot, comparison?.problem == nil {
+                            ReviewLocation(snapshot: snapshot, checked: comparison?.checked).padding(12)
+                        } else if let problem = comparison?.problem ?? controller.stale {
+                            ReviewWarning(problem).padding(12)
+                        }
+                    }
+                    .frame(width: 400)
                 }
-            } else {
-                Text("Working tree").font(.headline).lineLimit(1)
+            }
+            if !controller.comparisons.isEmpty {
+                Button(comparison?.branchRequest == nil ? "Local Changes" : "Branch Review",
+                    systemImage: "arrow.left.arrow.right") { comparing.toggle() }
+                    .accessibilityLabel("Review comparison")
+                    .accessibilityValue(comparison?.branchRequest == nil ? "Local Changes" : "Branch Review")
+                    .modifier(ReviewHeaderLabel(compact: compact))
+                    .help(comparison?.branchRequest == nil ? "Review comparison · Local Changes" : "Review comparison · Branch Review")
+                    .popover(isPresented: $comparing) {
+                        ReviewComparisonPicker(controller: controller).id(visit).frame(width: 360)
+                    }
+            }
+            if hasGuide {
+                Button(guiding ? "All Files" : "Guide", systemImage: guiding ? "list.bullet" : "map") {
+                    guiding.toggle()
+                }
+                .modifier(ReviewHeaderLabel(compact: compact))
+                .foregroundStyle(guiding ? palette.accent : Color.primary)
+                .help(guiding ? "All Files" : "Guide")
             }
             Spacer(minLength: 0)
             if let index = browser.index {
@@ -199,7 +198,8 @@ struct ReviewView: View {
                     Button("Previous file", systemImage: "chevron.left") { controller.browser.step(-1) }
                         .workspaceShortcut(ContextShortcut.previousFile)
                         .disabled(index == 0).help("Previous file (⌥⌘↑)")
-                    Text("\(index + 1) / \(browser.matches.count)").font(.caption.monospacedDigit()).fixedSize()
+                    Text("\(index + 1) / \(browser.matches.count)")
+                        .font(.caption.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.75)
                     Button("Next file", systemImage: "chevron.right") { controller.browser.step(1) }
                         .workspaceShortcut(ContextShortcut.nextFile)
                         .disabled(index + 1 == browser.matches.count).help("Next file (⌥⌘↓)")
@@ -212,11 +212,13 @@ struct ReviewView: View {
                         || (!viewed && browser.selection.map { !controller.canMarkViewed($0) } == true))
                     .help("\(action) (⇧⌘↩)")
                 }
-                Divider().frame(height: 16)
+                if !compact { Divider().frame(height: 16) }
                 Button("Wrap lines", systemImage: "return") { wrap.toggle() }
                     .foregroundStyle(wrap ? palette.accent : Color.secondary)
                     .workspaceShortcut(ContextShortcut.wrap)
-                    .help(wrap ? "Turn off line wrapping (⌥Z)" : "Wrap long lines (⌥Z)")
+                    .help(sideBySide
+                        ? "Set wrapping for unified diff and source (⌥Z). Side by Side wraps both columns."
+                        : wrap ? "Turn off line wrapping (⌥Z)" : "Wrap long lines (⌥Z)")
                     .accessibilityValue(wrap ? "On" : "Off")
                 Button("Find in diff", systemImage: "magnifyingglass") { finding.toggle() }
                     .workspaceShortcut(ContextShortcut.find).help("Find in displayed lines (⌘F)")
@@ -269,7 +271,7 @@ struct ReviewView: View {
         if !browser.matches.isEmpty {
             ReviewDiffView(controller: controller, visit: visit,
                 chat: chat?.sessionID == context.sessionID ? chat : nil, task: task, wrap: wrap,
-                finding: $finding, guideLanding: guideLanding, guideFileNavigation: guideFileNavigation)
+                finding: $finding, sideBySide: $sideBySide, guideLanding: guideLanding, guideFileNavigation: guideFileNavigation)
                 .id(visit)
         } else if controller.busy {
             ProgressView("Reading changes…").controlSize(.small)
@@ -370,10 +372,18 @@ private struct ReviewLocation: View {
     }
 }
 
+struct ReviewHeaderLabel: ViewModifier {
+    let compact: Bool
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if compact { content.labelStyle(.iconOnly) }
+        else { content.labelStyle(.titleAndIcon) }
+    }
+}
+
 private struct ReviewComparisonPicker: View {
     let controller: ReviewController
     @State private var checkoutPath: String?
-    @State private var pickingBase = false
     @State private var baseRefs: [Data]?
     @State private var baseProblem: String?
     @State private var clearingCheckpoints = false
@@ -383,123 +393,104 @@ private struct ReviewComparisonPicker: View {
             let checkout = comparison.checkout
             let request = comparison.branchRequest
             let visit = controller.visit
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 8) {
-                    if controller.comparisons.count > 1 {
-                        Picker("Comparison checkout", selection: Binding(
-                            get: { comparison.id }, set: { checkoutPath = $0 }
-                        )) {
-                            ForEach(controller.comparisons) { item in
-                                Text(verbatim: controller.label(for: item.checkout)).tag(item.id)
-                            }
-                        }
-                        .labelsHidden().frame(maxWidth: 150)
-                    }
-                    Button(request == nil ? "Local Changes" : "Branch Review", systemImage: "chevron.down") {
-                        checkoutPath = comparison.id
-                        baseRefs = nil
-                        baseProblem = nil
-                        pickingBase.toggle()
-                    }
-                    .accessibilityLabel("Review comparison")
-                    .accessibilityValue(request == nil ? "Local Changes" : "Branch Review")
-                    .popover(isPresented: $pickingBase) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Button("Local Changes") { choose(nil, checkout: checkout, visit: visit) }
-                                .disabled(request == nil)
-                            Divider()
-                            Text("Branch Review base").font(.headline)
-                            if let baseRefs {
-                                if baseRefs.isEmpty {
-                                    Text("No local base refs are available.").foregroundStyle(.secondary)
-                                } else {
-                                    ScrollView {
-                                        LazyVStack(alignment: .leading, spacing: 4) {
-                                            ForEach(baseRefs, id: \.self) { ref in
-                                                let option = ReviewBranchRequest(
-                                                    ref: ref, includeWorkingTree: request?.includeWorkingTree ?? false)
-                                                Button {
-                                                    choose(option, checkout: checkout, visit: visit)
-                                                } label: {
-                                                    Text(verbatim: ReviewFile.display(option.name)).font(.caption.monospaced())
-                                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                                }
-                                                .buttonStyle(.borderless)
-                                                .disabled(request == option)
-                                            }
-                                        }
-                                    }
-                                    .frame(maxHeight: 260)
-                                }
-                            } else if let baseProblem {
-                                Text(verbatim: baseProblem).foregroundStyle(.orange)
-                            } else {
-                                ProgressView("Reading local refs…").controlSize(.small)
-                            }
-                        }
-                        .padding().frame(width: 340)
-                        .task(id: checkout) {
-                            do {
-                                let refs = try await controller.baseRefs(for: checkout)
-                                if !Task.isCancelled { baseRefs = refs }
-                            } catch {
-                                if !Task.isCancelled { baseProblem = error.localizedDescription }
-                            }
+            VStack(alignment: .leading, spacing: 8) {
+                if controller.comparisons.count > 1 {
+                    Picker("Comparison checkout", selection: Binding(
+                        get: { comparison.id }, set: { checkoutPath = $0 }
+                    )) {
+                        ForEach(controller.comparisons) { item in
+                            Text(verbatim: controller.label(for: item.checkout)).tag(item.id)
                         }
                     }
-                    if let request {
-                        Toggle("Include working tree", isOn: Binding(
-                            get: { request.includeWorkingTree },
-                            set: { value in
-                                var updated = request
-                                updated.includeWorkingTree = value
-                                choose(updated, checkout: checkout, visit: visit)
-                            }))
-                    }
-                    Spacer(minLength: 0)
+                }
+                HStack {
+                    Button("Local Changes") { choose(nil, checkout: checkout, visit: visit) }
+                        .disabled(request == nil || controller.busy)
+                    Spacer()
                     Menu("Review options", systemImage: "ellipsis.circle") {
                         Button("Clear all local review checkpoints…", role: .destructive) { clearingCheckpoints = true }
                     }
                     .labelStyle(.iconOnly).menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                     .help("Review options")
+                    .disabled(controller.busy)
                     .confirmationDialog("Clear all local review checkpoints?", isPresented: $clearingCheckpoints) {
                         Button("Clear Checkpoints", role: .destructive) { controller.clearCheckpoints() }
                     } message: {
                         Text("This clears viewed marks and saved versions for every checkout and session.")
                     }
                 }
-                .disabled(controller.busy)
+                Divider()
+                Text("Branch Review base").font(.headline)
                 if let request {
                     Text(verbatim: "Base · " + ReviewFile.display(request.name))
                         .lineLimit(1).truncationMode(.middle)
                         .help(ReviewFile.display(request.name))
-                    if comparison.problem == nil, let branch = comparison.snapshot?.branch {
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 12) {
-                                Text(verbatim: "Merge base " + branch.mergeBase)
-                                Text(verbatim: "HEAD " + branch.head)
-                            }
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(verbatim: "Merge base " + branch.mergeBase)
-                                Text(verbatim: "HEAD " + branch.head)
+                    Toggle("Include working tree", isOn: Binding(
+                        get: { request.includeWorkingTree },
+                        set: { value in
+                            var updated = request
+                            updated.includeWorkingTree = value
+                            choose(updated, checkout: checkout, visit: visit)
+                        }))
+                    .disabled(controller.busy)
+                }
+                if let problem = comparison.problem {
+                    Text(verbatim: problem).foregroundStyle(.orange)
+                } else if let branch = comparison.snapshot?.branch {
+                    Text(verbatim: "Merge base " + branch.mergeBase + "\nHEAD " + branch.head)
+                        .font(.caption.monospaced()).textSelection(.enabled)
+                    Text(branch.explanation).foregroundStyle(.secondary)
+                }
+                if let baseRefs {
+                    if baseRefs.isEmpty {
+                        Text("No local base refs are available.").foregroundStyle(.secondary)
+                    } else {
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 4) {
+                                ForEach(baseRefs, id: \.self) { ref in
+                                    let option = ReviewBranchRequest(
+                                        ref: ref, includeWorkingTree: request?.includeWorkingTree ?? false)
+                                    Button {
+                                        choose(option, checkout: checkout, visit: visit)
+                                    } label: {
+                                        Label {
+                                            Text(verbatim: ReviewFile.display(option.name)).font(.caption.monospaced())
+                                        } icon: {
+                                            Image(systemName: request == option ? "checkmark" : "arrow.triangle.branch")
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .disabled(request == option || controller.busy)
+                                }
                             }
                         }
-                        .font(.caption.monospaced()).textSelection(.enabled)
-                        Text(branch.explanation).foregroundStyle(.secondary)
-                    } else if let problem = comparison.problem {
-                        Text(verbatim: problem).foregroundStyle(.orange)
+                        .frame(maxHeight: 220)
                     }
+                } else if let baseProblem {
+                    Text(verbatim: baseProblem).foregroundStyle(.orange)
+                } else {
+                    ProgressView("Reading local refs…").controlSize(.small)
                 }
             }
             .font(.caption)
             .controlSize(.small)
-            .padding(.horizontal, 12).padding(.vertical, 5)
+            .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .task(id: checkout) {
+                baseRefs = nil
+                baseProblem = nil
+                do {
+                    let refs = try await controller.baseRefs(for: checkout)
+                    if !Task.isCancelled { baseRefs = refs }
+                } catch {
+                    if !Task.isCancelled { baseProblem = error.localizedDescription }
+                }
+            }
         }
     }
 
     private func choose(_ request: ReviewBranchRequest?, checkout: ReviewCheckout, visit: UUID) {
-        pickingBase = false
         Task { await controller.chooseComparison(request, at: checkout, visit: visit) }
     }
 }

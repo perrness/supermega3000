@@ -12,6 +12,7 @@ enum ReviewStructure: Sendable {
     struct Location: Sendable {
         let lines: ClosedRange<Int>
         let landing: Int
+        var preview: String? = nil
     }
 
     struct Change: Sendable {
@@ -24,6 +25,7 @@ enum ReviewStructure: Sendable {
         let kind: Kind
         let renamed: Bool
         let changes: [Change]
+        let omittedChanges: Int
         let moves: [Change]
     }
 
@@ -150,13 +152,20 @@ enum ReviewStructure: Sendable {
             kind = before == nil ? .added : .deleted
         }
 
+        let rangeLimit = 300
         var ranges: [Change] = []
+        var omittedChanges = 0
+        var hunks = 0
         var old: ClosedRange<Int>?
         var new: ClosedRange<Int>?
         func finishRange() {
             guard old != nil || new != nil else { return }
-            ranges.append(Change(before: old.map { Location(lines: $0, landing: $0.lowerBound) },
-                after: new.map { Location(lines: $0, landing: $0.lowerBound) }))
+            if ranges.count < rangeLimit {
+                ranges.append(Change(before: old.map { Location(lines: $0, landing: $0.lowerBound) },
+                    after: new.map { Location(lines: $0, landing: $0.lowerBound) }))
+            } else {
+                omittedChanges += 1
+            }
             old = nil
             new = nil
         }
@@ -164,11 +173,16 @@ enum ReviewStructure: Sendable {
             if index.isMultiple(of: 256) { try Task.checkCancellation() }
             if row.sign == "-", let line = row.old { old = (old?.lowerBound ?? line)...line }
             if row.sign == "+", let line = row.new { new = (new?.lowerBound ?? line)...line }
-            if !row.isCode, row.text.hasPrefix("@@") { finishRange() }
+            let hunkHeader = !row.isCode && row.text.hasPrefix("@@")
+            if hunkHeader { hunks += 1 }
+            if row.sign == " " || hunkHeader { finishRange() }
         }
         finishRange()
-        guard ranges.count <= 300, moves.count <= 300 else { return .unavailable("The structural range limit was exceeded.") }
-        return .summary(Summary(kind: kind, renamed: file.oldName != nil, changes: ranges, moves: moves))
+        guard hunks <= rangeLimit, moves.count <= rangeLimit else {
+            return .unavailable("The structural range limit was exceeded.")
+        }
+        return .summary(Summary(kind: kind, renamed: file.oldName != nil,
+            changes: ranges, omittedChanges: omittedChanges, moves: moves))
     }
 
     private static func moved(_ before: ReviewMethodParser.Parsed, _ after: ReviewMethodParser.Parsed,
@@ -207,7 +221,7 @@ enum ReviewStructure: Sendable {
         func location(_ method: ReviewSource.Method, changes: IndexSet) -> Location? {
             guard let line = changes.integerGreaterThanOrEqualTo(method.lines.lowerBound),
                 method.lines.contains(line) else { return nil }
-            return Location(lines: method.lines, landing: line)
+            return Location(lines: method.lines, landing: line, preview: method.preview)
         }
         return pairs.compactMap { pair in
             guard inverted.contains(pair.old) else { return nil }

@@ -19,6 +19,7 @@ struct ReviewSource: Sendable {
         let bytes: Range<Int>
         let lines: ClosedRange<Int>
         let syntaxStart: Int?
+        let preview: String
         var id: Range<Int> { bytes }
     }
 
@@ -34,6 +35,25 @@ struct ReviewSource: Sendable {
             let range = offset..<method.lines.upperBound
             return ReviewPatch.Display(sourceSide: display.sourceSide, lines: Array(display.lines[range]),
                 hunks: display.hunks.filter { range.contains($0) }.map { $0 - offset })
+        }
+
+        var firstChangeOutsideMethods: Int? {
+            var outside = changed
+            for method in methods {
+                outside.remove(integersIn: method.lines.lowerBound..<(method.lines.upperBound + 1))
+            }
+            return outside.first
+        }
+
+        func snippet(in lines: ClosedRange<Int>) -> String? {
+            let samples = lines.prefix(3).compactMap(snippet(at:))
+            guard !samples.isEmpty else { return nil }
+            return samples.joined(separator: "\n") + (lines.count > samples.count ? " …" : "")
+        }
+
+        func snippet(at line: Int) -> String? {
+            guard display.lines.indices.contains(line - 1) else { return nil }
+            return ReviewSource.preview(display.lines[line - 1].displayText)
         }
 
         func change(in method: Method) -> Int {
@@ -52,6 +72,13 @@ struct ReviewSource: Sendable {
         ReviewPatch.Display(sourceSide: .after, lines: lines.enumerated().map { index, bytes in
             .init(old: nil, new: index + 1, text: lineText(bytes), sign: " ")
         }, hunks: [])
+    }
+
+    fileprivate static func preview(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return "Blank line" }
+        let prefix = trimmed.prefix(160)
+        return prefix.count == trimmed.count ? trimmed : String(prefix) + "…"
     }
 
     private static func lineText(_ bytes: Data) -> String {
@@ -265,7 +292,8 @@ enum ReviewMethodParser {
                     label = kind.contains("constructor") ? "constructor" : kind.replacingOccurrences(of: "_declaration", with: "")
                 }
                 methods.append(.init(name: label, bytes: start..<end, lines: line(start)...line(end - 1),
-                    syntaxStart: syntaxStart))
+                    syntaxStart: syntaxStart, preview: ReviewSource.preview(
+                        String(decoding: data[start..<min(end, start + 400)], as: UTF8.self))))
             }
             if ts_tree_cursor_goto_first_child(&cursor) {
                 depth += 1

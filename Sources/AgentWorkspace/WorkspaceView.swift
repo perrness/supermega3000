@@ -73,8 +73,7 @@ struct WorkspaceView: View {
     @ViewState private var librarySelections: [Selection: LibrarySelection] = [:]
     @ViewState private var reviewing = false
     @ViewState private var showReviewSession = true
-    @ViewState private var columns = NavigationSplitViewVisibility.automatic
-    @ViewState private var reviewColumns = NavigationSplitViewVisibility.all
+    @ViewState private var columns = NavigationSplitViewVisibility.all
     @ViewState private var showGit = false
     @AppStorage("observeAgentCommands") private var observeAgentCommands = true
     @ViewState private var github = GitHubIssues()
@@ -160,7 +159,7 @@ struct WorkspaceView: View {
     }
 
     private var navigationSplit: some View {
-        NavigationSplitView(columnVisibility: reviewing ? $reviewColumns : $columns) {
+        NavigationSplitView(columnVisibility: $columns) {
             Group {
                 if reviewing, terminal.reviewContext.checkout != nil {
                     ReviewFileSidebar(controller: reviews, catalog: terminal.catalog)
@@ -211,6 +210,16 @@ struct WorkspaceView: View {
                 toolbarWidth = width
             }
             .toolbar {
+                ToolbarItem(placement: .navigation) {
+                    let name = reviewing ? "Changed Files" : "Sidebar"
+                    let action = columns == .detailOnly ? "Show " + name : "Hide " + name
+                    Button(action, systemImage: "sidebar.left") {
+                        withAnimation { columns = columns == .detailOnly ? .all : .detailOnly }
+                    }
+                    .labelStyle(.iconOnly)
+                    .help(action)
+                    .disabled(!acceptsInput)
+                }
                 ToolbarItemGroup {
                     if !reviewing, let session = terminal.selected {
                         sessionControls(session).disabled(!acceptsInput)
@@ -227,7 +236,7 @@ struct WorkspaceView: View {
     private var workspace: some View {
         navigationSplit
         .background { palette.base.ignoresSafeArea() }
-        .toolbar(removing: acceptsInput ? nil : .sidebarToggle)
+        .toolbar(removing: .sidebarToggle)
         .toolbarBackground(palette.banner, for: .windowToolbar)
         .toolbarBackground(.visible, for: .windowToolbar)
         .overlay { WorkspaceEffects().ignoresSafeArea() }

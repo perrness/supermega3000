@@ -654,7 +654,9 @@ in use, Review opens the last verified checkout the session used, if
 available. If several other checkouts are in use, Review opens the
 launched checkout.
 
-Use **Review checkout** to choose any verified checkout of the session’s
+The top-left sidebar button toggles the changed-files list in Review and the
+sessions and issues sidebar elsewhere. Your visibility choice follows you
+between views. Use **Review checkout** to choose any verified checkout of the session’s
 repository, including detached worktrees. The menu shows the branch, full
 path and any verified session activity. Your choice stays in place for
 the visit. **Back to Launch** restores the original comparison. The picker
@@ -735,19 +737,25 @@ after 30 days, and removes expired entries on the next write. Use **Review
 options → Clear all local review checkpoints** to delete saved versions
 and reset progress.
 
-Use **Before** or **After** to read one verified version of the selected change
-with original line numbers and change markers. **Affected Methods** lists
-changed Java, Kotlin and C# methods and constructors by side. Click a method
-to jump to its change in the diff, or choose **Focus** to read its complete
-source. **Diff** returns to the review with its full-context setting and
-viewed marks intact. If source cannot be verified or a side is absent, Review
-shows the diff. If method parsing is unavailable, you can still read eligible
-source or use the diff.
+**Diff** shows unified changes by default. **Side by Side** aligns deleted and
+added lines in each edit block and displays nearby context and original line
+numbers on both sides. Both columns wrap to stay visible. Selecting a paired
+row includes both changed lines in patch order. Find targets the individual
+matching line.
+
+Use the source menu to read verified **Before** or **After** code for the
+selected change. **Affected Methods** shows changed Java, Kotlin and C#
+methods and constructors by side, with source previews. Choose a labeled
+line range to jump to the change or **Focus** to read the complete method.
+**Diff** and **Side by Side** return to the comparison with its full-context
+setting and viewed marks intact. If source cannot be verified or a side is
+absent, Review shows the diff.
 
 Open **Structural Changes** for a syntax-aware summary of the selected Java,
 Kotlin, or C# file. The summary labels formatting-only candidates and lists
 unambiguous reordered declaration candidates when it can trace them to changed
-lines on both sides. Select a line range to jump to the raw diff. Parse failures,
+lines on both sides. Changed source snippets also show edits outside methods.
+Select a labeled line range to jump to the corresponding diff. Parse failures,
 unsupported syntax, and analysis limits leave the raw diff available. The
 raw diff remains the reference for assessing behavior. Review totals, copied
 source, and viewed marks come from the existing comparison.
