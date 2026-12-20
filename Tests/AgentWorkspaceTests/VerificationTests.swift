@@ -162,7 +162,8 @@ struct VerificationTests {
         #expect(result.startedAt <= invocation.startedAt && invocation.endedAt <= result.endedAt)
         let log = try #require(invocation.logPath)
         #expect(try Data(contentsOf: URL(fileURLWithPath: log)) == Data(invocation.log.utf8))
-        #expect(try #require(fileInfo(log)).st_mode & 0o777 == 0o600)
+        let logInfo = try #require(try fileInfo(log))
+        #expect(logInfo.st_mode & 0o777 == 0o600)
 
         let failurePlan = try fixture.plan(["/bin/sh", "-c", "printf failure >&2; exit 7"])
         let failure = try await fixture.runner.run(failurePlan, cancellation: VerificationCancellation())
@@ -456,7 +457,8 @@ struct VerificationTests {
         #expect(run.gaps.contains { $0.contains("truncated") })
         #expect(run.gaps.contains { $0.contains("Journey outcomes are unverified") })
         let logPath = try #require(invocation.logPath)
-        #expect(try #require(fileInfo(logPath)).st_size == 256 * 1024)
+        let logInfo = try #require(try fileInfo(logPath))
+        #expect(logInfo.st_size == 256 * 1024)
     }
 
     @Test func expectedNonzeroExitRemainsACommandStatusAndJourneyOutcomeIsUnknown() async throws {
