@@ -54,6 +54,7 @@ struct WorkspaceView: View {
         }
 
         var writes: Bool { endpoint == .implement }
+        var activatesAudit: Bool { finding == nil && improvement == nil && handoff == nil }
 
         func compose(_ extra: String) -> String {
             if let improvement, let endpoint {
@@ -99,7 +100,7 @@ struct WorkspaceView: View {
                 body += " Additional user context within the stated endpoint and scope: " + ReviewPrompt.quote(extra)
             }
             if let selection = launch.selection {
-                return selection.render(request: body, readOnly: true)
+                return selection.render(request: body, readOnly: !activatesAudit)
             }
             return "Use the \(skill) skill. If it is unavailable, report that and stop. " + body
         }
@@ -643,7 +644,7 @@ struct WorkspaceView: View {
     }
 
     private func activateAuditPrompt(_ preview: AuditPrompt) {
-        if preview.finding == nil && preview.improvement == nil && preview.handoff == nil {
+        if preview.activatesAudit {
             projectHealth.activate(preview.request, focusedOn: preview.focusedID)
         }
     }

@@ -61,6 +61,94 @@ private struct AuditFixture {
 }
 
 struct ProjectAuditTests {
+    @Test func savedReportDestinationIsStableAndOutsideCheckout() throws {
+        let fixture = try AuditFixture()
+        let request = try fixture.request(id: "../../untrusted")
+        let url = try #require(request.reportURL)
+        let directory = try physicalPath(FileManager.default.temporaryDirectory.path)
+        #expect(url.deletingLastPathComponent().path == directory)
+        #expect(url.pathExtension == "json")
+        #expect(!containsPath(fixture.checkout.path, url.path))
+        #expect(!url.lastPathComponent.contains("untrusted"))
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        #expect(try fixture.request(id: request.id).reportURL != url)
+        #expect(request.instruction.contains(ReviewPrompt.quote(url.path)))
+        #expect(request.instruction.contains("mode 0600"))
+        #expect(request.instruction.contains("exclusively"))
+        #expect(request.instruction.contains("return only the JSON object in the terminal"))
+        #expect(request.reportURL == url)
+
+        let alias = fixture.gitFixture.root.appendingPathComponent("temp-alias")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: fixture.gitFixture.repository)
+        let unsafe = ProjectAuditRequest(scope: request.scope, checkout: request.checkout, temporaryDirectory: alias)
+        #expect(unsafe.reportURL == nil)
+        #expect(unsafe.instruction.contains("Do not write any files. Return only the JSON object in the terminal."))
+    }
+
+    @Test func savedReportReaderBoundsBytesAndRejectsLinks() throws {
+        let fixture = try AuditFixture()
+        let directory = URL(fileURLWithPath: try physicalPath(fixture.gitFixture.root.path))
+        let url = directory.appendingPathComponent("audit.json")
+        #expect(throws: (any Error).self) { try ProjectAuditReportFile.read(url) }
+
+        let bytes = fixture.original + Data(repeating: 32, count: ProjectAudit.limit - fixture.original.count)
+        try bytes.write(to: url)
+        #expect(try ProjectAuditReportFile.read(url) == bytes)
+        let symlink = directory.appendingPathComponent("symlink.json")
+        try FileManager.default.createSymbolicLink(at: symlink, withDestinationURL: url)
+        #expect(throws: (any Error).self) { try ProjectAuditReportFile.read(symlink) }
+        let hardlink = directory.appendingPathComponent("hardlink.json")
+        try FileManager.default.linkItem(at: url, to: hardlink)
+        #expect(throws: (any Error).self) { try ProjectAuditReportFile.read(url) }
+        try FileManager.default.removeItem(at: hardlink)
+
+        try (bytes + Data([32])).write(to: url)
+        #expect(throws: (any Error).self) { try ProjectAuditReportFile.read(url) }
+        let other = directory.appendingPathComponent("audit.txt")
+        try fixture.original.write(to: other)
+        #expect(throws: (any Error).self) { try ProjectAuditReportFile.read(other) }
+    }
+
+    @MainActor @Test func savedReportImportsFullAndFocusedRequests() async throws {
+        let fixture = try AuditFixture()
+        let controller = ProjectHealthController(git: fixture.git)
+        controller.select(fixture.checkout)
+        let preparedFull = await controller.prepareActive(".", current: { true })
+        let full = try #require(preparedFull)
+        let fullTarget = ProjectAuditImportTarget(request: full, focused: false)
+        let directory = URL(fileURLWithPath: try physicalPath(fixture.gitFixture.root.path))
+        let url = directory.appendingPathComponent("report.json")
+        let report = try fixture.response(full)
+        try report.write(to: url)
+        let fullBytes = try ProjectAuditReportFile.read(url)
+        #expect(await controller.importReport(fullBytes, current: { fullTarget.matches(controller) }))
+        let finding = try #require(controller.result?.report.findings.first)
+        let before = controller.comparison?.findings.map(\.status)
+        let missing = directory.appendingPathComponent("missing.json")
+        #expect(throws: WorkspaceError("No saved report yet. Wait for the agent to finish, then try again, or choose a file.")) {
+            try ProjectAuditReportFile.read(missing, saved: true)
+        }
+        #expect(controller.comparison?.findings.map(\.status) == before)
+
+        let preparedFocused = await controller.prepare(".", current: { true })
+        let focused = try #require(preparedFocused)
+        #expect(controller.activate(focused, focusedOn: finding.id))
+        let target = ProjectAuditImportTarget(request: focused, focused: true)
+        #expect(!ProjectAuditImportTarget(request: focused, focused: false).matches(controller))
+        #expect(await !controller.importReport(fullBytes, focused: true, current: { target.matches(controller) }))
+        #expect(controller.followUpResult == nil)
+        try fixture.response(focused).write(to: url)
+        let focusedBytes = try ProjectAuditReportFile.read(url)
+        #expect(await controller.importReport(focusedBytes, focused: true, current: { target.matches(controller) }))
+        #expect(controller.followUpResult?.report.requestId == focused.id)
+        #expect(controller.result?.report.requestId == full.id)
+
+        let preparedReplacement = await controller.prepareActive(".", current: { true })
+        let replacement = try #require(preparedReplacement)
+        #expect(!target.matches(controller) && !fullTarget.matches(controller))
+        #expect(controller.request?.id == replacement.id)
+    }
+
     @Test(arguments: ["complete", "partial", "empty"])
     func producerReport(_ name: String) throws {
         let fixture = try AuditFixture(name)

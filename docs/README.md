@@ -67,8 +67,10 @@ worktree starts from a Git revision and leaves uncommitted edits behind.
    the whole checkout or enter a directory such as `services/billing`.
 2. Choose **Prepare Audit** (**⇧⌘Return**). Review the scope and revision,
    then submit the read-only `project-audit` request in your CLI.
-3. Copy the returned JSON object. In Project Health, choose **Import JSON**
-   (**⌃⌘I**), paste it and select **Import**.
+3. When the agent confirms it saved the report, choose **Import JSON**
+   (**⌃⌘I**) → **Import Saved Report**. Use **Choose JSON File…** for another
+   local report file, or paste a report returned in the terminal and select
+   **Import Pasted JSON**.
 4. Check coverage first. An empty report can still have uninspected areas.
    Open a citation to read the relevant source. **Investigate** prepares
    a read-only follow-up. **Dismiss…** saves a local reason. Use
@@ -187,10 +189,11 @@ check in Verification and compare its result with the original selection.
 
 ## Recheck later
 
-Use **Re-audit** on an improvement and paste its response into **Import
-Focused JSON**. For older work, open **Project Health → Audit History and
-Reminders**. Recheck a finding, a feature or the previous scope. Use
-**Link Observed Check** to compare a failing case with a later run.
+Use **Re-audit** on an improvement and load the saved report with **Import
+Focused JSON** → **Import Saved Report**. For older work, open **Project
+Health → Audit History and Reminders**. Recheck a finding, a feature or the
+previous scope. Use **Link Observed Check** to compare a failing case with a
+later run.
 
 An absent finding stays unknown until a complete recheck provides relevant
 coverage and you confirm the evidence in **Review Resolution**. Set a
