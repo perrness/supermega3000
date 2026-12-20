@@ -1,0 +1,10 @@
+name: Billing checks
+on:
+  pull_request:
+    paths: ['services/billing/**']
+jobs:
+  manifest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: test -s services/billing/README.md

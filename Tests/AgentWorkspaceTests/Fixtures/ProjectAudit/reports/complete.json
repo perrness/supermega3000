@@ -1,0 +1,161 @@
+{
+  "version": 1,
+  "requestId": "audit-complete",
+  "revision": "1111111111111111111111111111111111111111",
+  "scope": ".",
+  "areas": [
+    {
+      "area": "instructions",
+      "status": "established",
+      "summary": "Agent instructions identify the changed-code check.",
+      "evidence": [
+        {
+          "path": "AGENTS.md",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "area": "build-run",
+      "status": "established",
+      "summary": "The README names the CLI entry point.",
+      "evidence": [
+        {
+          "path": "README.md",
+          "line": 2
+        },
+        {
+          "path": "greet.py",
+          "line": 5
+        }
+      ]
+    },
+    {
+      "area": "package-boundaries",
+      "status": "not-applicable",
+      "summary": "The tool ships as one dependency-free module.",
+      "evidence": [
+        {
+          "path": "README.md",
+          "line": 4
+        }
+      ]
+    },
+    {
+      "area": "static-checks",
+      "status": "established",
+      "summary": "CI enforces Python syntax compilation.",
+      "evidence": [
+        {
+          "path": ".github/workflows/checks.yml",
+          "line": 8
+        }
+      ]
+    },
+    {
+      "area": "tests",
+      "status": "established",
+      "summary": "CI invokes the documented unit suite.",
+      "evidence": [
+        {
+          "path": ".github/workflows/checks.yml",
+          "line": 9
+        },
+        {
+          "path": "README.md",
+          "line": 3
+        }
+      ]
+    },
+    {
+      "area": "runtime-verification",
+      "status": "missing",
+      "summary": "The CI steps compile and test the module without invoking its documented CLI.",
+      "evidence": [
+        {
+          "path": "README.md",
+          "line": 2
+        },
+        {
+          "path": ".github/workflows/checks.yml",
+          "line": 9
+        }
+      ]
+    },
+    {
+      "area": "properties",
+      "status": "established",
+      "summary": "The unit tests check whitespace and the blank-name fallback.",
+      "evidence": [
+        {
+          "path": "test_greet.py",
+          "line": 8
+        },
+        {
+          "path": "test_greet.py",
+          "line": 9
+        }
+      ]
+    },
+    {
+      "area": "feature-coverage",
+      "status": "partial",
+      "summary": "The unit suite covers greeting output through the imported function.",
+      "evidence": [
+        {
+          "path": "test_greet.py",
+          "line": 7
+        }
+      ]
+    },
+    {
+      "area": "ci",
+      "status": "established",
+      "summary": "The check job runs on pushes and pull requests.",
+      "evidence": [
+        {
+          "path": ".github/workflows/checks.yml",
+          "line": 2
+        }
+      ]
+    },
+    {
+      "area": "recurring-workarounds",
+      "status": "not-applicable",
+      "summary": "The documented checks require no local setup.",
+      "evidence": [
+        {
+          "path": "README.md",
+          "line": 5
+        }
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "runtime-verification.cli-smoke-test",
+      "area": "runtime-verification",
+      "priority": "medium",
+      "evidence": [
+        {
+          "path": "greet.py",
+          "line": 5
+        },
+        {
+          "path": "test_greet.py",
+          "line": 3
+        },
+        {
+          "path": ".github/workflows/checks.yml",
+          "line": 9
+        }
+      ],
+      "impact": "The CI unit suite imports the greeting function and leaves CLI startup and printed output unchecked.",
+      "remedy": "Add a CLI smoke check to the existing CI job.",
+      "effort": "small",
+      "acceptanceCheck": "CI asserts that the CLI exits successfully and prints Hello, world."
+    }
+  ],
+  "gaps": [],
+  "truncated": false
+}

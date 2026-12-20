@@ -68,6 +68,8 @@ struct WorkspaceShortcutGuide: View {
             Row(.library, "Open Library and focus its search, or hide Library and return focus to the active terminal. From Review, open Library alongside the terminal."),
             Row("Run Skill", WorkspaceCommand.palette.hint,
                 "Search for Run Skill, then search by skill name and preview the prompt."),
+            Row("Analyze Project", WorkspaceCommand.palette.hint,
+                "Open Project Health. Use ⇧⌘Return to prepare an audit and ⌃⌘I to import the JSON report."),
             Row("Show or Hide Sidebar", "⌃⌘S", "Use the macOS View menu to toggle the sidebar."),
         ]),
         ("Terminal tabs", [

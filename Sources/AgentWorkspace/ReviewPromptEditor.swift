@@ -9,6 +9,7 @@ struct ReviewPromptEditor: View {
     var editorLabel = "Review prompt"
     var compose: (String) -> String = { $0 }
     var copyWhenStale = false
+    var showsComposedPrompt = false
     let insert: (String) -> Void
     let copy: (String) -> Void
 
@@ -26,10 +27,18 @@ struct ReviewPromptEditor: View {
             Text(verbatim: title).font(.headline)
             Text("Edit the prompt before inserting it. Submit it manually in your agent’s terminal.")
                 .foregroundStyle(.secondary)
+            if showsComposedPrompt {
+                ScrollView {
+                    Text(verbatim: prompt).font(.body.monospaced()).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(8)
+                }
+                .frame(height: 180).border(.quaternary).accessibilityLabel("Composed prompt")
+                Text("Additional instructions").font(.subheadline)
+            }
             TextEditor(text: $text)
                 .font(.body.monospaced()).focused($editing).disableAutocorrection(true)
                 .accessibilityLabel(editorLabel)
-                .frame(minHeight: 220)
+                .frame(minHeight: showsComposedPrompt ? 80 : 220)
                 .border(.quaternary)
             HStack {
                 if !printable {

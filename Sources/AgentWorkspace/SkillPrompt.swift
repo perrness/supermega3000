@@ -120,7 +120,9 @@ struct SkillLaunch: Identifiable {
             conflicts: snapshot.collisions[entry.id] ?? [])
     }
 
-    func insert(_ text: String, prompt: SkillPrompt, isLatest: @escaping @MainActor () -> Bool) async -> Bool {
+    func insert(_ text: String, prompt: SkillPrompt, revalidate: () async -> Bool = { true },
+        isLatest: @escaping @MainActor () -> Bool) async -> Bool
+    {
         guard prompt.isCompatible, prompt.provider == handoff.chat?.provider, prompt.checkout == checkout
         else { return false }
         let handoff = GuardedPromptHandoff(chat: handoff.chat) {
@@ -131,10 +133,12 @@ struct SkillLaunch: Identifiable {
         return await handoff.insert(text) {
             let reader = self.reader
             let checkout = self.checkout
-            return await Task.detached(priority: .utility) {
+            let currentSkill = await Task.detached(priority: .utility) {
                 guard (try? reader.read(prompt.entry)) != nil else { return false }
                 return prompt.isCurrent(in: reader.scan(checkout: checkout))
             }.value
+            guard currentSkill else { return false }
+            return await revalidate()
         }
     }
 }
