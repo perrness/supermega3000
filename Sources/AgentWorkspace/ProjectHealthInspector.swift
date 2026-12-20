@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ProjectHealthInspector: View {
     @Bindable var controller: ProjectHealthController
@@ -14,16 +15,13 @@ struct ProjectHealthInspector: View {
     let close: () -> Void
 
     @ViewState private var scope = ""
-    @ViewState private var importing = false
-    @ViewState private var importingFocused = false
+    @ViewState private var importTarget: ProjectAuditImportTarget?
     @ViewState private var improving = false
     @ViewState private var reservations = ProjectImprovementReservations.shared
     @ViewState private var releasing = false
-    @ViewState private var json = ""
     @ViewState private var dismissal: ProjectAudit.Finding?
     @ViewState private var reason = ""
     @FocusState private var scopeFocused: Bool
-    @FocusState private var jsonFocused: Bool
     @FocusState private var reasonFocused: Bool
 
     var body: some View {
@@ -41,19 +39,15 @@ struct ProjectHealthInspector: View {
                 HStack {
                     Button("Prepare Audit") { prepare() }
                         .keyboardShortcut(.return, modifiers: [.command, .shift])
-                    if controller.request != nil {
+                    if let request = controller.request {
                         Button("Import JSON") {
-                            json = ""
-                            importingFocused = false
-                            importing = true
+                            importTarget = ProjectAuditImportTarget(request: request, focused: false)
                         }
                             .keyboardShortcut("i", modifiers: [.control, .command])
                     }
-                    if controller.followUp != nil {
+                    if let followUp = controller.followUp {
                         Button("Import Focused JSON") {
-                            json = ""
-                            importingFocused = true
-                            importing = true
+                            importTarget = ProjectAuditImportTarget(request: followUp.request, focused: true)
                         }
                     }
                     if controller.result != nil {
@@ -101,12 +95,14 @@ struct ProjectHealthInspector: View {
         }
         .onChange(of: checkout.map(LibraryCheckout.init)) {
             scope = ""
-            importing = false
+            importTarget = nil
             dismissal = nil
             improving = false
             releasing = false
         }
-        .sheet(isPresented: $importing) { importSheet }
+        .sheet(item: $importTarget) { target in
+            ProjectAuditImportSheet(target: target, presented: $importTarget, controller: controller, isCurrent: isCurrent)
+        }
         .sheet(item: $dismissal) { finding in
             VStack(alignment: .leading, spacing: 12) {
                 Text("Dismiss Finding").font(.headline)
@@ -141,26 +137,6 @@ struct ProjectHealthInspector: View {
             }
             .padding(20).frame(minWidth: 560, minHeight: 300)
         }
-    }
-
-    private var importSheet: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(importingFocused ? "Import Focused Audit JSON" : "Import Project Audit JSON").font(.headline)
-            TextEditor(text: $json).font(.body.monospaced()).accessibilityLabel("Project Audit JSON")
-                .frame(height: 260).border(.quaternary).focused($jsonFocused)
-            HStack {
-                Spacer()
-                Button("Cancel") { importing = false }.keyboardShortcut(.cancelAction)
-                Button("Import") {
-                    let bytes = Data(json.utf8)
-                    importing = false
-                    json = ""
-                    let focused = importingFocused
-                    Task { _ = await controller.importReport(bytes, focused: focused, current: isCurrent) }
-                }.keyboardShortcut(.defaultAction).disabled(json.isEmpty)
-            }
-        }
-        .padding(20).frame(width: 560).task { jsonFocused = true }
     }
 
     private func prepare() {
@@ -293,6 +269,119 @@ struct ProjectHealthInspector: View {
                 Text(verbatim: citation.label).font(.callout.monospaced())
             }
             .buttonStyle(.link).disabled(!verified || controller.busy)
+        }
+    }
+}
+
+struct ProjectAuditImportTarget: Identifiable {
+    let id = UUID()
+    let request: ProjectAuditRequest
+    let focused: Bool
+
+    @MainActor
+    func matches(_ controller: ProjectHealthController) -> Bool {
+        let active = focused ? controller.followUp?.request : controller.request
+        return active?.id == request.id && active?.reportURL == request.reportURL
+    }
+}
+
+private struct ProjectAuditImportSheet: View {
+    let target: ProjectAuditImportTarget
+    @Binding var presented: ProjectAuditImportTarget?
+    let controller: ProjectHealthController
+    let isCurrent: () -> Bool
+
+    @ViewState private var json = ""
+    @ViewState private var picking = false
+    @ViewState private var importing = false
+    @ViewState private var error: String?
+    @FocusState private var jsonFocused: Bool
+
+    private var current: Bool { presented?.id == target.id && isCurrent() && target.matches(controller) }
+    private var canImport: Bool { current && !importing && !picking && !controller.busy }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(target.focused ? "Import Focused Audit JSON" : "Import Project Audit JSON").font(.headline)
+            if let url = target.request.reportURL {
+                Text(verbatim: url.path).font(.caption.monospaced()).textSelection(.enabled)
+            }
+            HStack {
+                if let url = target.request.reportURL {
+                    Button("Import Saved Report") { submit(file: url) }.buttonStyle(.borderedProminent)
+                }
+                Button("Choose JSON File…") { picking = true }
+                if importing { ProgressView().controlSize(.small) }
+            }
+            .disabled(!canImport)
+            Text("Or paste the report JSON")
+            TextEditor(text: $json).font(.body.monospaced()).accessibilityLabel("Project Audit JSON")
+                .frame(height: 260).border(.quaternary).focused($jsonFocused).disabled(importing || picking)
+            if !current {
+                Text("The active audit changed. Close this window and open Import JSON for the current audit.")
+                    .foregroundStyle(.red)
+            } else if let error {
+                Text(verbatim: error).foregroundStyle(.red).textSelection(.enabled)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel", action: close).keyboardShortcut(.cancelAction).disabled(picking)
+                Button("Import Pasted JSON") { submit() }.keyboardShortcut(.defaultAction)
+                    .disabled(!canImport || json.isEmpty)
+            }
+        }
+        .padding(20).frame(width: 560)
+        .interactiveDismissDisabled(importing || picking)
+        .task { jsonFocused = true }
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.json]) { result in
+            guard current else { return }
+            switch result {
+            case .success(let url):
+                picking = false
+                submit(file: url)
+            case .failure(let failure):
+                let failure = failure as NSError
+                if failure.domain != NSCocoaErrorDomain || failure.code != NSUserCancelledError {
+                    error = failure.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func close() {
+        if presented?.id == target.id { presented = nil }
+    }
+
+    private func submit(file: URL? = nil) {
+        guard canImport else { return }
+        importing = true
+        error = nil
+        let pasted = file == nil ? Data(json.utf8) : Data()
+        Task {
+            defer { importing = false }
+            do {
+                let bytes: Data
+                if let file {
+                    let saved = file == target.request.reportURL
+                    bytes = try await Task.detached(priority: .utility) { try ProjectAuditReportFile.read(file, saved: saved) }.value
+                } else {
+                    bytes = pasted
+                }
+                guard current else { return }
+                guard !controller.busy else {
+                    error = "Project Health is busy. Try importing again."
+                    return
+                }
+                let imported = await controller.importReport(bytes, focused: target.focused, current: { current })
+                guard current else { return }
+                if imported {
+                    close()
+                } else {
+                    error = controller.message ?? "The report could not be imported. Check the JSON and try again."
+                }
+            } catch {
+                if current { self.error = error.localizedDescription }
+            }
         }
     }
 }

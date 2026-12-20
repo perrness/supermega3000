@@ -45,7 +45,7 @@ struct LibraryCheatSheet: View {
             text: "Implement the issue using its acceptance criteria. Reuse this worktree. Verify each criterion, get independent review, and stop before committing.")),
         Topic(title: "Analyze a project", route: "\(menu) → Analyze Project", steps: [
             "Enter a repo-relative scope or leave it blank for the whole checkout. Use Prepare Audit (⇧⌘↩) and review the revision before submitting the read-only project-audit prompt.",
-            "Copy the agent’s JSON response. In Project Health, choose Import JSON (⌃⌘I), paste the response and select Import.",
+            "After the agent saves the report, choose Import JSON (⌃⌘I) and Import Saved Report. You can also choose a JSON file or paste the report JSON.",
             "Check the report’s coverage and open a citation. Prepare a fresh audit if the checkout changes before you act."
         ], example: Example(destination: "Analyze Project scope field", text: "Sources/AgentWorkspace")),
         Topic(title: "Implement an audit finding", route: "Project Health → Improve Project", steps: [
@@ -78,7 +78,7 @@ struct LibraryCheatSheet: View {
         ], example: Example(destination: "Expected behavior in Prevent Recurrence",
             text: "Publishing the same request twice must create only one post.")),
         Topic(title: "Recheck a finding", route: "Project Health → Audit History and Reminders", steps: [
-            "Choose Re-audit on an improvement or Recheck Finding in history. Paste the response into Import Focused JSON. For Recheck Scope or Recheck Previous Scope, use Import JSON.",
+            "Choose Re-audit on an improvement or Recheck Finding in history. Open Import Focused JSON and choose Import Saved Report. For Recheck Scope or Recheck Previous Scope, open Import JSON.",
             "Recheck Feature opens Verification. Choose a journey and use Run Relevant to preview its checks.",
             "Run a recipe journey with a captured JUnit case to use Link Observed Check. Confirm the result in Review Resolution after checking coverage.",
             "Reminders prompt you to start a new check. Schedule one from history if you want to revisit the finding."

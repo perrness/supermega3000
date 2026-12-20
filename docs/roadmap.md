@@ -43,7 +43,7 @@ In **Project Health**, open **Audit History and Reminders**. **Recheck
 Previous Scope** prepares an audit for the earlier verified checkout and
 scope. Expand a saved finding and use **Recheck Finding** to prepare a
 focused prompt for that ID. After copying or inserting the prompt,
-submit it in the terminal and use **Import Focused JSON** for the result.
+submit it in the terminal and use **Import Focused JSON** → **Import Saved Report**.
 When a complete, verified recheck omits a finding with established, cited
 coverage, use **Review Resolution** to inspect the coverage summary and
 citations. Confirm that they demonstrate resolution of that specific finding.

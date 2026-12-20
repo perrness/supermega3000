@@ -50,19 +50,38 @@ struct ProjectAuditRequest: Identifiable, Sendable {
     let id: String
     let scope: String
     let checkout: ProjectAuditCheckout
+    let reportURL: URL?
 
-    init(id: String = UUID().uuidString, scope: String, checkout: ProjectAuditCheckout) {
+    init(id: String = UUID().uuidString, scope: String, checkout: ProjectAuditCheckout,
+        temporaryDirectory: URL = FileManager.default.temporaryDirectory)
+    {
         self.id = id
         self.scope = scope
         self.checkout = checkout
+        if temporaryDirectory.isFileURL, let directory = try? physicalPath(temporaryDirectory.path),
+            !containsPath(checkout.checkout.path, directory) {
+            reportURL = URL(fileURLWithPath: directory, isDirectory: true)
+                .appendingPathComponent("project-audit-\(UUID().uuidString).json")
+        } else {
+            reportURL = nil
+        }
     }
 
     var instruction: String {
         let revision = checkout.revision.map { ReviewPrompt.quote($0) } ?? "null"
+        let delivery: String
+        if let reportURL {
+            delivery = "Write the report as the sole JSON object in \(ReviewPrompt.quote(reportURL.path)). "
+                + "This is the only permitted write. Verify the parent is the existing private temporary directory outside "
+                + "the checkout. Create the file exclusively with mode 0600. Do not overwrite any file or follow or create links. "
+                + "On success, confirm briefly in the terminal. If the path is unsafe or saving fails, return only the JSON object in the terminal."
+        } else {
+            delivery = "Do not write any files. Return only the JSON object in the terminal."
+        }
         return "Audit the selected working tree at \(ReviewPrompt.quote(checkout.checkout.path)) with repository-relative scope "
-            + "\(ReviewPrompt.quote(scope)). Keep the audit read-only. Do not edit files, change Git state, run checks, or upload anything. "
-            + "Return only a project-audit version 1 JSON object for requestId \(ReviewPrompt.quote(id)). "
-            + "The requested HEAD is \(revision). Verify the actual checkout revision before reporting."
+            + "\(ReviewPrompt.quote(scope)). Keep the checkout read-only. Do not edit the checkout, change Git state, run checks, or upload anything. "
+            + "Produce a project-audit version 1 JSON object for requestId \(ReviewPrompt.quote(id)). "
+            + "The requested HEAD is \(revision). Verify the actual checkout revision before reporting. " + delivery
     }
 
     enum Freshness: Equatable, Sendable {
@@ -102,6 +121,22 @@ struct ProjectAuditRequest: Identifiable, Sendable {
         }
         return ProjectAuditResult(report: report, evidence: evidence, evidenceCovered: covered,
             freshness: freshness == .verified && (report.revision == nil || !covered) ? .unverified : freshness)
+    }
+}
+
+enum ProjectAuditReportFile {
+    static func read(_ url: URL, saved: Bool = false) throws -> Data {
+        guard url.isFileURL, url.pathExtension.lowercased() == "json" else {
+            throw WorkspaceError("Choose a local JSON (.json) file.")
+        }
+        do {
+            return try WorkflowDirectory.readFile(url.path, name: "the audit JSON file", limit: ProjectAudit.limit)
+        } catch {
+            if saved, (try? fileInfo(url.path) == nil) == true {
+                throw WorkspaceError("No saved report yet. Wait for the agent to finish, then try again, or choose a file.")
+            }
+            throw error
+        }
     }
 }
 

@@ -2,9 +2,11 @@
 
 Analyze Project audits the selected repository checkout, including clean Git
 checkouts. It uses the installed `project-audit` skill in your CLI and accepts
-that skill’s v1 JSON report. The report stays in the window. Dismissal reasons
-are stored privately on this Mac for the verified main repository and audit
-scope. A change to a finding or its cited file contents makes it visible again.
+that skill’s v1 JSON report. The agent saves the report in this Mac’s temporary
+directory, and Project Health imports it for the active request. Dismissal
+reasons are stored privately on this Mac for the verified main repository and
+audit scope. A change to a finding or its cited file contents makes it visible
+again.
 
 ## Keyboard walkthrough
 
@@ -19,8 +21,11 @@ scope. A change to a finding or its cited file contents makes it visible again.
    activate it with Space. Submit the inserted prompt in the CLI yourself. If
    no CLI is attached, tab to **Copy Prompt**, activate it, and paste the prompt
    into your CLI for the selected checkout.
-4. Copy the report JSON object from the CLI, press ⌃⌘I in the workspace, and paste
-   the object into **Project Audit JSON**. Tab to **Import** and activate it.
+4. After the agent confirms it saved the report, press ⌃⌘I and activate
+   **Import Saved Report**. The sheet shows the report’s temporary path outside
+   the checkout. Use **Choose JSON File…** to open a local JSON file. If the
+   CLI returns the JSON object in the terminal, paste it into **Project Audit
+   JSON** and activate **Import Pasted JSON**.
 5. Tab to an evidence link and activate it to see the cited line in context.
    Escape closes the source preview. A stale or unverified report remains
    visible with the links and finding actions disabled. Prepare a fresh audit
@@ -71,8 +76,8 @@ in the selected agent terminal.
   tracks the handoff during the app session. It does not monitor writes from
   the terminal or other tools. Staging, committing, publishing, remote issue
   creation and merging require separate actions.
-- Use **Re-audit** on the checklist row and import its response with
-  **Import Focused JSON**. Project Health validates the new snapshot and shows
+- Use **Re-audit** on the checklist row and choose **Import Focused JSON** →
+  **Import Saved Report**. Project Health validates the new snapshot and shows
   the focused result alongside the previous report. Original findings and
   dismissal decisions are kept, including findings outside the selected
   improvement. Prepare a fresh full audit to act on stale baseline findings.
