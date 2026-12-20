@@ -86,6 +86,9 @@ struct LibrarySelection {
     var collapsed: Set<LibraryGroup> = []
     var expandedSkills: Set<LibraryEntry.ID> = []
     var category: LibraryGroup?
+    var showingCheatSheet = false
+    var cheatSheetQuery = ""
+    var expandedCheatSheetTopics: Set<String> = []
 
     var searching: Bool { query.contains { !$0.isWhitespace } }
 
@@ -163,6 +166,7 @@ struct LibraryInspector: View {
     @ViewState private var suggestedOnly = false
     @ViewState private var sourceProblem: String?
     @FocusState private var searchFocused: Bool
+    @FocusState private var cheatSheetSearchFocused: Bool
 
     private struct MaintenanceContext: Hashable {
         let project: LibraryCheckout
@@ -194,21 +198,18 @@ struct LibraryInspector: View {
         VStack(spacing: 0) {
             toolbar
             Divider()
-            if let document {
-                LibraryReader(
-                    document: document, reader: reader, visible: visible, focusBack: $focusBack,
-                    back: back, close: close, reloadManual: {
-                        if let file = selection.file { selection.file = WorkflowMarkdown(url: file.url) }
+            libraryContent
+                // Keep the reader and maintenance views mounted while consulting the guide.
+                .opacity(selection.showingCheatSheet ? 0 : 1)
+                .disabled(selection.showingCheatSheet)
+                .allowsHitTesting(!selection.showingCheatSheet)
+                .accessibilityHidden(selection.showingCheatSheet)
+                .overlay {
+                    if selection.showingCheatSheet {
+                        LibraryCheatSheet(searchFocused: $cheatSheetSearchFocused,
+                            query: $selection.cheatSheetQuery, expandedTopics: $selection.expandedCheatSheetTopics)
                     }
-                ) { url, id, opened in
-                    // Redisplaying a session's file cannot reorder or repopulate a cleared list.
-                    guard selection.file?.id == id, selection.file?.hasOpened == false else { return }
-                    if opened { selection.file?.hasOpened = true }
-                    controller.updateRecentMarkdown(url, opened: opened)
                 }
-            } else {
-                results
-            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { WorkspaceCanvas(surface: .sidebar) }
@@ -222,7 +223,9 @@ struct LibraryInspector: View {
         .task(id: visible && keyboardFocusRequest.wrappedValue) {
             guard visible, keyboardFocusRequest.wrappedValue else { return }
             keyboardFocusRequest.wrappedValue = false
-            if selection.prepareKeyboardOpen() {
+            if selection.showingCheatSheet {
+                cheatSheetSearchFocused = true
+            } else if selection.prepareKeyboardOpen() {
                 searchFocused = true
             } else {
                 focusBack = true
@@ -244,39 +247,74 @@ struct LibraryInspector: View {
         }
     }
 
+    @ViewBuilder private var libraryContent: some View {
+        if let document {
+            LibraryReader(
+                document: document, reader: reader, visible: visible, focusBack: $focusBack,
+                back: back, close: close, reloadManual: {
+                    if let file = selection.file { selection.file = WorkflowMarkdown(url: file.url) }
+                }
+            ) { url, id, opened in
+                // Redisplaying a session's file cannot reorder or repopulate a cleared list.
+                guard selection.file?.id == id, selection.file?.hasOpened == false else { return }
+                if opened { selection.file?.hasOpened = true }
+                controller.updateRecentMarkdown(url, opened: opened)
+            }
+        } else {
+            results
+        }
+    }
+
     private var toolbar: some View {
         HStack(spacing: 10) {
-            Label("Library", systemImage: "books.vertical")
+            Label(selection.showingCheatSheet ? "Cheat Sheet" : "Library",
+                systemImage: selection.showingCheatSheet ? "book" : "books.vertical")
                 .font(.headline)
                 .symbolRenderingMode(.hierarchical)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 4)
-            Button("Refresh Library", systemImage: "arrow.clockwise") { refresh = UUID() }
-                .labelStyle(.iconOnly).buttonStyle(.borderless)
-                .help("Refresh Library")
-            Menu("Recent", systemImage: "clock") {
-                if controller.recentMarkdown.isEmpty {
-                    Text("No recent Markdown")
-                } else {
-                    ForEach(controller.recentMarkdown, id: \.path) { url in
-                        let folder = (url.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath
-                        Button { openManual(url) } label: {
-                            Text(verbatim: "\(url.lastPathComponent)  (\(folder))")
-                        }
-                        .help(url.path)
-                    }
-                    Divider()
-                    Button("Clear Recent Markdown") { controller.clearRecentMarkdown() }
+            if selection.showingCheatSheet {
+                Button("Back to Library", systemImage: "chevron.left") {
+                    selection.showingCheatSheet = false
+                    if document == nil { searchFocused = true } else { focusBack = true }
                 }
+            } else {
+                Button("Cheat Sheet", systemImage: "book") {
+                    selection.showingCheatSheet = true
+                    cheatSheetSearchFocused = true
+                }
+                libraryActions
             }
-            .menuStyle(.borderlessButton).fixedSize()
-            .help("Open recent Markdown from any repository")
-            Button("Open Markdown…", systemImage: "doc.text") { chooseFile() }
-                .help("Open a local Markdown file")
         }
         .controlSize(.small)
         .padding(.horizontal, 12).padding(.vertical, 10)
         .background { WorkspaceBanner() }
+    }
+
+    @ViewBuilder private var libraryActions: some View {
+        Button("Refresh Library", systemImage: "arrow.clockwise") { refresh = UUID() }
+            .labelStyle(.iconOnly).buttonStyle(.borderless)
+            .help("Refresh Library")
+        Menu("Recent", systemImage: "clock") {
+            if controller.recentMarkdown.isEmpty {
+                Text("No recent Markdown")
+            } else {
+                ForEach(controller.recentMarkdown, id: \.path) { url in
+                    let folder = (url.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath
+                    Button { openManual(url) } label: {
+                        Text(verbatim: "\(url.lastPathComponent)  (\(folder))")
+                    }
+                    .help(url.path)
+                }
+                Divider()
+                Button("Clear Recent Markdown") { controller.clearRecentMarkdown() }
+            }
+        }
+        .labelStyle(.iconOnly).menuStyle(.borderlessButton).fixedSize()
+        .help("Open recent Markdown from any repository")
+        Button("Open Markdown…", systemImage: "doc.text") { chooseFile() }
+            .labelStyle(.iconOnly)
+            .help("Open a local Markdown file")
     }
 
     private var results: some View {

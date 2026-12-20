@@ -622,6 +622,10 @@ struct WorkflowControllerTests {
             (view as? View) ?? view.subviews.lazy.compactMap { descendant(type, in: $0) }.first
         }
 
+        func scrollViewCount(in view: NSView) -> Int {
+            (view is NSScrollView ? 1 : 0) + view.subviews.map(scrollViewCount(in:)).reduce(0, +)
+        }
+
         func layout() {
             window.layoutIfNeeded()
             host.layoutSubtreeIfNeeded()
@@ -656,6 +660,24 @@ struct WorkflowControllerTests {
                 readerTable.scrollRowToVisible(rows - 1)
                 return false
             }
+
+            let readerScrollViews = scrollViewCount(in: host)
+            state.selection.showingCheatSheet = true
+            try await waitForLayout("Show the cheat sheet over Markdown") { scrollViewCount(in: host) > readerScrollViews }
+            state.selection.cheatSheetQuery = "no-matching-workflow"
+            try await waitForLayout("Show empty cheat sheet search") { scrollViewCount(in: host) == readerScrollViews }
+            state.selection.showingCheatSheet = false
+            layout()
+            state.selection.showingCheatSheet = true
+            layout()
+            #expect(scrollViewCount(in: host) == readerScrollViews)
+            state.selection.cheatSheetQuery = ""
+            try await waitForLayout("Restore cheat sheet topics") { scrollViewCount(in: host) > readerScrollViews }
+            state.selection.showingCheatSheet = false
+            try await waitForLayout("Return to Markdown") { scrollViewCount(in: host) == readerScrollViews }
+            #expect(descendant(NSTableView.self, in: host) === readerTable)
+            #expect(readerTable.visibleRect.intersects(readerTable.rect(ofRow: rows - 1)))
+            #expect(reader.reads.withLock { $0.count == cycle })
 
             state.selection.backToResults()
             try await waitForLayout("Reveal the final result after open \(cycle)") {
