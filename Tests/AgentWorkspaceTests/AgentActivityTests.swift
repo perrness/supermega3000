@@ -109,6 +109,19 @@ struct ObservedSessionTests {
     @MainActor func hookFilesSurviveDiscoveryGapsUntilExitIsConfirmed(outcome: DiscoveryOutcome) async throws {
         let tmux = try PrivateTmux()
         defer { tmux.cleanup() }
+        let wrapper = tmux.folder.appendingPathComponent("tmux")
+        let probes = tmux.folder.appendingPathComponent("discovery-probes")
+        let realTmux = try TerminalLaunch.tmux(in: tmux.environment).path
+            .replacingOccurrences(of: "'", with: "'\\''")
+        let script = """
+            #!/bin/sh
+            if [ "$3" = -S ]; then
+                printf '%s\\n' "$4" >> "$TMUX_TMPDIR/discovery-probes" || exit 1
+            fi
+            exec '\(realTmux)' "$@"
+            """
+        try Data(script.utf8).write(to: wrapper, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: wrapper.path)
         let manager = try await agents(tmux)
         let fixture = try GitFixture()
         let repo = try LocalRepository(path: fixture.repository.path)
@@ -143,13 +156,21 @@ struct ObservedSessionTests {
         var stopped = true
         defer { if stopped { _ = kill(server, SIGCONT) } }
 
+        func probeCount() throws -> Int {
+            try String(contentsOf: probes, encoding: .utf8).split(separator: "\n").filter { $0 == socket.path }.count
+        }
+
+        try Data().write(to: probes)
         let firstGap = try await manager.discoverWithGaps(previous: previous)
+        let firstGapProbeCount = try probeCount()
+        #expect(firstGapProbeCount == 1)
         #expect(firstGap.unknown == [session.id])
         #expect(firstGap.sessions.contains(where: neighbor.matches))
         #expect(!firstGap.sessions.contains(where: session.matches))
         #expect(try Data(contentsOf: signal) == signalBefore)
 
         let secondGap = try await manager.discoverWithGaps(previous: firstGap.sessions)
+        #expect(try probeCount() - firstGapProbeCount == 1)
         #expect(secondGap.unknown == [session.id])
         #expect(try Data(contentsOf: signal) == signalBefore)
 

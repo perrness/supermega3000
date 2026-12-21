@@ -63,6 +63,7 @@ actor SessionManager {
         var unknown = Set(sockets.compactMap(WorkspaceSession.socketID))
         var exited = Set<UUID>()
         var gaps: [String: DirectoryID] = [:]
+        var timedOut = Set<String>()
         let live = try sockets.compactMap { socket -> WorkspaceSession? in
             do {
                 staleSockets[socket] = nil
@@ -97,6 +98,7 @@ actor SessionManager {
                 return session
             } catch LaunchError.timeout {
                 // One unresponsive candidate must not hide the other live sessions.
+                timedOut.insert(socket)
                 return nil
             }
         }
@@ -106,7 +108,7 @@ actor SessionManager {
         where old.observation == .hooks && pendingHookRetirements[old.socket] == nil && !live.contains(where: old.matches) {
             if exited.contains(old.id) {
                 activityStore.retire(old)
-            } else if retireIfExited(old) {
+            } else if !timedOut.contains(old.socket), retireIfExited(old) {
                 unknown.remove(old.id)
             } else if let identity = gaps[old.socket] {
                 pending[old.socket] = (old, identity)
