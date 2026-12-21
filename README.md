@@ -1121,7 +1121,7 @@ tmux -N -L aw-UUID attach-session -t '=workspace'
 
 ## Verification
 
-Run `make verify` for the same checks used by CI and the release workflow.
+Before opening a pull request, run `make verify` from the repository root.
 It runs the Swift tests serially with the versions pinned in `Package.resolved`,
 then runs the Python release-planning tests.
 
@@ -1142,7 +1142,26 @@ See [Review and local handoff](docs/architecture.md#review-and-local-handoff),
 [M3 verification](.agent/m3-design.md), [M2 verification](.agent/m2-design.md)
 and [M1 investigation](.agent/investigation.md) for the checks performed.
 
-Remaining manual checks on your Mac:
+### Choosing verification by change
+
+Use these focused checks while developing, then run `make verify`. Pull request
+CI also builds and validates the universal release ZIP. Make sure `tmux` is on
+PATH for the agent and terminal suites.
+
+| Changed area | Focused check | What to confirm |
+| --- | --- | --- |
+| Agent activity | `make test TEST_OPTIONS="--filter ObservedSessionTests"` | Activity files survive timeouts and recovery. A confirmed exit removes only matching files. |
+| Terminal tabs | `make test TEST_OPTIONS="--filter TerminalTabTests"` | Opening a tab preserves the checkout and the original shell across rediscovery. |
+| Agents launched from a shell | `make test TEST_OPTIONS="--filter ShellCommandTests"` | Reports from an earlier agent disappear after exit or relaunch. |
+| Project improvements | `make test TEST_OPTIONS="--filter ProjectImprovementTests"` | Planning prompts stay read-only and include the finding and its acceptance check. |
+| Verification | `make test TEST_OPTIONS="--filter Verification"` | Checks run in the selected order, cancellation stops child processes and retries get fresh run IDs. |
+| Release packaging | `make release VERSION=0.1.0` | The ZIP extracts to one signed app. Both the app and installer contain arm64 and x86_64 binaries. |
+| Native UI or live integrations | `make run` | Exercise the changed interaction using the [manual checks](#manual-checks) below. |
+
+Confirm the intended tests ran. Report skipped tests, filters that matched
+nothing and any manual outcomes you could not observe.
+
+### Manual checks
 
 - With an authorized GitHub CLI login, select a checkout with a known
   GitHub.com origin. Compare issue numbers, titles, descriptions and
