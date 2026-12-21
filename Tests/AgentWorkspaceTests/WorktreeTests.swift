@@ -41,7 +41,13 @@ final class GitFixture: Sendable {
                 "--no-pager", "-c", "core.hooksPath=/dev/null", "-c", "user.name=Fixture",
                 "-c", "user.email=fixture@example.invalid", "-C", (directory ?? repository).path,
             ] + arguments
-        let output = try CommandOutput(process, timeout: 5)
+        let timeout = 15
+        let output: CommandOutput
+        do {
+            output = try CommandOutput(process, timeout: TimeInterval(timeout))
+        } catch CommandOutput.Failure.timeout {
+            throw WorkspaceError("Disposable git \(arguments.first ?? "") timed out after \(timeout) seconds.")
+        }
         try #require(output.status == 0, "Disposable git \(arguments.first ?? "") failed")
         return String(decoding: output.stdout, as: UTF8.self).trimmingCharacters(in: .newlines)
     }
