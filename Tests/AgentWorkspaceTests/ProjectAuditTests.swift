@@ -251,6 +251,205 @@ private extension ProjectHealthController {
 }
 
 @MainActor
+struct ProjectAuditPromptTests {
+    private struct SlowSkillScan: LibraryReading {
+        let started = DispatchSemaphore(value: 0)
+        let unblock = DispatchSemaphore(value: 0)
+
+        func scan(checkout: LibraryCheckout?) -> LibrarySnapshot {
+            started.signal()
+            _ = unblock.wait(timeout: .now() + 5)
+            return LibrarySnapshot()
+        }
+
+        func read(_ entry: LibraryEntry) throws -> String { throw WorkspaceError.changed }
+        func readMarkdown(_ url: URL) throws -> String { throw WorkspaceError.changed }
+    }
+
+    private func launch(in fixture: AuditFixture, chat: ReviewChat? = nil) -> SkillLaunch {
+        SkillLaunch(checkout: LibraryCheckout(fixture.checkout), issue: nil, taskTitle: "Current task",
+            handoff: GuardedPromptHandoff(chat: chat, isCurrent: { true }),
+            reader: LibraryCatalog(home: fixture.gitFixture.root.path, environment: [:]))
+    }
+
+    @Test func investigationUsesSelectedProviderAndKeepsActiveReport() async throws {
+        let fixture = try AuditFixture()
+        try writeSkill("investigate", to: fixture.gitFixture.repository, location: ".codex/skills")
+        let health = ProjectHealthController(git: fixture.git)
+        health.select(fixture.checkout)
+        let request = try #require(await health.prepareActive(".") { true })
+        #expect(await health.importReport(try fixture.response(request)) { true })
+        let finding = try #require(health.result?.report.findings.first)
+        let chat = ReviewChat(sessionID: UUID(), provider: .codex, isAvailable: { true }) { _, current in current() }
+        let draft = ProjectAuditPrompt(request: request, finding: finding, launch: launch(in: fixture, chat: chat))
+        let preview = try #require(await draft.prepared(in: health) { true })
+        let text = preview.compose("Inspect the CLI entry point")
+        let evidence = try #require(finding.evidence.first)
+        #expect(text.hasPrefix("$investigate "))
+        #expect(text.contains("Keep the investigation read-only"))
+        #expect(text.contains(ReviewPrompt.quote(evidence.label)))
+        #expect(text.contains(ReviewPrompt.quote("Inspect the CLI entry point")))
+        #expect(await preview.insert(text, in: health) { true })
+        #expect(health.result?.report.requestId == request.id && health.followUp == nil)
+    }
+
+    @Test func historicalCorrectionCopiesReadOnlyEvidenceWithoutActivatingAnAudit() async throws {
+        let fixture = try AuditFixture()
+        let health = ProjectHealthController(git: fixture.git)
+        health.select(fixture.checkout)
+        let original = try #require(await health.prepareActive(".") { true })
+        #expect(await health.importReport(try fixture.response(original)) { true })
+        let finding = try #require(health.history.scope(original, version: 1, now: .distantPast).findings.first)
+        let request = try #require(await health.prepare(".") { true })
+        let handoff = ProjectHealthHandoff(skill: .correct, finding: finding)
+        let draft = ProjectAuditPrompt(request: request, finding: nil, launch: launch(in: fixture), handoff: handoff)
+        let preview = try #require(await draft.prepared(in: health) { true })
+        let text = preview.compose("")
+        #expect(text.hasPrefix("Use the correct skill."))
+        let revision = try #require(request.checkout.revision)
+        #expect(text.contains("at revision " + ReviewPrompt.quote(revision)))
+        #expect(text.contains("and scope " + ReviewPrompt.quote(request.scope)))
+        #expect(text.contains("Work in read-only analysis mode"))
+        #expect(text.contains(ReviewPrompt.quote(finding.id)))
+        let citation = try #require(finding.latest.citations.first)
+        #expect(text.contains(ReviewPrompt.quote(citation.label)))
+        var copied: String?
+        #expect(await preview.copy(text, in: health, current: { true }) {
+            copied = $0
+            return true
+        })
+        #expect(copied == text)
+        #expect(health.result?.report.requestId == original.id && health.followUp == nil)
+        #expect(health.history.scope(request, version: 1, now: .distantPast).findings.first?.latest == finding.latest)
+    }
+
+    @Test func preparationRejectsAContextChangeDuringSkillScan() async throws {
+        let fixture = try AuditFixture()
+        let health = ProjectHealthController(git: fixture.git)
+        health.select(fixture.checkout)
+        let request = try #require(await health.prepare(".") { true })
+        let reader = SlowSkillScan()
+        defer { reader.unblock.signal() }
+        var selected = true
+        var configured = launch(in: fixture)
+        configured.reader = reader
+        let draft = ProjectAuditPrompt(request: request, finding: nil, launch: configured)
+        let pending = Task { await draft.prepared(in: health) { selected } }
+        try await waitUntil { reader.started.wait(timeout: .now()) == .success }
+        selected = false
+        reader.unblock.signal()
+        #expect(await pending.value == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func focusedAuditActivatesOnlyAfterSuccessfulHandoff(usingCopy: Bool) async throws {
+        let fixture = try AuditFixture()
+        let health = ProjectHealthController(git: fixture.git)
+        health.select(fixture.checkout)
+        let original = try #require(await health.prepareActive(".") { true })
+        #expect(await health.importReport(try fixture.response(original)) { true })
+        let finding = try #require(health.result?.report.findings.first)
+        let request = try #require(await health.prepare(".") { true })
+        var succeeds = false
+        var attempted = 0
+        let transfer = { (_: String) in
+            #expect(health.followUp == nil && health.result?.report.requestId == original.id)
+            attempted += 1
+            return succeeds
+        }
+        let chat = ReviewChat(sessionID: UUID(), isAvailable: { true }) { text, current in
+            guard current() else { return false }
+            return transfer(text)
+        }
+        let preview = ProjectAuditPrompt(request: request, finding: nil, launch: launch(in: fixture, chat: chat),
+            focusedFinding: finding)
+        let text = preview.compose("")
+        #expect(text.contains("Re-audit only finding " + ReviewPrompt.quote(finding.id)))
+        #expect(text.contains(ReviewPrompt.quote(finding.acceptanceCheck)))
+        if usingCopy {
+            #expect(await !preview.copy(text, in: health, current: { true }, writeToClipboard: transfer))
+        } else {
+            #expect(await !preview.insert(text, in: health) { true })
+        }
+        #expect(attempted == 1 && health.followUp == nil)
+        succeeds = true
+        if usingCopy {
+            #expect(await preview.copy(text, in: health, current: { true }, writeToClipboard: transfer))
+        } else {
+            #expect(await preview.insert(text, in: health) { true })
+        }
+        #expect(attempted == 2)
+        #expect(health.followUp?.request.id == request.id && health.followUp?.finding == finding.id)
+        #expect(health.result?.report.requestId == original.id)
+    }
+
+    @Test(arguments: [false, true])
+    func focusedInsertRejectsCancellationOrAStaleSelectionAtPaste(cancelled: Bool) async throws {
+        let fixture = try AuditFixture()
+        let health = ProjectHealthController(git: fixture.git)
+        health.select(fixture.checkout)
+        let original = try #require(await health.prepareActive(".") { true })
+        #expect(await health.importReport(try fixture.response(original)) { true })
+        let finding = try #require(health.result?.report.findings.first)
+        let request = try #require(await health.prepare(".") { true })
+        var selected = true
+        var reachedTerminal = false
+        let chat = ReviewChat(sessionID: UUID(), isAvailable: { true }) { _, current in
+            try #require(current())
+            reachedTerminal = true
+            await Task.yield()
+            if cancelled {
+                withUnsafeCurrentTask { $0?.cancel() }
+            } else {
+                selected = false
+            }
+            return current()
+        }
+        let preview = ProjectAuditPrompt(request: request, finding: nil, launch: launch(in: fixture, chat: chat),
+            focusedFinding: finding)
+        let pending = Task { await preview.insert(preview.compose(""), in: health) { selected } }
+        #expect(await !pending.value)
+        #expect(reachedTerminal && health.followUp == nil && health.result?.report.requestId == original.id)
+    }
+
+    @Test func implementationWithIncompatibleSkillCanNeitherCopyNorInsert() async throws {
+        let fixture = try AuditFixture()
+        try writeSkill("orchestrate", to: fixture.gitFixture.repository, location: ".codex/skills")
+        let health = ProjectHealthController(git: fixture.git)
+        health.select(fixture.checkout)
+        let request = try #require(await health.prepareActive(".") { true })
+        #expect(await health.importReport(try fixture.response(request)) { true })
+        let finding = try #require(health.result?.report.findings.first)
+        health.improvements.include(finding, from: request)
+        var item = try #require(health.improvements.items.first)
+        item.proposal = "Add a smoke check"
+        item.dependencies = "None"
+        item.decisions = "None"
+        item.paths = "README.md"
+        health.improvements.update(item)
+        item.approved = true
+        health.improvements.update(item)
+        let chat = ReviewChat(sessionID: UUID(), provider: .copilot, isAvailable: { true }) { _, _ in
+            Issue.record("An implementation with an incompatible skill reached the terminal")
+            return true
+        }
+        let draft = ProjectAuditPrompt(request: request, finding: nil, launch: launch(in: fixture, chat: chat),
+            improvement: item, endpoint: .implement)
+        let preview = try #require(await draft.prepared(in: health) { true })
+        #expect(!preview.allowsCopy && preview.chat == nil)
+        #expect(preview.contentError?.contains("unambiguous orchestrate skill") == true)
+        let text = preview.compose("")
+        #expect(await !preview.copy(text, in: health, current: { true }) { _ in
+            Issue.record("An implementation prompt was copied")
+            return true
+        })
+        let reservations = ProjectImprovementReservations()
+        #expect(await !preview.insert(text, in: health, reservations: reservations) { true })
+        #expect(reservations.reservation(for: fixture.checkout) == nil)
+    }
+}
+
+@MainActor
 struct ProjectHealthTests {
     @Test func dirtySnapshotAndChangedBranchAgeFindings() async throws {
         let fixture = try AuditFixture()
@@ -373,7 +572,15 @@ struct ProjectHealthTests {
         #expect(proposed.id != request.id && proposed.scope != request.scope)
         #expect(controller.request?.id == request.id && controller.result != nil)
         var isOpen = true
-        let checking = Task { await controller.checkPrompt(proposed, finding: false, current: { isOpen }) }
+        let launch = SkillLaunch(checkout: LibraryCheckout(fixture.checkout), issue: nil, taskTitle: "Current task",
+            handoff: GuardedPromptHandoff(chat: nil, isCurrent: { true }))
+        let preview = ProjectAuditPrompt(request: proposed, finding: nil, launch: launch)
+        let checking = Task {
+            await preview.copy(preview.compose(""), in: controller, current: { isOpen }) { _ in
+                Issue.record("A stale audit prompt was copied")
+                return true
+            }
+        }
         for _ in 0..<1_000 {
             if controller.busy { break }
             await Task.yield()
@@ -384,15 +591,13 @@ struct ProjectHealthTests {
         #expect(controller.request?.id == request.id && controller.result != nil)
         #expect(await controller.importReport(originalReport, current: { true }))
         let unavailable = ReviewChat(sessionID: UUID(), isAvailable: { true }, paste: { _, _ in false })
-        let handoff = GuardedPromptHandoff(chat: unavailable, isCurrent: { true })
-        let inserted = await handoff.insert(proposed.instruction) {
-            await controller.checkPrompt(proposed, finding: false, current: { true })
-        }
-        if inserted { controller.activate(proposed) }
+        let unavailableLaunch = SkillLaunch(checkout: LibraryCheckout(fixture.checkout), issue: nil, taskTitle: "Current task",
+            handoff: GuardedPromptHandoff(chat: unavailable, isCurrent: { true }))
+        let unavailablePreview = ProjectAuditPrompt(request: proposed, finding: nil, launch: unavailableLaunch)
+        let inserted = await unavailablePreview.insert(unavailablePreview.compose(""), in: controller) { true }
         #expect(!inserted && controller.request?.id == request.id && controller.result != nil)
 
-        #expect(await controller.checkPrompt(proposed, finding: false, current: { true }))
-        #expect(controller.activate(proposed))
+        #expect(await preview.copy(preview.compose(""), in: controller, current: { true }) { _ in true })
         #expect(controller.request?.id == proposed.id && controller.result == nil)
     }
 
@@ -719,24 +924,34 @@ struct ProjectImprovementTests {
         item.approved = true
         controller.improvements.update(item)
         let checkedItem = item
+        try writeSkill("orchestrate", to: repo.root)
         let reservations = ProjectImprovementReservations()
         var insertedPrompt: String?
-        let chat = ReviewChat(sessionID: UUID(), isAvailable: { true }) { text, current in
+        let chat = ReviewChat(sessionID: UUID(), provider: .codex, isAvailable: { true }) { text, current in
             guard current() else { return false }
             insertedPrompt = text
             return true
         }
-        let handoff = GuardedPromptHandoff(chat: chat, isCurrent: { true })
-        #expect(await reservations.insert(checkedItem) {
-            await handoff.insert(checkedItem.prompt(for: .implement, using: nil, additionalContext: "")) {
-                await controller.checkImprovement(checkedItem, endpoint: .implement, current: { true })
-            }
+        let launch = SkillLaunch(checkout: LibraryCheckout(checkout), issue: nil, taskTitle: "Current task",
+            handoff: GuardedPromptHandoff(chat: chat, isCurrent: { true }),
+            reader: LibraryCatalog(home: repo.root.path, environment: [:]))
+        let draft = ProjectAuditPrompt(request: request, finding: nil, launch: launch, improvement: checkedItem, endpoint: .implement)
+        let preview = try #require(await draft.prepared(in: controller) { true })
+        let text = preview.compose("")
+        #expect(!preview.allowsCopy)
+        #expect(await !preview.copy(text, in: controller, current: { true }) { _ in
+            Issue.record("An implementation prompt was copied")
+            return true
         })
+        #expect(await preview.insert(text, in: controller, reservations: reservations) { true })
         let prompt = try #require(insertedPrompt)
+        #expect(prompt == text && prompt.hasPrefix("$orchestrate "))
         #expect(prompt.contains(tree.task.id) && prompt.contains(tree.path) && prompt.contains(smokeID))
         #expect(prompt.contains(workflow) && prompt.contains(smoke.acceptanceCheck))
         #expect(!prompt.contains(unselected.id) && !prompt.contains(dismissed.id))
-        #expect(await !reservations.insert(checkedItem) { true })
+        let reservation = try #require(reservations.reservation(for: checkout))
+        #expect(reservation.inserted && reservation.finding == smokeID)
+        #expect(await !preview.insert(text, in: controller, reservations: reservations) { true })
 
         // Local stand-in for the explicitly submitted agent instruction.
         let file = tree.url.appendingPathComponent(workflow)
@@ -765,7 +980,7 @@ struct ProjectImprovementTests {
         #expect(Set(review.snapshot?.files.map(\.name) ?? []) == Set([workflow, "local-notes"]))
         #expect(await !controller.checkImprovement(checkedItem, endpoint: .implement, current: { true }))
         #expect(controller.result?.freshness == .stale)
-        let reservation = try #require(reservations.reservation(for: checkout))
+        #expect(reservations.reservation(for: checkout) == reservation)
         reservations.release(reservation, in: checkout)
         #expect(reservations.reservation(for: checkout) == nil)
 
@@ -904,8 +1119,6 @@ struct ProjectImprovementTests {
         let item = draft
         let libraryCheckout = LibraryCheckout(checkout)
         let reader = LibraryCatalog(home: fixture.gitFixture.root.path, environment: [:])
-        let snapshot = reader.scan(checkout: libraryCheckout)
-        let entry = try #require(snapshot.entries.first { $0.title == "orchestrate" })
         var reachedForeground = false
         var pasted = false
         let chat = ReviewChat(sessionID: UUID(), provider: .codex, isAvailable: { true }) { _, current in
@@ -927,18 +1140,14 @@ struct ProjectImprovementTests {
             pasted = true
             return true
         }
-        let current: @MainActor () -> Bool = { controller.isCurrentImprovement(item, endpoint: .implement) }
         let launch = SkillLaunch(checkout: libraryCheckout, issue: nil, taskTitle: "Current task",
-            handoff: GuardedPromptHandoff(chat: chat, isCurrent: current), reader: reader)
-        let skill = launch.prompt(for: entry, in: snapshot)
-        let text = item.prompt(for: .implement, using: skill, additionalContext: "")
+            handoff: GuardedPromptHandoff(chat: chat, isCurrent: { true }), reader: reader)
+        let draftPrompt = ProjectAuditPrompt(request: request, finding: nil, launch: launch, improvement: item, endpoint: .implement)
+        let preview = try #require(await draftPrompt.prepared(in: controller) { true })
+        let text = preview.compose("")
         #expect(text.hasPrefix("$orchestrate "))
         let reservations = ProjectImprovementReservations()
-        #expect(await !reservations.insert(item) {
-            await launch.insert(text, prompt: skill, revalidate: {
-                await controller.checkImprovement(item, endpoint: .implement, current: current)
-            }, isLatest: current)
-        })
+        #expect(await !preview.insert(text, in: controller, reservations: reservations) { true })
         #expect(reachedForeground && !pasted)
         #expect(reservations.reservation(for: checkout) == nil)
     }
