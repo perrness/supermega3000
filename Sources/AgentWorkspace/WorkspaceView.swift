@@ -1290,6 +1290,7 @@ struct WorkspaceView: View {
                 .labelStyle(.titleAndIcon)
         } else {
             if terminal.isSplit {
+                let compactPicker = toolbarWidth == .narrow || (toolbarWidth == .regular && showsResume)
                 let count = Binding(get: { terminal.isSplit ? terminal.panes.count : 1 }, set: {
                     if $0 == 1 {
                         if terminal.isSplit { terminal.toggleSplit() }
@@ -1304,8 +1305,8 @@ struct WorkspaceView: View {
                     }
                 }
                 .labelsHidden().pickerStyle(.segmented)
-                .controlSize(toolbarWidth == .narrow ? .small : .regular)
-                .frame(width: toolbarWidth == .narrow ? 152 : 192)
+                .controlSize(compactPicker ? .small : .regular)
+                .frame(width: compactPicker ? 144 : 192)
                 .help("Show a single terminal (⌘D) or choose the number of panes")
                 .disabled(terminal.operation != nil)
             } else {
