@@ -9,14 +9,13 @@ struct UpdateOffer: Equatable, Sendable {
 }
 
 enum UpdateProblem: LocalizedError {
-    case missingTool, request, metadata, download, verification, destination, restart
+    case request, metadata, download, verification, destination, restart
 
     var errorDescription: String? {
         switch self {
-        case .missingTool: "Install the GitHub CLI (gh), then sign in to github.com with an account that can access the private supermega3000 repository."
-        case .request: "Couldn’t check GitHub. Check your connection and run gh auth status --hostname github.com in Terminal."
+        case .request: "Couldn’t check GitHub. Check your connection and try again."
         case .metadata: "GitHub returned an invalid supermega3000 release. Try checking again later."
-        case .download: "Couldn’t download the update. Check your connection and your GitHub CLI login, then retry."
+        case .download: "Couldn’t download the update. Check your connection and try again."
         case .verification: "The update could not be verified. Check again later or contact the release maintainer."
         case .destination: "Move supermega3000.app to a writable Applications folder, then reopen it and retry."
         case .restart: "supermega3000 couldn’t finish the restart. Try installing again from the app menu."
@@ -25,8 +24,15 @@ enum UpdateProblem: LocalizedError {
 }
 
 struct UpdateClient: Sendable {
-    static let repository = "github.com/perrness/supermega3000"
-    var environment = ProcessInfo.processInfo.environment
+    private static let releasesAPI = "https://api.github.com/repos/perrness/supermega3000/releases"
+    private static let downloads = URL(string: "https://github.com/perrness/supermega3000/releases/download")!
+    private static let metadataLimit = 512 * 1024
+
+    private let protocolClasses: [AnyClass]?
+
+    init(protocolClasses: [AnyClass]? = nil) {
+        self.protocolClasses = protocolClasses
+    }
 
     private struct Metadata: Decodable {
         struct Asset: Decodable {
@@ -42,27 +48,18 @@ struct UpdateClient: Sendable {
         let assets: [Asset]
     }
 
-    private struct APIError: Decodable {
-        let status: String
-    }
-
     @concurrent
     func latest(after installed: ReleaseVersion) async throws -> UpdateOffer? {
-        let result = try command(["api", "--hostname", "github.com", "repos/perrness/supermega3000/releases/latest"],
-            timeout: 20, limit: 512 * 1024, problem: .request)
-        if result.status != 0 {
-            // A private repository with no release and an inaccessible repository both return 404.
-            guard (try? JSONDecoder().decode(APIError.self, from: result.stdout))?.status == "404" else {
-                throw UpdateProblem.request
-            }
-            let history = try command(["api", "--hostname", "github.com", "repos/perrness/supermega3000/releases?per_page=1"],
-                timeout: 20, limit: 512 * 1024, problem: .request)
-            guard history.status == 0, let releases = try? JSONSerialization.jsonObject(with: history.stdout) as? [Any],
+        let result = try await metadata(at: URL(string: "\(Self.releasesAPI)/latest")!)
+        if result.status == 404 {
+            let history = try await metadata(at: URL(string: "\(Self.releasesAPI)?per_page=1")!)
+            guard history.status == 200, let releases = try? JSONSerialization.jsonObject(with: history.body) as? [Any],
                 releases.isEmpty
             else { throw UpdateProblem.request }
             return nil
         }
-        guard let metadata = try? JSONDecoder().decode(Metadata.self, from: result.stdout), !metadata.draft, !metadata.prerelease,
+        guard result.status == 200 else { throw UpdateProblem.request }
+        guard let metadata = try? JSONDecoder().decode(Metadata.self, from: result.body), !metadata.draft, !metadata.prerelease,
             let version = ReleaseVersion(tag: metadata.tag_name),
             metadata.assets.count == 2, metadata.assets.allSatisfy({ $0.state == "uploaded" }),
             let archive = metadata.assets.first(where: { $0.name == version.archiveName }),
@@ -78,8 +75,11 @@ struct UpdateClient: Sendable {
     @concurrent
     func prepare(_ offer: UpdateOffer, for bundle: URL) async throws -> PreparedUpdate {
         guard let destination = try? UpdateBundle.destination(bundle) else { throw UpdateProblem.destination }
-        let archive = try download(offer.version.archiveName, version: offer.version, size: offer.archiveSize)
-        let signature = try download(offer.version.signatureName, version: offer.version, size: offer.signatureSize)
+        guard (1...UpdateRelease.archiveLimit).contains(offer.archiveSize),
+            (1...UpdateRelease.signatureLimit).contains(offer.signatureSize)
+        else { throw UpdateProblem.download }
+        let archive = try await download(offer.version.archiveName, version: offer.version, size: offer.archiveSize)
+        let signature = try await download(offer.version.signatureName, version: offer.version, size: offer.signatureSize)
         guard let stage = try? UpdateBundle.privateDirectory(in: FileManager.default.temporaryDirectory,
             prefix: UpdateBundle.downloadPrefix)
         else { throw UpdateProblem.destination }
@@ -98,38 +98,158 @@ struct UpdateClient: Sendable {
             return PreparedUpdate(directory: stage, identity: destination, version: offer.version)
         } catch {
             try? FileManager.default.removeItem(at: stage)
+            try Task.checkCancellation()
             throw UpdateProblem.verification
         }
     }
 
-    private func download(_ name: String, version: ReleaseVersion, size: Int) throws -> Data {
-        // Stream via the bounded command runner so an invalid asset cannot fill the disk.
-        let result = try command(["release", "download", version.tag, "--repo", Self.repository,
-            "--pattern", name, "--output", "-"], timeout: 180, limit: size, problem: .download)
-        guard result.status == 0, result.stdout.count == size else { throw UpdateProblem.download }
-        return result.stdout
+    private func metadata(at url: URL) async throws -> UpdateTransfer.Response {
+        try await fetch(url, timeout: 20, limit: Self.metadataLimit, problem: .request)
     }
 
-    private func command(
-        _ arguments: [String], timeout: TimeInterval, limit: Int, problem: UpdateProblem
-    ) throws -> CommandOutput {
-        let path = (environment["PATH"] ?? "/usr/bin:/bin") + ":/opt/homebrew/bin:/usr/local/bin"
-        guard let executable = TerminalLaunch.find("gh", in: path) else { throw UpdateProblem.missingTool }
-        var env = environment.filter { ["HOME", "TMPDIR", "GH_CONFIG_DIR"].contains($0.key) }
-        env["PATH"] = path
-        env["GH_HOST"] = "github.com"
-        env["GH_PROMPT_DISABLED"] = "1"
-        env["GH_NO_UPDATE_NOTIFIER"] = "1"
-        env["GH_NO_EXTENSION_UPDATE_NOTIFIER"] = "1"
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.currentDirectoryURL = URL(fileURLWithPath: "/")
-        process.arguments = arguments
-        process.environment = env
+    private func download(_ name: String, version: ReleaseVersion, size: Int) async throws -> Data {
+        let url = Self.downloads.appending(path: version.tag).appending(path: name)
+        let result = try await fetch(url, timeout: 180, limit: size, problem: .download)
+        guard result.status == 200, result.body.count == size else { throw UpdateProblem.download }
+        return result.body
+    }
+
+    private func fetch(
+        _ url: URL, timeout: TimeInterval, limit: Int, problem: UpdateProblem
+    ) async throws -> UpdateTransfer.Response {
         try Task.checkCancellation()
-        guard let result = try? CommandOutput(process, timeout: timeout, limit: limit) else { throw problem }
-        try Task.checkCancellation()
-        return result
+        let transfer = UpdateTransfer(limit: limit, problem: problem)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.urlCredentialStorage = nil
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.timeoutIntervalForRequest = timeout
+        configuration.timeoutIntervalForResource = timeout
+        if let protocolClasses { configuration.protocolClasses = protocolClasses }
+        let session = URLSession(configuration: configuration, delegate: transfer, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        session.dataTask(with: transfer.request(to: url)).resume()
+        do {
+            var responses = transfer.responses.makeAsyncIterator()
+            let response = try await responses.next()
+            try Task.checkCancellation()
+            guard let response else { throw problem }
+            return response
+        } catch {
+            try Task.checkCancellation()
+            throw problem
+        }
+    }
+}
+
+// URLSession supplies a serial delegate queue. Only its callbacks mutate the response state.
+private final class UpdateTransfer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    struct Response: Sendable {
+        let status: Int
+        let body: Data
+    }
+
+    let responses: AsyncThrowingStream<Response, Error>
+    private let completion: AsyncThrowingStream<Response, Error>.Continuation
+    private let limit: Int
+    private let problem: UpdateProblem
+    private var status: Int?
+    private var body = Data()
+
+    init(limit: Int, problem: UpdateProblem) {
+        (responses, completion) = AsyncThrowingStream.makeStream(bufferingPolicy: .bufferingOldest(1))
+        self.limit = limit
+        self.problem = problem
+    }
+
+    func request(to url: URL) -> URLRequest {
+        var request = URLRequest(url: url)
+        request.httpShouldHandleCookies = false
+        request.setValue(problem == .request ? "application/vnd.github+json" : "application/octet-stream",
+            forHTTPHeaderField: "Accept")
+        return request
+    }
+
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        guard problem == .download, let url = newRequest.url, Self.isReleaseAssetURL(url) else {
+            completion.finish(throwing: problem)
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request(to: url))
+    }
+
+    static func isReleaseAssetURL(_ url: URL) -> Bool {
+        url.scheme == "https" && (url.port == nil || url.port == 443)
+            && url.user == nil && url.password == nil
+            && (url.host == "release-assets.githubusercontent.com" || url.host == "objects.githubusercontent.com")
+    }
+
+    func urlSession(
+        _ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        respond(to: challenge, completionHandler: completionHandler)
+    }
+
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        respond(to: challenge, completionHandler: completionHandler)
+    }
+
+    private func respond(
+        to challenge: URLAuthenticationChallenge,
+        completionHandler: (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        let isServerTrust = challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust
+        completionHandler(isServerTrust ? .performDefaultHandling : .cancelAuthenticationChallenge, nil)
+    }
+
+    func urlSession(
+        _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+        completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let response = response as? HTTPURLResponse else {
+            completionHandler(.cancel)
+            return
+        }
+        if response.statusCode != 200 {
+            completion.yield(Response(status: response.statusCode, body: Data()))
+            completion.finish()
+            completionHandler(.cancel)
+            return
+        }
+        guard response.expectedContentLength <= limit else {
+            completionHandler(.cancel)
+            return
+        }
+        status = response.statusCode
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard data.count <= limit - body.count else {
+            completion.finish(throwing: problem)
+            dataTask.cancel()
+            return
+        }
+        body.append(data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard error == nil, let status else {
+            completion.finish(throwing: problem)
+            return
+        }
+        completion.yield(Response(status: status, body: body))
+        completion.finish()
     }
 }
 

@@ -26,17 +26,23 @@ with full history, validates the latest stable release tag and its ancestry,
 tests the pinned SwiftPM graph, and builds optimized arm64 and x86_64
 executables. The package script combines the slices with `lipo`, copies the
 runtime resources and licenses, sets the release plist marker and version,
-then ad hoc signs the helper and app bundle. A separate publish job receives the tested ZIP and notes from the read-only
+then ad hoc signs the helper and app bundle. The publish job in the
+`release` environment receives the tested ZIP and notes from the read-only
 build job. It rechecks the release plan and main SHA, signs the ZIP with a
 dedicated Ed25519 key and publishes both assets together. See
-[private releases](../README.md#publish-a-private-release).
+[Publish a release](../README.md#publish-a-release). Once a dispatch confirms
+that signing works using the environment secret, remove the duplicate
+repository-level signing secret.
 
 `WorkspaceDelegate` owns the update controller and keeps checks quiet until
-a release is available or the user asks for a result. A bounded GitHub CLI
-child uses the stored github.com login at a fixed working directory and
-repository. The controller accepts stable releases with strictly numeric
-versions and the exact ZIP and signature names. After the user requests
-installation, it downloads those two assets for the selected tag, verifies
+a release is available or the user asks for a result. An ephemeral URL session
+checks the fixed GitHub API endpoint without cookies, credentials or a cache.
+The client accepts stable releases with strictly numeric versions and the
+exact ZIP and signature names. After the user requests installation, it
+downloads those two assets for the selected tag from GitHub, allowing HTTPS
+redirects only to GitHub release asset hosts. Each metadata request is limited
+to 512 KiB and 20 seconds. Each asset is limited to its validated size and 180
+seconds. After downloading, the client verifies
 the signature over the ZIP bytes using the pinned public key, then verifies
 the extracted bundle identity, release version and macOS code signature.
 
@@ -411,8 +417,8 @@ issue text and are visible before opening the terminal.
 
 ### Connection and privacy
 
-This private single-account build uses Jira Cloud with email and a scoped
-API token. See [setup and recovery](../README.md#connect-jira-cloud-optional)
+The Jira integration supports one Jira Cloud account using an email address
+and a scoped API token. See [setup and recovery](../README.md#connect-jira-cloud-optional)
 and [the decision record and official sources](../.agent/m3-design.md).
 The user needs Jira access, `read:jira-user`, `read:jira-work`, Browse
 Projects and visibility of the requested issues, fields and comments.
