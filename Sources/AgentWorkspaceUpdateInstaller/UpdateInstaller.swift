@@ -38,16 +38,19 @@ enum UpdateInstaller {
         // Serialize installers for the same destination directory.
         guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { return }
 
+        let progress = InstallationPanel(bundle: destination, version: expected)
         let identity = UpdateBundle.Identity(device: device, inode: inode)
         do {
             guard downloadIdentity != nil else { throw UpdateVerificationError.archive }
             try await install(download: download, destination: destination, identity: identity,
-                current: current, expected: expected)
+                current: current, expected: expected, progress: progress)
+            progress.dismiss()
         } catch let error as RecoveryRequired {
+            progress.dismiss()
             showRecovery(error.directory)
         } catch {
-            guard (try? verifyDestination(destination, identity: identity, version: current)) != nil,
-                (try? UpdateBundle.verifyCode(at: destination)) != nil,
+            progress.dismiss()
+            guard (try? await verifyInstalledApp(destination, identity: identity, version: current)) != nil,
                 running(at: destination).isEmpty
             else {
                 showRecovery(nil)
@@ -83,37 +86,31 @@ enum UpdateInstaller {
     @MainActor
     private static func install(
         download: URL, destination: URL, identity: UpdateBundle.Identity,
-        current: ReleaseVersion, expected: ReleaseVersion
+        current: ReleaseVersion, expected: ReleaseVersion, progress: InstallationPanel
     ) async throws {
-        try verifyDestination(destination, identity: identity, version: current)
-        try UpdateBundle.verifyCode(at: destination)
-        let archive = try UpdateBundle.readFile(download.appending(path: expected.archiveName),
-            limit: UpdateRelease.archiveLimit)
-        let signature = try UpdateBundle.readFile(download.appending(path: expected.signatureName),
-            limit: UpdateRelease.signatureLimit)
-        try UpdateRelease.verify(archive: archive, signature: signature)
+        let archive = try await verifiedArchive(download: download, destination: destination,
+            identity: identity, current: current, expected: expected)
 
+        progress.show("Preparing the new app…")
         let stage = try UpdateBundle.privateDirectory(in: destination.deletingLastPathComponent(),
             prefix: UpdateBundle.replacementPrefix)
         var preserveStage = false
         defer { if !preserveStage { try? FileManager.default.removeItem(at: stage) } }
 
-        let zip = stage.appending(path: expected.archiveName)
-        try archive.write(to: zip, options: [.atomic])
         let extracted = stage.appending(path: "extracted", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: extracted, withIntermediateDirectories: false)
-        let replacement = try UpdateBundle.extract(zip, into: extracted)
-        guard try UpdateBundle.version(at: replacement) == expected else { throw UpdateVerificationError.bundle }
-        try UpdateBundle.verifyCode(at: replacement)
+        let replacement = try await stageReplacement(archive, in: stage, extracted: extracted, expected: expected)
+        progress.show("Installing the new version…")
         let replacementIdentity = try UpdateBundle.destination(replacement)
         try verifyDestination(destination, identity: identity, version: current)
         guard running(at: destination).isEmpty else { throw UpdateVerificationError.destination }
         try UpdateBundle.exchange(destination, replacement)
         // The extraction directory now holds the previous app. Keep it until the new app acknowledges launch.
         preserveStage = true
+        progress.show("Opening supermega3000…")
         let result = await launch(destination, arguments: ["--agent-workspace-update-ack", stage.lastPathComponent])
         switch result {
         case .launched(let application):
+            progress.show("Waiting for supermega3000 to finish opening…")
             if await acknowledged(application, in: stage) {
                 preserveStage = false
                 return
@@ -126,6 +123,7 @@ enum UpdateInstaller {
             // Launch Services can still open this path after our wait ended.
             throw RecoveryRequired(directory: extracted)
         }
+        progress.show("Restoring the previous version…")
         do {
             try verifyDestination(destination, identity: replacementIdentity, version: expected)
             try verifyDestination(replacement, identity: identity, version: current)
@@ -138,6 +136,41 @@ enum UpdateInstaller {
         throw UpdateVerificationError.bundle
     }
 
+    @concurrent
+    private static func verifyInstalledApp(
+        _ destination: URL, identity: UpdateBundle.Identity, version: ReleaseVersion
+    ) async throws {
+        try verifyDestination(destination, identity: identity, version: version)
+        try UpdateBundle.verifyCode(at: destination)
+    }
+
+    @concurrent
+    private static func verifiedArchive(
+        download: URL, destination: URL, identity: UpdateBundle.Identity,
+        current: ReleaseVersion, expected: ReleaseVersion
+    ) async throws -> Data {
+        try await verifyInstalledApp(destination, identity: identity, version: current)
+        let archive = try UpdateBundle.readFile(download.appending(path: expected.archiveName),
+            limit: UpdateRelease.archiveLimit)
+        let signature = try UpdateBundle.readFile(download.appending(path: expected.signatureName),
+            limit: UpdateRelease.signatureLimit)
+        try UpdateRelease.verify(archive: archive, signature: signature)
+        return archive
+    }
+
+    @concurrent
+    private static func stageReplacement(
+        _ archive: Data, in stage: URL, extracted: URL, expected: ReleaseVersion
+    ) async throws -> URL {
+        let zip = stage.appending(path: expected.archiveName)
+        try archive.write(to: zip, options: [.atomic])
+        try FileManager.default.createDirectory(at: extracted, withIntermediateDirectories: false)
+        let replacement = try UpdateBundle.extract(zip, into: extracted)
+        guard try UpdateBundle.version(at: replacement) == expected else { throw UpdateVerificationError.bundle }
+        try UpdateBundle.verifyCode(at: replacement)
+        return replacement
+    }
+
     private static func verifyDestination(_ bundle: URL, identity: UpdateBundle.Identity, version: ReleaseVersion) throws {
         guard try UpdateBundle.destination(bundle) == identity, try UpdateBundle.version(at: bundle) == version else {
             throw UpdateVerificationError.destination
@@ -147,7 +180,8 @@ enum UpdateInstaller {
     @MainActor
     private static func running(at bundle: URL) -> [NSRunningApplication] {
         NSWorkspace.shared.runningApplications.filter {
-            !$0.isTerminated && $0.bundleURL?.resolvingSymlinksInPath().path == bundle.path
+            $0.processIdentifier != getpid() && !$0.isTerminated
+                && $0.bundleURL?.resolvingSymlinksInPath().path == bundle.path
         }
     }
 

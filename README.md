@@ -69,8 +69,11 @@ its stored login. Use the install steps above to replace an older copy directly.
 The session sidebar shows the running app's version at the bottom.
 **Update Available** appears above it and opens the release notes.
 You can also use **supermega3000 → Check for Updates…**. Choose **Later** to
-keep working or **Install and Restart** to verify the update. Once verified,
-the update sheet closes and the app restarts through the normal quit flow.
+keep working or **Install and Restart** to download and verify the latest
+stable release. Install checks GitHub again, so a newer release can replace
+the version shown when you opened the sheet. The sheet tracks the download
+and verification. After the app quits normally, an installer window shows
+progress until the new version opens.
 If workflow edits cannot be saved, you can choose **Keep Editing**.
 Terminal shells continue running in tmux.
 If a restart fails, the updater attempts to restore the previous app. Follow

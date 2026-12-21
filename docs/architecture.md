@@ -38,9 +38,12 @@ repository-level signing secret.
 a release is available or the user asks for a result. An ephemeral URL session
 checks the fixed GitHub API endpoint without cookies, credentials or a cache.
 The client accepts stable releases with strictly numeric versions and the
-exact ZIP and signature names. After the user requests installation, it
-downloads those two assets for the selected tag from GitHub, allowing HTTPS
-redirects only to GitHub release asset hosts. Each metadata request is limited
+exact ZIP and signature names. When the user requests installation, the
+controller refreshes the latest stable release relative to the installed
+version, updates the sheet and downloads the full ZIP and signature for the
+refreshed tag. An absent offer clears the cached update. A refresh error
+allows a retry. The client reports bytes accepted across both assets and
+allows HTTPS redirects only to GitHub release asset hosts. Each metadata request is limited
 to 512 KiB and 20 seconds. Each asset is limited to its validated size and 180
 seconds. After downloading, the client verifies
 the signature over the ZIP bytes using the pinned public key, then verifies
@@ -49,8 +52,10 @@ the extracted bundle identity, release version and macOS code signature.
 Only normal termination approval hands the download and destination identity
 to the embedded helper. Keeping the editor open clears that request. The
 helper derives the app path from its executable, waits for the original
-process to exit, then repeats the signature and bundle checks while staging
-on the destination volume. It exchanges the app bundles atomically and
+process to exit, then acquires the destination lock. A nonactivating progress
+window shows verification, staging, installation and startup. The helper
+repeats the signature and bundle checks off the main actor while staging on
+the destination volume. It exchanges the app bundles atomically and
 reopens the destination through Launch Services. The helper retains the old
 app until the new process acknowledges startup. A failed restart rolls back
 after the helper confirms the replacement process exited and verifies both
