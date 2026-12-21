@@ -101,6 +101,91 @@ struct ObservedSessionTests {
         #expect(try support.directory("Activity-v1", create: false) == nil)
     }
 
+    enum DiscoveryOutcome: CaseIterable {
+        case exit, unreadableThenExit, recover
+    }
+
+    @Test(arguments: DiscoveryOutcome.allCases)
+    @MainActor func hookFilesSurviveDiscoveryGapsUntilExitIsConfirmed(outcome: DiscoveryOutcome) async throws {
+        let tmux = try PrivateTmux()
+        defer { tmux.cleanup() }
+        let manager = try await agents(tmux)
+        let fixture = try GitFixture()
+        let repo = try LocalRepository(path: fixture.repository.path)
+        let task = WorkspaceTask(repository: repo)
+        let session = try await manager.start(
+            task: task, program: .codex, plan: .checkout(repo), size: tmux.size, observe: true)
+        let neighbor = try await manager.start(
+            task: task, program: .copilot, plan: .checkout(repo), size: tmux.size, observe: true)
+        try #require(session.observation == .hooks && neighbor.observation == .hooks)
+        let previous = try await manager.discover()
+        try #require(previous.contains(where: session.matches))
+
+        let support = await manager.store
+        let root = try support.root + "/Activity-v1"
+        let folder = URL(fileURLWithPath: root).appendingPathComponent(session.id.uuidString)
+        let signal = folder.appendingPathComponent("signal.json")
+        let neighborSignal = URL(fileURLWithPath: root)
+            .appendingPathComponent(neighbor.id.uuidString).appendingPathComponent("signal.json")
+        let signalBefore = try Data(contentsOf: signal)
+        let neighborBefore = try Data(contentsOf: neighborSignal)
+        let unrelated = folder.appendingPathComponent("unrelated")
+        let bytes = Data("mine".utf8)
+        try bytes.write(to: unrelated)
+
+        let socket = tmux.folder.appendingPathComponent("tmux-\(getuid())").appendingPathComponent(session.socket)
+        let serverSocket = try tmux.command(session.socket, ["display-message", "-p", "#{socket_path}"])
+        try #require(
+            URL(fileURLWithPath: serverSocket).resolvingSymlinksInPath().path == socket.resolvingSymlinksInPath().path)
+        let server = try #require(Int32(tmux.command(session.socket, ["display-message", "-p", "#{pid}"])))
+        try #require(server > 1)
+        try #require(kill(server, SIGSTOP) == 0)
+        var stopped = true
+        defer { if stopped { _ = kill(server, SIGCONT) } }
+
+        let firstGap = try await manager.discoverWithGaps(previous: previous)
+        #expect(firstGap.unknown == [session.id])
+        #expect(firstGap.sessions.contains(where: neighbor.matches))
+        #expect(!firstGap.sessions.contains(where: session.matches))
+        #expect(try Data(contentsOf: signal) == signalBefore)
+
+        let secondGap = try await manager.discoverWithGaps(previous: firstGap.sessions)
+        #expect(secondGap.unknown == [session.id])
+        #expect(try Data(contentsOf: signal) == signalBefore)
+
+        if outcome == .recover {
+            try #require(kill(server, SIGCONT) == 0)
+            stopped = false
+            let recovered = try await manager.discoverWithGaps(previous: secondGap.sessions)
+            #expect(recovered.unknown.isEmpty)
+            #expect(recovered.sessions.contains(where: session.matches))
+            #expect(try Data(contentsOf: signal) == signalBefore)
+        } else {
+            var lastLive = secondGap.sessions
+            if outcome == .unreadableThenExit {
+                try #require(kill(server, SIGCONT) == 0)
+                stopped = false
+                try tmux.command(
+                    session.socket, ["set-option", "-t", "=workspace:", "@aw-directory", "invalid!"])
+                let unreadable = try await manager.discoverWithGaps(previous: lastLive)
+                #expect(unreadable.unknown == [session.id])
+                #expect(try Data(contentsOf: signal) == signalBefore)
+                lastLive = unreadable.sessions
+            }
+            try #require(kill(server, SIGKILL) == 0)
+            stopped = false
+            try await waitUntil { kill(server, 0) == -1 && errno == ESRCH }
+            let info = try FileManager.default.attributesOfItem(atPath: socket.path)
+            try #require(info[.type] as? FileAttributeType == .typeSocket)
+            let exited = try await manager.discoverWithGaps(previous: lastLive)
+            #expect(exited.unknown.isEmpty)
+            #expect(!exited.sessions.contains(where: session.matches))
+            #expect(!FileManager.default.fileExists(atPath: signal.path))
+        }
+        #expect(try Data(contentsOf: unrelated) == bytes)
+        #expect(try Data(contentsOf: neighborSignal) == neighborBefore)
+    }
+
     @Test @MainActor func restoringAnInterruptedObserverRequiresFreshEvidenceNotReattachment() async throws {
         let tmux = try PrivateTmux()
         defer { tmux.cleanup() }
