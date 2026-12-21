@@ -1,30 +1,22 @@
 # supermega3000
 
-Open a native, Ghostty-powered terminal for a repository or issue. Type
-`codex`, `copilot` or any other command at the shell prompt. Add tabs for
-tests, builds or another agent without leaving the issue or Review. Your
-shells stay alive in tmux when you close the app.
+<img src="docs/app-icon.png" alt="supermega3000 app icon" width="96">
 
-Jira assignments and open GitHub issues share the sidebar. You can
-[view up to four sessions together](#split-the-terminal).
+supermega3000 is a native macOS workspace for opening terminals by repository
+or issue. Run Codex, Copilot, tests, or any shell command in Ghostty-powered
+tabs. tmux keeps your shells alive when you close the app.
 
-[Agent activity](#observe-an-agent-optional),
-[Library](#browse-the-library),
-[pull requests](#track-your-pull-requests) and
-[local code review](#review-local-changes)
-are optional. You can work without an issue tracker or remote.
+- Split the workspace into [up to four sessions](#split-the-terminal).
+- Bring GitHub issues, Jira assignments, and [pull requests](#track-your-pull-requests)
+  into the workspace when you need them.
+- [Review local changes](#review-local-changes), browse your [skill library](#browse-the-library),
+  and follow the [workflow guide](docs/README.md) to run checks and review evidence.
 
-Follow the [workflow guide](docs/README.md) to set up skills, audit a
-project, run checks and review the evidence for each acceptance criterion.
+## Install
 
-## Install a private release
-
-Use macOS 14 or later on Apple silicon or Intel. Install tmux and the GitHub
-CLI with `brew install tmux gh`, then sign in with
-`gh auth login --hostname github.com` using an account with access to
-`perrness/supermega3000`. The app uses that stored login for update checks.
-
-Choose a version from the [private GitHub Releases page](https://github.com/perrness/supermega3000/releases)
+Use macOS 14 or later on Apple silicon or Intel. Install tmux with
+`brew install tmux`. Choose a version on the
+[GitHub Releases page](https://github.com/perrness/supermega3000/releases)
 and set `version` below to its numeric version. The commands download the ZIP
 and matching signature into a new folder and verify them before opening the
 folder in Finder. Run `xcode-select --install` first if `swift` is unavailable.
@@ -32,11 +24,14 @@ folder in Finder. Run `xcode-select --install` first if `swift` is unavailable.
 ```sh
 (
   set -eu
-  version=0.1.0
+  version=0.10.0
   download=$(mktemp -d "${TMPDIR:-/tmp}/agent-workspace-install.XXXXXX")
   asset="supermega3000-$version-macOS.zip"
-  gh release download "v$version" --repo github.com/perrness/supermega3000 \
-    --pattern "$asset" --pattern "$asset.sig" --dir "$download"
+  base="https://github.com/perrness/supermega3000/releases/download/v$version"
+  for name in "$asset" "$asset.sig"; do
+    curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+      --output "$download/$name" "$base/$name"
+  done
   swift - "$download/$asset" <<'SWIFT'
 import CryptoKit
 import Foundation
@@ -68,7 +63,9 @@ The releases use ad hoc macOS signatures. If macOS blocks the first launch,
 open **System Settings → Privacy & Security** and use **Open Anyway** for the
 verified app.
 
-Release builds quietly check for updates on launch and every six hours.
+Release builds with the HTTPS updater check for updates anonymously on launch
+and every six hours. The updater in v0.10.0 and earlier uses the GitHub CLI and
+its stored login. Use the install steps above to replace an older copy directly.
 The session sidebar shows the running app's version at the bottom.
 **Update Available** appears above it and opens the release notes.
 You can also use **supermega3000 → Check for Updates…**. Choose **Later** to
@@ -113,7 +110,7 @@ workspace tab. Your login shell sets up the path for agent commands.
 For tmux, the app searches its inherited PATH, `~/.local/bin`,
 `/opt/homebrew/bin` and `/usr/local/bin`.
 
-### Publish a private release
+### Publish a release
 
 From the repository’s **Actions** tab, run **Release supermega3000** on
 `main` and pick patch, minor or major. The first release is `v0.1.0`.
@@ -122,12 +119,25 @@ changes since the previous release, and publishes the ZIP and detached
 signature after both are complete.
 
 To build the same universal package locally, run `make release VERSION=0.1.0`.
-The ZIP is in `.build/macos-release/dist`. The workflow signs it using the
-`AGENT_WORKSPACE_UPDATE_PRIVATE_KEY` repository secret. The maintainer’s
-backup is in the login Keychain under service
-`local.agentworkspace.app.update-signing` and account
-`perrness/supermega3000`. Keep that backup available so existing builds can
-verify future updates.
+The ZIP is in `.build/macos-release/dist`. The workflow signs the published
+ZIP in the protected `release` environment.
+
+## Privacy
+
+Sessions, checkout state, and optional agent activity records stay on your Mac.
+Commands and agents you run use their own accounts, network access, and privacy
+settings. The optional GitHub and Jira integrations contact their respective
+services. Jira credentials are stored in macOS Keychain. Releases contact GitHub
+for anonymous update checks and asset downloads.
+
+## Contributing and license
+
+See [Contributing](CONTRIBUTING.md) for local verification, pull requests, and
+guidance on sharing logs. Report security issues privately through
+[the security policy](SECURITY.md).
+
+The project is [MIT licensed](LICENSE). See the [third-party notices](THIRD_PARTY_NOTICES.md)
+for bundled dependencies.
 
 ## Choose a theme
 
@@ -243,10 +253,8 @@ names before starting because they can include words from the title.
 
 ## Connect Jira Cloud (optional)
 
-This private, local build supports one standard `*.atlassian.net` Jira Cloud
-site and account. It doesn't use a CLI's MCP sign-in, a backend, or Jira Data
-Center. Only use your own token if your organization allows it. This is
-not an authentication scheme for distribution to customers.
+Connect one standard `*.atlassian.net` Jira Cloud site and account. Use a
+personal scoped token if your organization allows it.
 
 1. Use an expiring [Jira API token with scopes](https://support.atlassian.com/atlassian-account/docs/manage-api-tokens-for-your-atlassian-account/):
    `read:jira-user` and `read:jira-work`. No write or admin scopes are

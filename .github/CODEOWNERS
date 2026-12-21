@@ -1,0 +1,12 @@
+/.github/CODEOWNERS @perrness
+/.github/actions/ @perrness
+/.github/workflows/ @perrness
+/.github/dependabot.yml @perrness
+/Makefile @perrness
+/Package.swift @perrness
+/Package.resolved @perrness
+/Support/ @perrness
+/Sources/AgentWorkspace/UpdateClient.swift @perrness
+/Sources/AgentWorkspace/UpdateController.swift @perrness
+/Sources/AgentWorkspaceUpdate/ @perrness
+/Sources/AgentWorkspaceUpdateInstaller/ @perrness

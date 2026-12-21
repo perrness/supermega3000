@@ -20,13 +20,8 @@ app:
 	install -S -m 755 .build/debug/AgentWorkspace "$(APP)/MacOS/AgentWorkspace"
 	cp Support/Info.plist "$(APP)/"
 	# SwiftPM resources can be read-only. Sync the generated bundle on rebuilds.
-	rsync -a --delete Sources/AgentWorkspace/Resources/ .build/debug/GhosttyKit_GhosttyTerminal.bundle \
-		.build/artifacts/libghostty-spm/libghostty/GhosttyKit.xcframework/macos-*/Headers/Licenses "$(APP)/Resources/"
-	install -m 644 .build/checkouts/DisplayLink/LICENSE "$(APP)/Resources/Licenses/DisplayLink.txt"
-	for parser in tree-sitter tree-sitter-java tree-sitter-kotlin tree-sitter-c-sharp; do \
-		install -m 644 ".build/checkouts/$$parser/LICENSE" "$(APP)/Resources/Licenses/$$parser.txt" || exit; \
-	done
-	install -m 644 .build/checkouts/tree-sitter/lib/src/unicode/LICENSE "$(APP)/Resources/Licenses/tree-sitter-icu.txt"
+	rsync -a --delete Sources/AgentWorkspace/Resources/ .build/debug/GhosttyKit_GhosttyTerminal.bundle "$(APP)/Resources/"
+	/bin/bash Support/copy-licenses.sh .build "$(APP)/Resources"
 	codesign --force --sign - "$(BUNDLE)"
 	# Refresh the cached macOS icon after incremental builds.
 	touch "$(BUNDLE)"
