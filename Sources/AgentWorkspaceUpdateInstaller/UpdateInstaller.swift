@@ -114,32 +114,37 @@ enum UpdateInstaller {
         preserveStage = true
         progress.show("Opening supermega3000…")
         let result = await launch(destination, arguments: ["--agent-workspace-update-ack", stage.lastPathComponent])
+        let outcome: InstallerRecovery.LaunchOutcome
         switch result {
         case .launched(let application):
             progress.show("Waiting for supermega3000 to finish opening…")
             if await acknowledged(application, in: stage) {
-                preserveStage = false
-                return
+                outcome = .acknowledged
+            } else {
+                outcome = application.isTerminated ? .terminatedBeforeAcknowledgement : .runningUnacknowledged
             }
-            // A running app with no acknowledgement may already own user work.
-            guard application.isTerminated else { throw RecoveryRequired(directory: extracted) }
         case .failed:
-            break
+            outcome = .failed
         case .timedOut:
-            // Launch Services can still open this path after our wait ended.
-            throw RecoveryRequired(directory: extracted)
+            outcome = .timedOut
         }
-        progress.show("Restoring the previous version…")
-        do {
+
+        let decision = InstallerRecovery.resolve(outcome) {
+            progress.show("Restoring the previous version…")
             try verifyDestination(destination, identity: replacementIdentity, version: expected)
             try verifyDestination(replacement, identity: identity, version: current)
             guard running(at: destination).isEmpty else { throw UpdateVerificationError.destination }
             try UpdateBundle.exchange(destination, replacement)
-        } catch {
+        }
+        switch decision {
+        case .installed:
+            preserveStage = false
+        case .restoredPreviousVersion:
+            preserveStage = false
+            throw UpdateVerificationError.bundle
+        case .manualRecovery:
             throw RecoveryRequired(directory: extracted)
         }
-        preserveStage = false
-        throw UpdateVerificationError.bundle
     }
 
     @concurrent
