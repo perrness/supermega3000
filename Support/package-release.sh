@@ -35,7 +35,7 @@ done
 cp Support/Info.plist "$contents/"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $version" -c "Set :CFBundleShortVersionString $version" \
     -c 'Add :AgentWorkspaceReleaseBuild bool true' "$contents/Info.plist"
-rsync -a Sources/AgentWorkspace/Resources/ "$bin/GhosttyKit_GhosttyTerminal.bundle" "$contents/Resources/"
+/bin/bash Support/copy-resources.sh "$bin" "$contents"
 /bin/bash Support/copy-licenses.sh "$scratch" "$contents/Resources"
 
 /usr/bin/codesign --force --sign - "$contents/MacOS/AgentWorkspaceUpdateInstaller"

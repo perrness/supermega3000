@@ -20,7 +20,7 @@ app:
 	install -S -m 755 .build/debug/AgentWorkspace "$(APP)/MacOS/AgentWorkspace"
 	cp Support/Info.plist "$(APP)/"
 	# SwiftPM resources can be read-only. Sync the generated bundle on rebuilds.
-	rsync -a --delete Sources/AgentWorkspace/Resources/ .build/debug/GhosttyKit_GhosttyTerminal.bundle "$(APP)/Resources/"
+	/bin/bash Support/copy-resources.sh .build/debug "$(APP)"
 	/bin/bash Support/copy-licenses.sh .build "$(APP)/Resources"
 	codesign --force --sign - "$(BUNDLE)"
 	# Refresh the cached macOS icon after incremental builds.
