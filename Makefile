@@ -7,6 +7,11 @@ TEST_FLAGS = $(if $(TEST_PLUGINS),-Xswiftc -plugin-path -Xswiftc "$(TEST_PLUGINS
 # Some Command Line Tools releases ship Testing as a framework but omit the Foundation overlay module.
 ifneq ($(wildcard $(TEST_FRAMEWORKS)/Testing.framework),)
 TEST_FLAGS += -Xswiftc -F"$(TEST_FRAMEWORKS)" -Xlinker -rpath -Xlinker "$(TEST_FRAMEWORKS)"
+# Swift 6.3's Testing framework loads its interop library when the test bundle opens.
+TEST_LIBRARIES = $(DEVELOPER_DIR)/Library/Developer/usr/lib
+ifneq ($(wildcard $(TEST_LIBRARIES)/lib_TestingInterop.dylib),)
+TEST_FLAGS += -Xlinker -rpath -Xlinker "$(TEST_LIBRARIES)"
+endif
 ifeq ($(wildcard $(TEST_FRAMEWORKS)/_Testing_Foundation.framework/Modules/*),)
 TEST_FLAGS += -Xswiftc -Xfrontend -Xswiftc -disable-cross-import-overlays
 endif
