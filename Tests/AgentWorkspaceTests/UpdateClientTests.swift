@@ -141,7 +141,24 @@ struct UpdateClientTests {
             #expect(body == "not a ZIP")
             return .body(200, "fake")
         }
-        try await assertPrepare(client, failsWith: body == "not a ZIP" ? .verification : .download)
+        let progress = OSAllocatedUnfairLock(initialState: [UpdatePreparationProgress]())
+        try await assertPrepare(client, failsWith: body == "not a ZIP" ? .verification : .download) { event in
+            progress.withLock { $0.append(event) }
+        }
+        let events = progress.withLock { $0 }
+        let bytes = events.compactMap { event -> Int? in
+            guard case let .downloading(received, total) = event else { return nil }
+            #expect(total == 13)
+            return received
+        }
+        #expect(bytes == Array(Set(bytes)).sorted())
+        if body == "not a ZIP" {
+            #expect(bytes.suffix(2).elementsEqual([9, 13]))
+            #expect(events.last == .verifying)
+        } else {
+            #expect(bytes.allSatisfy { $0 < 9 })
+            #expect(!events.contains(.verifying))
+        }
     }
 
     @Test func cancellationStopsTheRequest() async throws {
@@ -173,14 +190,17 @@ struct UpdateClientTests {
         }
     }
 
-    private func assertPrepare(_ client: UpdateClient, failsWith problem: UpdateProblem) async throws {
+    private func assertPrepare(
+        _ client: UpdateClient, failsWith problem: UpdateProblem,
+        progress: @escaping @Sendable (UpdatePreparationProgress) -> Void = { _ in }
+    ) async throws {
         let folder = try UpdateBundle.privateDirectory(in: FileManager.default.temporaryDirectory, prefix: "update-test")
         defer { try? FileManager.default.removeItem(at: folder) }
         let bundle = folder.appending(path: UpdateRelease.bundleName, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: false)
         let version = try #require(ReleaseVersion("0.2.0"))
         let offer = UpdateOffer(version: version, notes: "", archiveSize: 9, signatureSize: 4)
-        await #expect(throws: problem) { try await client.prepare(offer, for: bundle) }
+        await #expect(throws: problem) { try await client.prepare(offer, for: bundle, progress: progress) }
     }
 }
 

@@ -6,6 +6,25 @@ struct UpdateOffer: Equatable, Sendable {
     let notes: String
     let archiveSize: Int
     let signatureSize: Int
+
+    var downloadSize: Int { archiveSize + signatureSize }
+}
+
+enum UpdatePreparationProgress: Equatable, Sendable {
+    case downloading(received: Int, total: Int)
+    case verifying
+    case preparing
+
+    func canAdvance(to next: Self) -> Bool {
+        switch (self, next) {
+        case let (.downloading(received, total), .downloading(nextReceived, nextTotal)):
+            nextReceived > received && nextReceived <= total && nextTotal == total
+        case (.downloading, .verifying), (.downloading, .preparing), (.verifying, .preparing):
+            true
+        default:
+            false
+        }
+    }
 }
 
 enum UpdateProblem: LocalizedError {
@@ -73,13 +92,23 @@ struct UpdateClient: Sendable {
     }
 
     @concurrent
-    func prepare(_ offer: UpdateOffer, for bundle: URL) async throws -> PreparedUpdate {
+    func prepare(
+        _ offer: UpdateOffer, for bundle: URL,
+        progress: @escaping @Sendable (UpdatePreparationProgress) -> Void = { _ in }
+    ) async throws -> PreparedUpdate {
         guard let destination = try? UpdateBundle.destination(bundle) else { throw UpdateProblem.destination }
         guard (1...UpdateRelease.archiveLimit).contains(offer.archiveSize),
             (1...UpdateRelease.signatureLimit).contains(offer.signatureSize)
         else { throw UpdateProblem.download }
-        let archive = try await download(offer.version.archiveName, version: offer.version, size: offer.archiveSize)
-        let signature = try await download(offer.version.signatureName, version: offer.version, size: offer.signatureSize)
+        let total = offer.downloadSize
+        let archive = try await download(offer.version.archiveName, version: offer.version, size: offer.archiveSize) {
+            progress(.downloading(received: $0, total: total))
+        }
+        let signature = try await download(offer.version.signatureName, version: offer.version, size: offer.signatureSize) {
+            progress(.downloading(received: offer.archiveSize + $0, total: total))
+        }
+        try Task.checkCancellation()
+        progress(.verifying)
         guard let stage = try? UpdateBundle.privateDirectory(in: FileManager.default.temporaryDirectory,
             prefix: UpdateBundle.downloadPrefix)
         else { throw UpdateProblem.destination }
@@ -93,6 +122,7 @@ struct UpdateClient: Sendable {
             let app = try UpdateBundle.extract(zip, into: extracted)
             guard try UpdateBundle.version(at: app) == offer.version else { throw UpdateVerificationError.bundle }
             try UpdateBundle.verifyCode(at: app)
+            progress(.preparing)
             try FileManager.default.removeItem(at: extracted)
             try Task.checkCancellation()
             return PreparedUpdate(directory: stage, identity: destination, version: offer.version)
@@ -107,18 +137,21 @@ struct UpdateClient: Sendable {
         try await fetch(url, timeout: 20, limit: Self.metadataLimit, problem: .request)
     }
 
-    private func download(_ name: String, version: ReleaseVersion, size: Int) async throws -> Data {
+    private func download(
+        _ name: String, version: ReleaseVersion, size: Int, progress: @escaping @Sendable (Int) -> Void
+    ) async throws -> Data {
         let url = Self.downloads.appending(path: version.tag).appending(path: name)
-        let result = try await fetch(url, timeout: 180, limit: size, problem: .download)
+        let result = try await fetch(url, timeout: 180, limit: size, problem: .download, progress: progress)
         guard result.status == 200, result.body.count == size else { throw UpdateProblem.download }
         return result.body
     }
 
     private func fetch(
-        _ url: URL, timeout: TimeInterval, limit: Int, problem: UpdateProblem
+        _ url: URL, timeout: TimeInterval, limit: Int, problem: UpdateProblem,
+        progress: (@Sendable (Int) -> Void)? = nil
     ) async throws -> UpdateTransfer.Response {
         try Task.checkCancellation()
-        let transfer = UpdateTransfer(limit: limit, problem: problem)
+        let transfer = UpdateTransfer(limit: limit, problem: problem, progress: progress)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
         configuration.urlCredentialStorage = nil
@@ -155,13 +188,17 @@ private final class UpdateTransfer: NSObject, URLSessionDataDelegate, @unchecked
     private let completion: AsyncThrowingStream<Response, Error>.Continuation
     private let limit: Int
     private let problem: UpdateProblem
+    private let progress: (@Sendable (Int) -> Void)?
     private var status: Int?
     private var body = Data()
+    private var lastProgress: ContinuousClock.Instant?
+    private var exceededLimit = false
 
-    init(limit: Int, problem: UpdateProblem) {
+    init(limit: Int, problem: UpdateProblem, progress: (@Sendable (Int) -> Void)?) {
         (responses, completion) = AsyncThrowingStream.makeStream(bufferingPolicy: .bufferingOldest(1))
         self.limit = limit
         self.problem = problem
+        self.progress = progress
     }
 
     func request(to url: URL) -> URLRequest {
@@ -235,16 +272,23 @@ private final class UpdateTransfer: NSObject, URLSessionDataDelegate, @unchecked
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard status != nil, !exceededLimit, !data.isEmpty else { return }
         guard data.count <= limit - body.count else {
+            exceededLimit = true
             completion.finish(throwing: problem)
             dataTask.cancel()
             return
         }
         body.append(data)
+        guard let progress else { return }
+        let now = ContinuousClock.now
+        if let lastProgress, body.count < limit, lastProgress.duration(to: now) < .milliseconds(100) { return }
+        lastProgress = now
+        progress(body.count)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard error == nil, let status else {
+        guard error == nil, !exceededLimit, let status else {
             completion.finish(throwing: problem)
             return
         }

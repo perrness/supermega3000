@@ -1,26 +1,28 @@
 import AgentWorkspaceUpdate
 import Observation
-import SwiftUI
+import AppKit
 
 @MainActor
 @Observable
 final class UpdateController {
     private enum Activity: Equatable {
-        case checking, preparing, dismissingDetails(UUID), scheduledQuit(UUID), awaitingQuit
+        case checking, refreshing, preparing, dismissingDetails(UUID), scheduledQuit(UUID), awaitingQuit
     }
 
     private let bundle: URL
     private let installed: ReleaseVersion?
     private let latest: @Sendable (ReleaseVersion) async throws -> UpdateOffer?
-    private let prepare: @Sendable (UpdateOffer, URL) async throws -> PreparedUpdate
+    private let prepare: @Sendable (UpdateOffer, URL, @escaping @Sendable (UpdatePreparationProgress) -> Void) async throws -> PreparedUpdate
     private let scheduleQuit: (@escaping @MainActor @Sendable () -> Void) -> Void
     private let requestQuit: () -> Void
     private var periodic: Task<Void, Never>?
     private var activity: Activity?
     private var reportsCheckResult = false
     private var preparation: UUID?
+    private var preparationTask: Task<Void, Never>?
     private var prepared: PreparedUpdate?
     private(set) var offer: UpdateOffer?
+    private(set) var preparationProgress: UpdatePreparationProgress?
     private var checkMessage: String?
     private var installMessage: String?
     var message: String? { installMessage ?? checkMessage }
@@ -30,7 +32,7 @@ final class UpdateController {
     init(
         bundle: Bundle = .main,
         latest: @escaping @Sendable (ReleaseVersion) async throws -> UpdateOffer? = UpdateClient().latest,
-        prepare: @escaping @Sendable (UpdateOffer, URL) async throws -> PreparedUpdate = UpdateClient().prepare,
+        prepare: @escaping @Sendable (UpdateOffer, URL, @escaping @Sendable (UpdatePreparationProgress) -> Void) async throws -> PreparedUpdate = UpdateClient().prepare,
         scheduleQuit: @escaping (@escaping @MainActor @Sendable () -> Void) -> Void = { action in
             // AppKit's termination loop can service the asynchronous workflow save from here.
             RunLoop.main.perform { MainActor.assumeIsolated { action() } }
@@ -61,14 +63,20 @@ final class UpdateController {
     var canShowDetails: Bool {
         switch activity {
         case .dismissingDetails, .scheduledQuit, .awaitingQuit: false
-        case nil, .checking, .preparing: true
+        case nil, .checking, .refreshing, .preparing: true
         }
     }
 
     var progress: String? {
         switch activity {
         case .checking: "Checking for updates…"
-        case .preparing: "Downloading and verifying update…"
+        case .refreshing: "Checking for the latest release…"
+        case .preparing:
+            switch preparationProgress {
+            case .downloading, nil: "Downloading update…"
+            case .verifying: "Verifying update…"
+            case .preparing: "Preparing to restart…"
+            }
         case .dismissingDetails, .scheduledQuit, .awaitingQuit: "Waiting for supermega3000 to quit…"
         case nil: nil
         }
@@ -122,20 +130,33 @@ final class UpdateController {
     }
 
     func install() {
-        guard activity == nil, let offer else { return }
+        guard activity == nil, let installed, offer != nil else { return }
         let request = UUID()
         preparation = request
-        activity = .preparing
+        activity = .refreshing
         installMessage = nil
         checkMessage = nil
-        Task {
+        preparationTask = Task {
             do {
-                let result = try await prepare(offer, bundle)
+                let latestOffer = try await latest(installed)
+                guard preparation == request else { return }
+                offer = latestOffer
+                guard let latestOffer else {
+                    endPreparation()
+                    activity = nil
+                    checkMessage = "supermega3000 is up to date."
+                    return
+                }
+                activity = .preparing
+                preparationProgress = .downloading(received: 0, total: latestOffer.downloadSize)
+                let result = try await prepare(latestOffer, bundle) { [weak self] progress in
+                    Task { @MainActor in self?.report(progress, for: request) }
+                }
                 guard preparation == request else {
                     result.discard()
                     return
                 }
-                preparation = nil
+                endPreparation()
                 prepared = result
                 if presentsDetails {
                     activity = .dismissingDetails(request)
@@ -145,11 +166,24 @@ final class UpdateController {
                 }
             } catch {
                 guard preparation == request else { return }
-                preparation = nil
+                endPreparation()
                 activity = nil
                 installMessage = error.localizedDescription
             }
         }
+    }
+
+    private func report(_ progress: UpdatePreparationProgress, for request: UUID) {
+        guard preparation == request, activity == .preparing,
+            preparationProgress?.canAdvance(to: progress) == true
+        else { return }
+        preparationProgress = progress
+    }
+
+    private func endPreparation() {
+        preparation = nil
+        preparationTask = nil
+        preparationProgress = nil
     }
 
     func detailsDidDismiss() {
@@ -177,7 +211,8 @@ final class UpdateController {
 
     func finishQuit(approved: Bool) -> Bool {
         if preparation != nil {
-            preparation = nil
+            preparationTask?.cancel()
+            endPreparation()
             activity = nil
             if !approved { showCanceledInstall() }
             return approved
@@ -208,57 +243,5 @@ final class UpdateController {
     private func showCanceledInstall() {
         installMessage = "The update was canceled. Install and Restart when you’re ready to quit."
         presentsDetails = true
-    }
-}
-
-struct UpdateDetailsSheet: View {
-    @Bindable var updates: UpdateController
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text(updates.offer.map { "supermega3000 \($0.version.description)" } ?? "supermega3000 Updates")
-                .font(.title2.weight(.semibold))
-                .accessibilityAddTraits(.isHeader)
-            if let offer = updates.offer {
-                if let installed = updates.installedVersion {
-                    Text("Installed: \(installed)   •   Download: \(offer.archiveSize.formatted(.byteCount(style: .file)))")
-                        .foregroundStyle(.secondary)
-                }
-                ScrollView {
-                    Text(verbatim: offer.notes.isEmpty ? "No release notes were provided." : offer.notes)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(minHeight: 100, idealHeight: 200, maxHeight: 280)
-                .accessibilityLabel("Release Notes")
-            }
-            if let progress = updates.progress {
-                ProgressView(progress)
-                    .controlSize(.small)
-            }
-            if let message = updates.message {
-                Text(message)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            HStack {
-                Spacer()
-                Button(updates.offer == nil ? "Close" : "Later") { updates.presentsDetails = false }
-                    .keyboardShortcut(.cancelAction)
-                    .disabled(updates.working && updates.offer != nil)
-                if updates.message != nil {
-                    Button("Check Again") { updates.check(manual: true) }
-                        .disabled(updates.working)
-                }
-                if updates.offer != nil {
-                    Button("Install and Restart") { updates.install() }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(updates.working)
-                }
-            }
-        }
-        .padding(24)
-        .frame(width: 480)
-        .interactiveDismissDisabled(updates.working && updates.offer != nil)
     }
 }
