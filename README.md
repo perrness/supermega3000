@@ -1121,9 +1121,13 @@ tmux -N -L aw-UUID attach-session -t '=workspace'
 
 ## Verification
 
+Swift formatting uses four spaces for indentation and a 120-column line length.
+Run `make lint` to check formatting or `make format` to apply it.
+
 Before opening a pull request, run `make verify` from the repository root.
-It runs the Swift tests serially with the versions pinned in `Package.resolved`,
-then runs the Python release-planning tests.
+CI runs the same command. It checks Swift formatting, runs the Swift tests
+serially with the versions pinned in `Package.resolved`, then runs the Python
+release-planning tests.
 
 `make test` runs Swift Testing with disposable Git repositories, synthetic
 Jira responses, a GitHub CLI stand-in, an isolated credential store and

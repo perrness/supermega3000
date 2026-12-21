@@ -70,7 +70,8 @@ struct LibraryMaintenanceTests {
         #expect(before.copilotRoles.first?.model == "copilot-custom")
         #expect(before.copilotRoles.first?.effort == nil)
         #expect(!String(describing: before).contains("SECRET_value"))
-        try fixture.write("codex custom/agents/reviewer.toml", try fixture.text("skills' checkout/agents/reviewer.toml"))
+        try fixture.write(
+            "codex custom/agents/reviewer.toml", try fixture.text("skills' checkout/agents/reviewer.toml"))
         try fixture.mkdir("home's/.agents/skills")
         try FileManager.default.createSymbolicLink(
             atPath: fixture.root.path + "/home's/.agents/skills/plan",
@@ -87,7 +88,9 @@ struct LibraryMaintenanceTests {
         try FileManager.default.createSymbolicLink(
             atPath: fixture.root.path + "/codex custom/agents/linked.toml",
             withDestinationPath: fixture.root.path + "/outside.toml")
-        try fixture.write("codex custom/agents/prompt.toml", #"""
+        try fixture.write(
+            "codex custom/agents/prompt.toml",
+            #"""
             name = "prompt"
             developer_instructions = """
             Here is some sample text with a harmless escaped triple quote: \"""
@@ -106,7 +109,8 @@ struct LibraryMaintenanceTests {
         defer { fixture.cleanup() }
         try fixture.trust()
         let selection = fixture.selection
-        let missing = LibraryMaintenance(profiles: fixture.service.profiles, home: fixture.root.path + "/home's",
+        let missing = LibraryMaintenance(
+            profiles: fixture.service.profiles, home: fixture.root.path + "/home's",
             environment: ["PATH": fixture.root.path + "/missing"])
         #expect(throws: LaunchError.missing("python3")) { try missing.preview(selection) }
         #expect(missing.fallback(.evaluate, selection).hasSuffix("python3 -B -m unittest discover -s evals -v"))
@@ -119,7 +123,9 @@ struct LibraryMaintenanceTests {
         #expect(result.lines == ["Ran 1 test in 0.001s", "OK"])
         #expect(!fixture.exists("home's/preview"))
         try fixture.write("custom bin/codex", "#!/bin/sh\nexit 0\n", executable: true)
-        try fixture.write("custom bin/python3", """
+        try fixture.write(
+            "custom bin/python3",
+            """
             #!/bin/sh
             if [ "$1" = "--version" ]; then
                 case "$PWD" in
@@ -174,13 +180,14 @@ struct LibraryMaintenanceTests {
         defer { fixture.cleanup() }
         let producer = URL(fileURLWithPath: root)
         for file in try FileManager.default.contentsOfDirectory(at: producer, includingPropertiesForKeys: nil)
-            where file.lastPathComponent != ".git" {
+        where file.lastPathComponent != ".git" {
             let target = URL(fileURLWithPath: fixture.source.path).appendingPathComponent(file.lastPathComponent)
             if FileManager.default.fileExists(atPath: target.path) { try FileManager.default.removeItem(at: target) }
             try FileManager.default.copyItem(at: file, to: target)
         }
         try fixture.trust()
-        let service = LibraryMaintenance(profiles: fixture.service.profiles, home: fixture.root.path + "/home's",
+        let service = LibraryMaintenance(
+            profiles: fixture.service.profiles, home: fixture.root.path + "/home's",
             environment: TerminalLaunch.appEnvironment([
                 "PATH": "/usr/bin:/bin:" + fixture.root.path + "/client",
                 "CODEX_HOME": fixture.root.path + "/codex custom",
@@ -195,23 +202,29 @@ struct LibraryMaintenanceTests {
         // Switch to the isolated default homes for a fresh Codex and Copilot install.
         var environment = service.environment
         environment["CODEX_HOME"] = nil
-        let clean = LibraryMaintenance(profiles: service.profiles, home: fixture.root.path + "/home's",
+        let clean = LibraryMaintenance(
+            profiles: service.profiles, home: fixture.root.path + "/home's",
             environment: environment)
         let preview = try clean.preview(selection)
         try #require(preview.result.cleanPreview)
         #expect(try clean.apply(selection, preview: preview).status == 0)
-        #expect(clean.inventory(source: fixture.source).agents.contains { $0.location == "Codex" && $0.status == .copied })
+        #expect(
+            clean.inventory(source: fixture.source).agents.contains { $0.location == "Codex" && $0.status == .copied })
         let copilot = LibraryMaintenance.Selection(project: fixture.project, source: fixture.source, client: .copilot)
         let copilotPreview = try clean.preview(copilot)
         #expect(copilotPreview.result.cleanPreview)
         #expect(try clean.apply(copilot, preview: copilotPreview).status == 0)
-        #expect(clean.inventory(source: fixture.source).agents.contains { $0.location == "Copilot" && $0.status == .linked })
+        #expect(
+            clean.inventory(source: fixture.source).agents.contains { $0.location == "Copilot" && $0.status == .linked }
+        )
         // The producer optionally runs CLI discovery. The install-only stub clients
         // cannot answer those commands, so omit them from this offline run.
         try fixture.mkdir("eval bin")
         let python = try clean.invocation(.evaluate, selection).executable
-        try FileManager.default.createSymbolicLink(atPath: fixture.root.path + "/eval bin/python3", withDestinationPath: python)
-        let offline = LibraryMaintenance(profiles: clean.profiles, home: fixture.root.path + "/home's",
+        try FileManager.default.createSymbolicLink(
+            atPath: fixture.root.path + "/eval bin/python3", withDestinationPath: python)
+        let offline = LibraryMaintenance(
+            profiles: clean.profiles, home: fixture.root.path + "/home's",
             environment: ["PATH": fixture.root.path + "/eval bin:/usr/bin:/bin"])
         let evaluation = try offline.evaluate(selection)
         #expect(evaluation.status == 0 && evaluation.recognized)
@@ -224,7 +237,9 @@ private struct Fixture: Sendable {
     let project: LibraryCheckout
     let source: LibraryCheckout
     let service: LibraryMaintenance
-    var selection: LibraryMaintenance.Selection { .init(project: project, source: source, client: .codex, skipped: ["plan"]) }
+    var selection: LibraryMaintenance.Selection {
+        .init(project: project, source: source, client: .codex, skipped: ["plan"])
+    }
 
     static let installer = """
         : > "$HOME/preview"
@@ -249,14 +264,17 @@ private struct Fixture: Sendable {
         self.root = root
         func checkout(_ name: String) throws -> LibraryCheckout {
             let directory = root.appendingPathComponent(name, isDirectory: true)
-            try FileManager.default.createDirectory(at: directory.appendingPathComponent(".git"), withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(
+                at: directory.appendingPathComponent(".git"), withIntermediateDirectories: true)
             try Data("ref: refs/heads/main\n".utf8).write(to: directory.appendingPathComponent(".git/HEAD"))
             return try LibraryCatalog.trustedSource(at: directory)
         }
         project = try checkout("project")
         source = try checkout("skills' checkout")
-        service = LibraryMaintenance(profiles: .init(support: root.appendingPathComponent("app support")),
-            home: root.path + "/home's", environment: [
+        service = LibraryMaintenance(
+            profiles: .init(support: root.appendingPathComponent("app support")),
+            home: root.path + "/home's",
+            environment: [
                 "PATH": root.path + "/custom bin",
                 "CODEX_HOME": root.path + "/codex custom",
                 "COPILOT_HOME": root.path + "/copilot custom",
@@ -264,7 +282,9 @@ private struct Fixture: Sendable {
             ])
         try mkdir("home's")
         try write("custom bin/codex", "#!/bin/sh\nexit 0\n", executable: true)
-        try write("custom bin/python3", """
+        try write(
+            "custom bin/python3",
+            """
             #!/bin/sh
             if [ "$1" = "--version" ]; then echo "Python 3.11.0"; exit 0; fi
             shift
@@ -277,13 +297,17 @@ private struct Fixture: Sendable {
         try write("skills' checkout/scripts/link.py", Self.installer)
         try write("skills' checkout/plan/SKILL.md", "---\nname: plan\n---\n")
         try write("skills' checkout/agents/reviewer.toml", #"name = "reviewer""#)
-        try write("codex custom/agents/reviewer.toml", """
+        try write(
+            "codex custom/agents/reviewer.toml",
+            """
             name = "reviewer"
             model = "local-custom"
             model_reasoning_effort = 'high' # saved override
             developer_instructions = "SECRET_value"
             """)
-        try write("copilot custom/settings.json", """
+        try write(
+            "copilot custom/settings.json",
+            """
             {"token":"SECRET_value","subagents":{"agents":{"reviewer":{"model":"copilot-custom","token":"SECRET_value"}}}}
             """)
     }
@@ -291,7 +315,8 @@ private struct Fixture: Sendable {
     func trust() throws { _ = try service.profiles.update(project, trusting: source) { _ in } }
 
     func mkdir(_ path: String) throws {
-        try FileManager.default.createDirectory(at: root.appendingPathComponent(path), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: root.appendingPathComponent(path), withIntermediateDirectories: true)
     }
 
     func write(_ path: String, _ value: String, executable: Bool = false) throws {
@@ -303,7 +328,11 @@ private struct Fixture: Sendable {
         }
     }
 
-    func exists(_ path: String) -> Bool { FileManager.default.fileExists(atPath: root.appendingPathComponent(path).path) }
-    func text(_ path: String) throws -> String { try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8) }
+    func exists(_ path: String) -> Bool {
+        FileManager.default.fileExists(atPath: root.appendingPathComponent(path).path)
+    }
+    func text(_ path: String) throws -> String {
+        try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)
+    }
     func cleanup() { try? FileManager.default.removeItem(at: root) }
 }

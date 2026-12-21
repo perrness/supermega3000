@@ -41,8 +41,9 @@ struct SpecialistAction: Codable, Equatable, Sendable {
 
     static func permission(_ name: String, date: Date, call: String?) -> Self {
         let label = SpecialistEvent.label(toolAlias(name))
-        return Self(date: date, kind: .permission, phase: .started, tool: label, call: call,
-                    toolHash: label == nil ? undisplayableTool(name) : nil)
+        return Self(
+            date: date, kind: .permission, phase: .started, tool: label, call: call,
+            toolHash: label == nil ? undisplayableTool(name) : nil)
     }
 
     var title: String {
@@ -110,7 +111,8 @@ struct SpecialistAction: Codable, Equatable, Sendable {
     ) -> Self {
         let arguments: [String: Any]
         if let value = input as? String, let data = value.data(using: .utf8),
-            let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        {
             arguments = object
         } else {
             arguments = input as? [String: Any] ?? [:]
@@ -140,9 +142,10 @@ struct SpecialistAction: Codable, Equatable, Sendable {
             }
         }
         let label = SpecialistEvent.label(displayName)
-        return Self(date: date, kind: operation.0, phase: phase, tool: label ?? "Tool",
-                    file: operation.1.flatMap(basename), call: call,
-                    toolHash: label == nil && call != nil ? undisplayableTool(name) : nil)
+        return Self(
+            date: date, kind: operation.0, phase: phase, tool: label ?? "Tool",
+            file: operation.1.flatMap(basename), call: call,
+            toolHash: label == nil && call != nil ? undisplayableTool(name) : nil)
     }
 
     private static func patch(_ text: String) -> (Kind, String?) {
@@ -172,7 +175,7 @@ struct SpecialistAction: Codable, Equatable, Sendable {
         let subcommand = words.dropFirst().first
         switch executable {
         case "swift", "go", "cargo", "npm", "pnpm", "yarn", "make", "gradle", "gradlew", "mvn", "mvnw",
-             "xcodebuild", "bun", "dotnet":
+            "xcodebuild", "bun", "dotnet":
             if ["test", "tests", "check", "verify"].contains(subcommand) { return (.test, nil) }
             if ["build", "app", "compile", "package"].contains(subcommand) { return (.build, nil) }
             if subcommand == "run", words.count > 2 {
@@ -190,10 +193,14 @@ struct SpecialistAction: Codable, Equatable, Sendable {
         case "cat", "head", "tail", "less", "sed":
             guard !command.contains(where: { ";&|<>$`\\\n\r".contains($0) }) else { return (.command, nil) }
             let plainRead = words.count == 2 && executable != "sed"
-            let rangeRead = words.count == 4 && subcommand == "-n"
-                && (executable == "head" || executable == "tail" || (executable == "sed"
-                    && words[2].wholeMatch(of: /['"]?[0-9]+(,[0-9]+)?p['"]?/) != nil))
-            guard plainRead || rangeRead, let source = words.last, !source.hasPrefix("-") else { return (.command, nil) }
+            let rangeRead =
+                words.count == 4 && subcommand == "-n"
+                && (executable == "head" || executable == "tail"
+                    || (executable == "sed"
+                        && words[2].wholeMatch(of: /['"]?[0-9]+(,[0-9]+)?p['"]?/) != nil))
+            guard plainRead || rangeRead, let source = words.last, !source.hasPrefix("-") else {
+                return (.command, nil)
+            }
             return (.read, String(source))
         default: break
         }
@@ -210,7 +217,8 @@ struct SpecialistAction: Codable, Equatable, Sendable {
         guard path.utf8.count <= 1024,
             path.utf8.allSatisfy({ $0 >= 32 && $0 < 127 }),
             !path.contains(where: { ":\\?*|<>$`%#".contains($0) }),
-            !path.hasSuffix("/") else { return nil }
+            !path.hasSuffix("/")
+        else { return nil }
         let parts = path.split(separator: "/")
         guard !parts.contains(".."), let part = parts.last else { return nil }
         let leaf = String(part)
@@ -231,15 +239,18 @@ struct SpecialistAction: Codable, Equatable, Sendable {
 
         let stem = lower[..<dot]
         let parts = stem.split(whereSeparator: { ".-_".contains($0) })
-        guard !parts.contains(where: { part in
-            (part.utf8.count >= 16 && part.utf8.allSatisfy(hex))
-                || (part.utf8.count >= 8 && part.utf8.allSatisfy(digit))
-                || ["auth", "config", "env", "key", "keys", "private", "certificate", "oauth", "ssh"].contains(part)
-        }),
+        guard
+            !parts.contains(where: { part in
+                (part.utf8.count >= 16 && part.utf8.allSatisfy(hex))
+                    || (part.utf8.count >= 8 && part.utf8.allSatisfy(digit))
+                    || ["auth", "config", "env", "key", "keys", "private", "certificate", "oauth", "ssh"].contains(part)
+            }),
             !containsUUID(stem),
             !["call_", "thread_", "agent_", "req_", "sk_", "ghp_", "github_pat_"].contains(where: stem.hasPrefix),
-            !["secret", "password", "passwd", "credential", "accesskey", "api_key", "apikey", "token", "private_key",
-              "id_rsa", "keychain", "keystore", "signingkey", "clientkey"].contains(where: stem.contains)
+            ![
+                "secret", "password", "passwd", "credential", "accesskey", "api_key", "apikey", "token", "private_key",
+                "id_rsa", "keychain", "keystore", "signingkey", "clientkey",
+            ].contains(where: stem.contains)
         else { return false }
         return true
     }

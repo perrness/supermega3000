@@ -127,7 +127,11 @@ final class ReviewController {
         else { return }
         defer { if token == visit { busy = false } }
         let read = Task.detached(priority: .utility) { [git] in try git.read(checkout) }
-        let result = await withTaskCancellationHandler { await read.result } onCancel: { read.cancel() }
+        let result = await withTaskCancellationHandler {
+            await read.result
+        } onCancel: {
+            read.cancel()
+        }
         guard token == visit, !Task.isCancelled else { return }
         switch result {
         case .failure(let failure):
@@ -166,7 +170,11 @@ final class ReviewController {
 
     func baseRefs(for checkout: ReviewCheckout) async throws -> [Data] {
         let read = Task.detached(priority: .utility) { [git] in try git.baseRefs(checkout) }
-        return try await withTaskCancellationHandler { try await read.value } onCancel: { read.cancel() }
+        return try await withTaskCancellationHandler {
+            try await read.value
+        } onCancel: {
+            read.cancel()
+        }
     }
 
     func chooseComparison(_ request: ReviewBranchRequest?, at checkout: ReviewCheckout, visit: UUID) async {
@@ -178,7 +186,9 @@ final class ReviewController {
         browser.clearFilters()
         updateBrowser()
         await readComparisons(visit: visit, startingAt: index, onlyOne: true)
-        if !Task.isCancelled, self.visit == visit, let first = browser.matches.first(where: { $0.root == checkout.path }) {
+        if !Task.isCancelled, self.visit == visit,
+            let first = browser.matches.first(where: { $0.root == checkout.path })
+        {
             browser.jump(to: first.file.id)
         }
     }
@@ -306,7 +316,11 @@ final class ReviewController {
             }
         }
         let read = Task.detached { [git] in try git.checkpoint(file, in: snapshot, scope: scope) }
-        let result = await withTaskCancellationHandler { await read.result } onCancel: { read.cancel() }
+        let result = await withTaskCancellationHandler {
+            await read.result
+        } onCancel: {
+            read.cancel()
+        }
         guard !Task.isCancelled, self.visit == visit, markRequest == request,
             currentFile(id)?.0.complete == true
         else { return }
@@ -344,7 +358,11 @@ final class ReviewController {
         guard self.visit == visit, let checkpoint = checkpoints[id], let (snapshot, file) = currentFile(id)
         else { throw CancellationError() }
         let read = Task.detached { [git] in try git.changes(since: checkpoint, to: file, in: snapshot) }
-        let result = await withTaskCancellationHandler { await read.result } onCancel: { read.cancel() }
+        let result = await withTaskCancellationHandler {
+            await read.result
+        } onCancel: {
+            read.cancel()
+        }
         guard !Task.isCancelled, self.visit == visit, checkpoints[id] == checkpoint,
             currentFile(id) != nil
         else { throw CancellationError() }
@@ -429,7 +447,8 @@ final class ReviewController {
         guideScope != nil && comparisons.contains { $0.snapshot?.files.isEmpty == false }
     }
 
-    func prepareGuide(task: ReviewPrompt.TaskContext? = nil, chat: ReviewChat? = nil,
+    func prepareGuide(
+        task: ReviewPrompt.TaskContext? = nil, chat: ReviewChat? = nil,
         requirements: ReviewRequirements? = nil
     ) -> ReviewGuideDraft? {
         guard canRequestGuide, let scope = guideScope else { return nil }
@@ -491,9 +510,13 @@ final class ReviewController {
     }
 
     func readRequirementInputs(request: UUID) async -> [ReviewCheckout: VerificationRun.Snapshot]? {
-        guard let current = guide?.request, current.id == request, isCurrentRequirementsMapping(current) else { return nil }
+        guard let current = guide?.request, current.id == request, isCurrentRequirementsMapping(current) else {
+            return nil
+        }
         let visit = self.visit
-        let comparisons = current.scope.comparisons.map { (checkout: $0.checkout, request: $0.request, digest: $0.digest) }
+        let comparisons = current.scope.comparisons.map {
+            (checkout: $0.checkout, request: $0.request, digest: $0.digest)
+        }
         let read = Task.detached(priority: .utility) { [git] in
             var inputs: [ReviewCheckout: VerificationRun.Snapshot] = [:]
             for entry in comparisons {
@@ -506,26 +529,34 @@ final class ReviewController {
             }
             return inputs
         }
-        let inputs = await withTaskCancellationHandler { await read.value } onCancel: { read.cancel() }
+        let inputs = await withTaskCancellationHandler {
+            await read.value
+        } onCancel: {
+            read.cancel()
+        }
         guard !Task.isCancelled, self.visit == visit, guide?.request.id == request,
-            isCurrentRequirementsMapping(current) else { return nil }
+            isCurrentRequirementsMapping(current)
+        else { return nil }
         return inputs
     }
 
-    func resolveRequirement(_ link: ReviewRequirementEvidence.Link, run: VerificationRun?,
-        inputs: [ReviewCheckout: VerificationRun.Snapshot]?) -> ReviewRequirementEvidence.Resolution
-    {
+    func resolveRequirement(
+        _ link: ReviewRequirementEvidence.Link, run: VerificationRun?,
+        inputs: [ReviewCheckout: VerificationRun.Snapshot]?
+    ) -> ReviewRequirementEvidence.Resolution {
         let checkout = link.plan.checkout
         guard let comparison = comparisons.first(where: { $0.checkout == checkout }) else {
             return .init(status: .stale, detail: "The linked checkout is outside this comparison.")
         }
-        return ReviewRequirementEvidence.resolve(link, run: run, checkout: checkout, current: inputs?[checkout],
+        return ReviewRequirementEvidence.resolve(
+            link, run: run, checkout: checkout, current: inputs?[checkout],
             revision: comparison.snapshot?.target.head, headOnly: comparison.branchRequest?.includeWorkingTree == false)
     }
 
-    func revalidateRequirementInvestigation(_ link: ReviewRequirementEvidence.Link,
-        expected: ReviewRequirementEvidence.Resolution, request: UUID) async -> Bool
-    {
+    func revalidateRequirementInvestigation(
+        _ link: ReviewRequirementEvidence.Link,
+        expected: ReviewRequirementEvidence.Resolution, request: UUID
+    ) async -> Bool {
         guard let inputs = await readRequirementInputs(request: request) else { return false }
         let fresh = resolveRequirement(link, run: expected.run, inputs: inputs)
         return fresh.status == expected.status && fresh.test?.id == expected.test?.id
@@ -544,9 +575,10 @@ final class ReviewController {
             throw WorkspaceError.changed
         }
         let snapshots = comparisons.compactMap(\.snapshot)
-        let stats = Dictionary(uniqueKeysWithValues: snapshots.flatMap(\.files).compactMap { file in
-            browser.stats(for: file).map { (file.id, $0) }
-        })
+        let stats = Dictionary(
+            uniqueKeysWithValues: snapshots.flatMap(\.files).compactMap { file in
+                browser.stats(for: file).map { (file.id, $0) }
+            })
         let read = Task.detached(priority: .utility) { [git] in
             var budget = ReviewComplexity.Budget()
             return try snapshots.map { try git.guideComplexity(in: $0, stats: stats, budget: &budget) }
@@ -571,8 +603,9 @@ final class ReviewController {
         let token = visit
         let candidate = ReviewGuide(request: request, result: result, verified: [])
         let flowSources = Set((result.flows ?? []).flatMap(\.nodes).compactMap(candidate.flowAnchor))
-        let requirementSources = Set(candidate.requirements.flatMap { $0.implementation + $0.tests }
-            .compactMap(candidate.requirementAnchor))
+        let requirementSources = Set(
+            candidate.requirements.flatMap { $0.implementation + $0.tests }
+                .compactMap(candidate.requirementAnchor))
         let offered = Dictionary(uniqueKeysWithValues: request.changes.map { ($0.id, $0) })
         var checks: [String: [UUID: [ReviewGuide.Anchor]]] = [:]
         for entry in candidate.groups {
@@ -584,15 +617,19 @@ final class ReviewController {
             }
         }
         var trackedChecks: [Data: Set<ReviewGuide.TrackedAnchor>] = [:]
-        let complexitySources = Set((result.complexity ?? []).flatMap(\.anchors)
-            .filter { request.offered.contains($0.change) })
-        for source in flowSources.union(requirementSources).union(complexitySources.map(ReviewGuide.SourceAnchor.change)) {
+        let complexitySources = Set(
+            (result.complexity ?? []).flatMap(\.anchors)
+                .filter { request.offered.contains($0.change) })
+        for source in flowSources.union(requirementSources).union(
+            complexitySources.map(ReviewGuide.SourceAnchor.change))
+        {
             switch source {
             case .tracked(let anchor):
                 trackedChecks[Data(anchor.checkout.utf8), default: []].insert(anchor)
             case .change(let anchor):
                 guard let change = offered[anchor.change], let (_, file) = guideFile(change),
-                    anchor.start > 0, anchor.end >= anchor.start else { continue }
+                    anchor.start > 0, anchor.end >= anchor.start
+                else { continue }
                 checks[change.root, default: [:]][file.id, default: []].append(anchor)
             }
         }
@@ -604,8 +641,9 @@ final class ReviewController {
                 try Task.checkCancellation()
                 let path = snapshot.target.checkout.path
                 let anchors = checks[path] ?? [:]
-                tracked.formUnion(try git.guideTrackedAnchors(trackedChecks[Data(path.utf8)] ?? [], in: snapshot)
-                    .map(ReviewGuide.SourceAnchor.tracked))
+                tracked.formUnion(
+                    try git.guideTrackedAnchors(trackedChecks[Data(path.utf8)] ?? [], in: snapshot)
+                        .map(ReviewGuide.SourceAnchor.tracked))
                 verified.formUnion(try git.guideAnchors(anchors, in: snapshot))
             }
             return (verified, tracked)
@@ -620,8 +658,10 @@ final class ReviewController {
             throw WorkspaceError("The task, criteria or comparison changed. Regenerate the guide.")
         }
         let available = tracked.union(verified.map(ReviewGuide.SourceAnchor.change))
-        guide = ReviewGuide(request: request, result: result, verified: verified,
-            flowSources: available.intersection(flowSources), requirementSources: available.intersection(requirementSources),
+        guide = ReviewGuide(
+            request: request, result: result, verified: verified,
+            flowSources: available.intersection(flowSources),
+            requirementSources: available.intersection(requirementSources),
             complexitySources: verified.intersection(complexitySources))
         requirementDecisions = [:]
     }
@@ -653,11 +693,13 @@ final class ReviewController {
     func openGuideAnchor(_ anchor: ReviewGuide.Anchor, criterion: String? = nil) -> GuideLanding? {
         if let criterion {
             guard let guide, isCurrentRequirementsMapping(guide.request),
-                guide.hasRequirementSource(.change(anchor), criterion: criterion) else { return nil }
+                guide.hasRequirementSource(.change(anchor), criterion: criterion)
+            else { return nil }
             return openGuideChangedSource(anchor)
         }
-        guard let guide, guide.groups.contains(where: { $0.anchors.contains(anchor) && guide.isNavigable(anchor, in: $0) })
-            || guide.flowSources.contains(.change(anchor)) || guide.complexitySources.contains(anchor)
+        guard let guide,
+            guide.groups.contains(where: { $0.anchors.contains(anchor) && guide.isNavigable(anchor, in: $0) })
+                || guide.flowSources.contains(.change(anchor)) || guide.complexitySources.contains(anchor)
         else { return nil }
         return openGuideChangedSource(anchor)
     }
@@ -668,15 +710,20 @@ final class ReviewController {
         return GuideLanding(navigation: browser.navigation, file: file, side: anchor.side.source, line: anchor.start)
     }
 
-    func isCurrentTrackedGuideSource(_ anchor: ReviewGuide.TrackedAnchor, request: UUID, criterion: String? = nil) -> Bool {
+    func isCurrentTrackedGuideSource(_ anchor: ReviewGuide.TrackedAnchor, request: UUID, criterion: String? = nil)
+        -> Bool
+    {
         guard let guide, guide.request.id == request, guide.request.scope == guideScope else { return false }
         if let criterion {
-            return isCurrentRequirementsMapping(guide.request) && guide.hasRequirementSource(.tracked(anchor), criterion: criterion)
+            return isCurrentRequirementsMapping(guide.request)
+                && guide.hasRequirementSource(.tracked(anchor), criterion: criterion)
         }
         return guide.flowSources.contains(.tracked(anchor))
     }
 
-    func trackedGuideSource(_ anchor: ReviewGuide.TrackedAnchor, request: UUID, criterion: String? = nil) async throws -> ReviewDiff {
+    func trackedGuideSource(_ anchor: ReviewGuide.TrackedAnchor, request: UUID, criterion: String? = nil) async throws
+        -> ReviewDiff
+    {
         let token = visit
         guard isCurrentTrackedGuideSource(anchor, request: request, criterion: criterion),
             let snapshot = comparisons.first(where: { $0.id.utf8.elementsEqual(anchor.checkout.utf8) })?.snapshot
@@ -695,9 +742,11 @@ final class ReviewController {
     }
 
     func copyTrackedGuideLines(
-        _ rows: IndexSet, in diff: ReviewDiff, anchor: ReviewGuide.TrackedAnchor, request: UUID, criterion: String? = nil
+        _ rows: IndexSet, in diff: ReviewDiff, anchor: ReviewGuide.TrackedAnchor, request: UUID,
+        criterion: String? = nil
     ) -> Bool {
-        guard isCurrentTrackedGuideSource(anchor, request: request, criterion: criterion), let section = diff.sections.first,
+        guard isCurrentTrackedGuideSource(anchor, request: request, criterion: criterion),
+            let section = diff.sections.first,
             let text = section.excerpt(rows, includeCode: true)
         else { return false }
         let checkout = ReviewFile.display(anchor.checkout)
@@ -742,25 +791,30 @@ final class ReviewController {
         source: SourceRequest?, task: ReviewPrompt.TaskContext?
     ) -> String? {
         guard isCurrentSelectionDocument(diff, visit: visit, source: source) else { return nil }
-        let snapshots = Dictionary(uniqueKeysWithValues: comparisons.compactMap { comparison in
-            comparison.problem == nil ? comparison.snapshot.map { (comparison.id, $0) } : nil
-        })
+        let snapshots = Dictionary(
+            uniqueKeysWithValues: comparisons.compactMap { comparison in
+                comparison.problem == nil ? comparison.snapshot.map { (comparison.id, $0) } : nil
+            })
         let includesTaskCheckout = diff.sections.contains {
             $0.root == primaryCheckout?.path && rows.intersects(integersIn: $0.lines)
         }
-        return ReviewPrompt.make(intent, rows: rows, diff: diff, snapshots: snapshots,
+        return ReviewPrompt.make(
+            intent, rows: rows, diff: diff, snapshots: snapshots,
             task: includesTaskCheckout && task?.task == context?.task.source ? task : nil)
     }
 
     func prevention(
         _ rows: IndexSet, in diff: ReviewDiff, visit: UUID, source: SourceRequest?
     ) -> ReviewPrevention? {
-        guard let context, let selection = selectionPrompt(.preventRecurrence, rows: rows,
-            in: diff, visit: visit, source: source, task: nil)
+        guard let context,
+            let selection = selectionPrompt(
+                .preventRecurrence, rows: rows,
+                in: diff, visit: visit, source: source, task: nil)
         else { return nil }
-        let roots = Set(diff.sections.filter { section in
-            rows.intersection(IndexSet(integersIn: section.lines)).contains { section.line(at: $0)?.isCode == true }
-        }.map(\.root))
+        let roots = Set(
+            diff.sections.filter { section in
+                rows.intersection(IndexSet(integersIn: section.lines)).contains { section.line(at: $0)?.isCode == true }
+            }.map(\.root))
         let inputs = comparisons.compactMap { comparison -> ReviewPrevention.Comparison? in
             guard roots.contains(comparison.id), comparison.problem == nil, let snapshot = comparison.snapshot
             else { return nil }
@@ -771,10 +825,13 @@ final class ReviewController {
     }
 
     func isCurrentPrevention(_ request: ReviewPrevention, visit: UUID) -> Bool {
-        self.visit == visit && context == request.context && request.comparisons.allSatisfy { input in
-            comparisons.contains { $0.checkout == input.checkout && $0.problem == nil
-                && $0.branchRequest == input.branch && $0.snapshot?.digest == input.digest }
-        }
+        self.visit == visit && context == request.context
+            && request.comparisons.allSatisfy { input in
+                comparisons.contains {
+                    $0.checkout == input.checkout && $0.problem == nil
+                        && $0.branchRequest == input.branch && $0.snapshot?.digest == input.digest
+                }
+            }
     }
 
     func verifyPrevention(_ request: ReviewPrevention, visit: UUID) async -> Bool {
@@ -810,7 +867,9 @@ final class ReviewController {
             } else if comparisons.count > 1 {
                 let branch = ReviewFile.display(snapshot.target.branch ?? "Detached HEAD")
                 let repository = label(for: comparison.checkout)
-                text = includeCode ? "Repository: \(repository) (\(branch))\n" + text : "\(repository) (\(branch)) / " + text
+                text =
+                    includeCode
+                    ? "Repository: \(repository) (\(branch))\n" + text : "\(repository) (\(branch)) / " + text
             }
             parts.append(text)
         }

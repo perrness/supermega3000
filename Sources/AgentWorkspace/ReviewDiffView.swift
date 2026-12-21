@@ -65,7 +65,8 @@ struct ReviewDiffView: View {
         let anchor = diff.sourceSide == nil ? diffAnchor : sourceAnchor
         let load = SourceLoad(request: request, needed: side != nil || showMethods || showStructure)
         VStack(spacing: 0) {
-            sourceControls(current, problem: failure?.request == request ? failure?.message : nil,
+            sourceControls(
+                current, problem: failure?.request == request ? failure?.message : nil,
                 available: request != nil)
             Divider()
             if finding {
@@ -82,7 +83,8 @@ struct ReviewDiffView: View {
                     controller: controller, diff: diff, navigation: browser.navigation, modeNavigation: navigation,
                     landing: anchor.flatMap { $0.file == browser.selection ? diff.row(for: $0) : nil },
                     position: position,
-                    width: space.size.width, wrap: diff.sourceSide == nil && sideBySide ? true : wrap, sideBySide: sideBySide,
+                    width: space.size.width, wrap: diff.sourceSide == nil && sideBySide ? true : wrap,
+                    sideBySide: sideBySide,
                     copy: { copy($0, in: diff, source: source) },
                     ask: chat == nil ? nil : { insert($0, in: diff, source: source) },
                     preparePrompt: { prepare($0, rows: $1, in: diff, source: source) })
@@ -107,20 +109,27 @@ struct ReviewDiffView: View {
         }
         .sheet(item: $prevention.draft, onDismiss: insertPrevention) { draft in
             ReviewPreventionView(draft: draft) { skill, behavior, implementation, text in
-                guard !preventionInserting, prevention.draft?.id == draft.id, draft.launch.handoff.isCurrent() else { return }
+                guard !preventionInserting, prevention.draft?.id == draft.id, draft.launch.handoff.isCurrent() else {
+                    return
+                }
                 prevention.approve(draft.id) {
-                    let added = await draft.launch.insert(text, prompt: skill, revalidate: {
-                        await controller.verifyPrevention(draft.request, visit: visit)
-                    }, isLatest: { preventionInserting })
+                    let added = await draft.launch.insert(
+                        text, prompt: skill,
+                        revalidate: {
+                            await controller.verifyPrevention(draft.request, visit: visit)
+                        }, isLatest: { preventionInserting })
                     if added {
                         retainPrevention(draft, behavior: behavior, implementation: implementation)
                         position.receipt = "Added prompt to chat"
                     } else if controller.visit == visit {
-                        controller.error = "Couldn’t insert the prevention prompt. The comparison or terminal may have changed. Refresh and prepare the request again, or use Copy Prompt."
+                        controller.error =
+                            "Couldn’t insert the prevention prompt. The comparison or terminal may have changed. Refresh and prepare the request again, or use Copy Prompt."
                     }
                 }
             } copy: { behavior, implementation, text in
-                guard !preventionInserting, prevention.draft?.id == draft.id, draft.launch.handoff.isCurrent() else { return }
+                guard !preventionInserting, prevention.draft?.id == draft.id, draft.launch.handoff.isCurrent() else {
+                    return
+                }
                 preventionInserting = true
                 Task {
                     defer { preventionInserting = false }
@@ -140,7 +149,9 @@ struct ReviewDiffView: View {
             }
         }
         .sheet(item: $draft, onDismiss: insertDraft) { draft in
-            ReviewPromptEditor(title: draft.intent.rawValue, text: draft.text, chat: draft.chat, isCurrent: draft.isCurrent) { text in
+            ReviewPromptEditor(
+                title: draft.intent.rawValue, text: draft.text, chat: draft.chat, isCurrent: draft.isCurrent
+            ) { text in
                 var ready = draft
                 ready.text = text
                 pendingInsert = ready
@@ -164,13 +175,17 @@ struct ReviewDiffView: View {
             return nil
         }
         return HStack(spacing: 6) {
-            Picker("Review display", selection: Binding(
-                get: { side == nil ? sideBySide : nil }, set: { split in
-                    guard let split else { return }
-                    sideBySide = split
-                    if side != nil { changeMode(nil) }
-                }
-            )) {
+            Picker(
+                "Review display",
+                selection: Binding(
+                    get: { side == nil ? sideBySide : nil },
+                    set: { split in
+                        guard let split else { return }
+                        sideBySide = split
+                        if side != nil { changeMode(nil) }
+                    }
+                )
+            ) {
                 Text("Diff").tag(false as Bool?)
                 Text("Side by Side").tag(true as Bool?)
             }
@@ -205,7 +220,8 @@ struct ReviewDiffView: View {
                             .help("Leave \(focusedMethod.name) and show the complete source")
                     }
                 } label: {
-                    Label(side.map { "Reading " + $0.rawValue } ?? "Read verified source",
+                    Label(
+                        side.map { "Reading " + $0.rawValue } ?? "Read verified source",
                         systemImage: side == nil ? "doc.text" : "doc.text.fill")
                 }
                 .modifier(ReviewHeaderLabel(compact: compactToolbar))
@@ -213,7 +229,8 @@ struct ReviewDiffView: View {
                 .help(side.map { "Reading " + $0.rawValue } ?? "Read one verified version")
             }
             if let id = controller.browser.selection, controller.checkpoints[id] != nil {
-                Button(expandedCheckpoint == id ? "Close changes since viewed" : "Compare changes since viewed",
+                Button(
+                    expandedCheckpoint == id ? "Close changes since viewed" : "Compare changes since viewed",
                     systemImage: "clock.arrow.circlepath"
                 ) {
                     expandedCheckpoint = expandedCheckpoint == id ? nil : id
@@ -235,7 +252,11 @@ struct ReviewDiffView: View {
         }
         .buttonStyle(.borderless).labelStyle(.iconOnly)
         .font(.caption).controlSize(.small).padding(.horizontal, 8).frame(height: 32)
-        .onGeometryChange(for: Bool.self) { $0.size.width < 640 } action: { compactToolbar = $0 }
+        .onGeometryChange(for: Bool.self) {
+            $0.size.width < 640
+        } action: {
+            compactToolbar = $0
+        }
     }
 
     private func methodsPanel(_ current: LoadedSource?, problem: String?) -> some View {
@@ -256,7 +277,9 @@ struct ReviewDiffView: View {
                                     VStack(alignment: .leading, spacing: 4) {
                                         HStack {
                                             Button {
-                                                jump(to: version.change(in: method), side: side, request: current.request)
+                                                jump(
+                                                    to: version.change(in: method), side: side, request: current.request
+                                                )
                                             } label: {
                                                 Text(verbatim: method.name).font(.callout.weight(.semibold))
                                             }
@@ -284,7 +307,7 @@ struct ReviewDiffView: View {
                                         Button(lineRange(line...line, side: side)) {
                                             jump(to: line, side: side, request: current.request)
                                         }
-                                            .buttonStyle(.borderless)
+                                        .buttonStyle(.borderless)
                                     }
                                 }
                             }
@@ -315,9 +338,12 @@ struct ReviewDiffView: View {
                         Text(verbatim: reason)
                         Text("Use the raw diff to review changes.")
                     case .summary(let summary):
-                        Label(summary.kind.rawValue, systemImage: summary.kind == .formatting
-                            ? "text.alignleft" : "chevron.left.forwardslash.chevron.right")
-                            .font(.headline)
+                        Label(
+                            summary.kind.rawValue,
+                            systemImage: summary.kind == .formatting
+                                ? "text.alignleft" : "chevron.left.forwardslash.chevron.right"
+                        )
+                        .font(.headline)
                         if summary.renamed { Text("File renamed") }
                         Text("Review behavior and exact edits in the raw diff.").foregroundStyle(.secondary)
                         if !summary.moves.isEmpty {
@@ -336,8 +362,10 @@ struct ReviewDiffView: View {
                             Divider()
                         }
                         if summary.omittedChanges > 0 {
-                            Text("Showing \(summary.changes.count) of \(summary.changes.count + summary.omittedChanges) edit blocks. See the diff for the rest.")
-                                .foregroundStyle(.secondary)
+                            Text(
+                                "Showing \(summary.changes.count) of \(summary.changes.count + summary.omittedChanges) edit blocks. See the diff for the rest."
+                            )
+                            .foregroundStyle(.secondary)
                         }
                     }
                 } else if let problem {
@@ -399,7 +427,8 @@ struct ReviewDiffView: View {
         return first == last ? "\(side.rawValue) line \(first)" : "\(side.rawValue) lines \(first)–\(last)"
     }
 
-    private func structureDetails(_ change: ReviewStructure.Change, current: LoadedSource, candidate: Bool) -> some View {
+    private func structureDetails(_ change: ReviewStructure.Change, current: LoadedSource, candidate: Bool) -> some View
+    {
         VStack(alignment: .leading, spacing: 6) {
             structureLocation(change.before, side: .before, current: current, candidate: candidate)
             structureLocation(change.after, side: .after, current: current, candidate: candidate)
@@ -416,7 +445,9 @@ struct ReviewDiffView: View {
                 if !candidate {
                     ForEach(version.methods.filter { $0.lines.overlaps(location.lines) }) { method in
                         Button {
-                            jump(to: max(method.lines.lowerBound, location.landing), side: side, request: current.request)
+                            jump(
+                                to: max(method.lines.lowerBound, location.landing), side: side, request: current.request
+                            )
                         } label: {
                             Text(verbatim: method.name).font(.callout.weight(.semibold))
                         }
@@ -437,7 +468,8 @@ struct ReviewDiffView: View {
     }
 
     private func currentAnchor(_ diff: ReviewDiff, side: ReviewSource.Side) -> ReviewDiff.Anchor? {
-        guard let file = controller.browser.selection, let row = position.table?.coordinator?.visibleAnchor(preferring: side)
+        guard let file = controller.browser.selection,
+            let row = position.table?.coordinator?.visibleAnchor(preferring: side)
         else { return nil }
         return diff.anchor(at: row, file: file, preferring: side)
     }
@@ -493,7 +525,10 @@ struct ReviewDiffView: View {
         guard let side, let loaded, loaded.request == controller.sourceRequest,
             let version = loaded.source[side], let file = controller.browser.current,
             let root = controller.browser.root
-        else { sourceDocument = nil; return }
+        else {
+            sourceDocument = nil
+            return
+        }
         sourceDocument = ReviewDiff(root: root, file: file, source: version.focus(focusedMethod))
     }
 
@@ -510,8 +545,10 @@ struct ReviewDiffView: View {
             updateSourceDocument()
         } catch {
             guard !Task.isCancelled, controller.sourceRequest == request else { return }
-            failure = SourceFailure(request: request, message:
-                (error as? WorkspaceError)?.message ?? "Source could not be verified. Refresh and use the diff.")
+            failure = SourceFailure(
+                request: request,
+                message: (error as? WorkspaceError)?.message
+                    ?? "Source could not be verified. Refresh and use the diff.")
         }
     }
 
@@ -538,7 +575,8 @@ struct ReviewDiffView: View {
                 }
                 .foregroundStyle(.secondary)
             } else if selection.count < 1000,
-                let reference = controller.selectionText(selection, in: diff, visit: visit, includeCode: false, source: source)
+                let reference = controller.selectionText(
+                    selection, in: diff, visit: visit, includeCode: false, source: source)
             {
                 Text(verbatim: reference).font(.caption.monospaced())
                     .lineLimit(1).truncationMode(.middle).help(reference)
@@ -552,13 +590,17 @@ struct ReviewDiffView: View {
                     .help("Inspect the original example and subsequent verification")
                     .popover(isPresented: $showPreventionEvidence) {
                         let current = controller.prevention(selection, in: diff, visit: visit, source: source)
-                        ReviewPreventionEvidenceView(evidence: evidence,
+                        ReviewPreventionEvidenceView(
+                            evidence: evidence,
                             run: evidence.request.observedRun(in: verification?.completed ?? [:], after: evidence.date),
                             canImplement: evidence.request.checkout != nil && current == evidence.request
-                                && !preventionInserting) {
+                                && !preventionInserting
+                        ) {
                             showPreventionEvidence = false
-                            preparePrevention(selection, in: diff, source: source,
-                                selectionIsCurrent: selectionGuard(selection, in: diff, source: source), previous: evidence)
+                            preparePrevention(
+                                selection, in: diff, source: source,
+                                selectionIsCurrent: selectionGuard(selection, in: diff, source: source),
+                                previous: evidence)
                         }
                     }
             }
@@ -616,7 +658,9 @@ struct ReviewDiffView: View {
             preparePrevention(rows, in: diff, source: source, selectionIsCurrent: isCurrent)
             return
         }
-        guard let text = controller.selectionPrompt(intent, rows: rows, in: diff, visit: visit, source: source, task: task)
+        guard
+            let text = controller.selectionPrompt(
+                intent, rows: rows, in: diff, visit: visit, source: source, task: task)
         else {
             controller.error = "Couldn’t prepare the selected lines. Try a smaller selection or refresh the comparison."
             return
@@ -632,14 +676,16 @@ struct ReviewDiffView: View {
     ) {
         guard !preventionInserting, selectionIsCurrent() else { return }
         guard let request = controller.prevention(rows, in: diff, visit: visit, source: source) else {
-            controller.error = "Couldn’t prepare the selected example. Try a smaller selection or refresh the comparison."
+            controller.error =
+                "Couldn’t prepare the selected example. Try a smaller selection or refresh the comparison."
             return
         }
         guard previous == nil || request == previous?.request else { return }
         let terminal = preventionTerminal
         let connection = terminal?.connectionID
         let terminalContext = terminal?.reviewContext
-        let matching = request.checkout != nil && request.checkout == terminalContext?.checkout.map(LibraryCheckout.init)
+        let matching =
+            request.checkout != nil && request.checkout == terminalContext?.checkout.map(LibraryCheckout.init)
             && request.context == terminalContext
         let destination = matching && chat != nil ? terminal?.skillChat : nil
         let problem: String?
@@ -650,21 +696,26 @@ struct ReviewDiffView: View {
         } else {
             problem = nil
         }
-        let launch = SkillLaunch(checkout: request.checkout, issue: nil,
+        let launch = SkillLaunch(
+            checkout: request.checkout, issue: nil,
             taskTitle: task?.title ?? "Local review",
             handoff: GuardedPromptHandoff(chat: destination) {
                 selectionIsCurrent() && controller.isCurrentPrevention(request, visit: visit)
                     && terminal?.connectionID == connection && terminal?.reviewContext == terminalContext
                     && (currentPreventionTask.map { $0() == task } ?? true)
             })
-        prevention.draft = ReviewPreventionDraft(request: request, launch: launch, destinationProblem: problem, previous: previous)
+        prevention.draft = ReviewPreventionDraft(
+            request: request, launch: launch, destinationProblem: problem, previous: previous)
     }
 
     private func retainPrevention(
-        _ draft: ReviewPreventionDraft, behavior: ReviewPrevention.Behavior, implementation: ReviewPrevention.Implementation?
+        _ draft: ReviewPreventionDraft, behavior: ReviewPrevention.Behavior,
+        implementation: ReviewPrevention.Implementation?
     ) {
-        verification?.retainPrevention(ReviewPreventionEvidence(request: draft.request, behavior: behavior,
-            date: draft.previous?.date ?? Date(), implementation: implementation))
+        verification?.retainPrevention(
+            ReviewPreventionEvidence(
+                request: draft.request, behavior: behavior,
+                date: draft.previous?.date ?? Date(), implementation: implementation))
     }
 
     private func insertPrevention() {
@@ -728,14 +779,17 @@ private struct ReviewCheckpointPanel: View {
                 if let difference {
                     Text("Last viewed \(difference.viewedAt.formatted())").foregroundStyle(.secondary)
                     if difference.sides.contains(where: { $0.patch == nil }) {
-                        Text("Earlier comparison contents are unavailable for one or more sides. Re-review the full diff below.")
-                            .foregroundStyle(.orange)
+                        Text(
+                            "Earlier comparison contents are unavailable for one or more sides. Re-review the full diff below."
+                        )
+                        .foregroundStyle(.orange)
                     }
                     ForEach(difference.sides) { side in
                         Text(side.title).fontWeight(.semibold)
                         Text(verbatim: "Viewed  " + describe(side.previous, at: side.previousPath))
                         Text(verbatim: "Current " + describe(side.current, at: side.currentPath))
-                        if let viewed = side.viewedLineEndings, let current = side.currentLineEndings, viewed != current {
+                        if let viewed = side.viewedLineEndings, let current = side.currentLineEndings, viewed != current
+                        {
                             Text(verbatim: "Viewed line endings · " + viewed)
                             Text(verbatim: "Current line endings · " + current)
                         }
@@ -745,15 +799,19 @@ private struct ReviewCheckpointPanel: View {
                             }
                             ForEach(Array(patch.changes.lines.enumerated()), id: \.offset) { _, line in
                                 Text(verbatim: line.sign + line.displayText)
-                                    .foregroundStyle(line.old == nil && line.new != nil ? .green
-                                        : (line.old != nil && line.new == nil ? .red : .primary))
+                                    .foregroundStyle(
+                                        line.old == nil && line.new != nil
+                                            ? .green
+                                            : (line.old != nil && line.new == nil ? .red : .primary))
                             }
                         }
                     }
                 } else if unavailable {
-                    Label("Changes since viewed are unavailable. Refresh and re-review the full diff.",
-                        systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.orange)
+                    Label(
+                        "Changes since viewed are unavailable. Refresh and re-review the full diff.",
+                        systemImage: "exclamationmark.triangle"
+                    )
+                    .foregroundStyle(.orange)
                 } else {
                     ProgressView("Comparing with viewed versions…").controlSize(.small)
                 }

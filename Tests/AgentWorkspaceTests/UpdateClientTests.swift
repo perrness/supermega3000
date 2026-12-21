@@ -1,7 +1,7 @@
 import AgentWorkspaceUpdate
 import Foundation
-import os
 import Testing
+import os
 
 @testable import AgentWorkspace
 
@@ -9,7 +9,8 @@ import Testing
 struct UpdateClientTests {
     private let latestURL = "https://api.github.com/repos/perrness/supermega3000/releases/latest"
     private let historyURL = "https://api.github.com/repos/perrness/supermega3000/releases?per_page=1"
-    private let archiveURL = "https://github.com/perrness/supermega3000/releases/download/v0.2.0/supermega3000-0.2.0-macOS.zip"
+    private let archiveURL =
+        "https://github.com/perrness/supermega3000/releases/download/v0.2.0/supermega3000-0.2.0-macOS.zip"
 
     private func fixture(_ handler: @escaping HTTPFixture.Handler) -> UpdateClient {
         HTTPFixture.handler.withLock { $0 = handler }
@@ -112,7 +113,8 @@ struct UpdateClientTests {
         "https://github.com/other/repo/releases/download/v0.2.0/asset",
     ])
     func assetRedirectsRequireGitHubHTTPS(_ target: String) async throws {
-        let allowed = target == "https://release-assets.githubusercontent.com/asset?fixture=signed"
+        let allowed =
+            target == "https://release-assets.githubusercontent.com/asset?fixture=signed"
             || target == "https://objects.githubusercontent.com/asset"
         let client = fixture { request in
             switch request.url?.absoluteString {
@@ -194,7 +196,8 @@ struct UpdateClientTests {
         _ client: UpdateClient, failsWith problem: UpdateProblem,
         progress: @escaping @Sendable (UpdatePreparationProgress) -> Void = { _ in }
     ) async throws {
-        let folder = try UpdateBundle.privateDirectory(in: FileManager.default.temporaryDirectory, prefix: "update-test")
+        let folder = try UpdateBundle.privateDirectory(
+            in: FileManager.default.temporaryDirectory, prefix: "update-test")
         defer { try? FileManager.default.removeItem(at: folder) }
         let bundle = folder.appending(path: UpdateRelease.bundleName, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: false)
@@ -232,12 +235,14 @@ private final class HTTPFixture: URLProtocol, @unchecked Sendable {
         let handler = Self.handler.withLock { $0 }
         switch handler(request) {
         case .chunks(let status, let chunks, let headers):
-            let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
+            let response = HTTPURLResponse(
+                url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
             client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .allowed)
             for chunk in chunks { client.urlProtocol(self, didLoad: chunk) }
             client.urlProtocolDidFinishLoading(self)
         case .redirect(let target):
-            let response = HTTPURLResponse(url: url, statusCode: 302, httpVersion: "HTTP/1.1",
+            let response = HTTPURLResponse(
+                url: url, statusCode: 302, httpVersion: "HTTP/1.1",
                 headerFields: ["Location": target])!
             var redirect = URLRequest(url: URL(string: target)!)
             redirect.setValue("fixture", forHTTPHeaderField: "Authorization")

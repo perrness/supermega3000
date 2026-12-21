@@ -6,7 +6,8 @@ import Testing
 @MainActor
 struct WorkspaceCommandTests {
     @Test func nativeAndContextualShortcutsKeepTheirExpectedBindings() {
-        let commands = WorkspaceCommand.actions + [.palette]
+        let commands =
+            WorkspaceCommand.actions + [.palette]
             + WorkspaceCommand.Kind.allCases.flatMap(WorkspaceCommand.navigation)
         let shortcuts = commands.filter { $0 != .resume }.flatMap(\.shortcuts).map(\.label)
         #expect(shortcuts.count == Set(shortcuts).count)
@@ -41,24 +42,29 @@ struct WorkspaceCommandTests {
         let first = UUID()
         let other = UUID()
         let pane = UUID()
-        let one = WorkspaceCommandEntry(id: .session(first), intent: .session(first),
+        let one = WorkspaceCommandEntry(
+            id: .session(first), intent: .session(first),
             title: "Go to Session · Terminal", detail: "DEV-9 · /work/api · issue-branch")
-        let two = WorkspaceCommandEntry(id: .session(other), intent: .session(other),
+        let two = WorkspaceCommandEntry(
+            id: .session(other), intent: .session(other),
             title: "Go to Session · Terminal", detail: "/work/web · main")
-        let command = WorkspaceCommandEntry(id: .command(.stop), intent: .sessionAction(.stop, first, pane: pane),
+        let command = WorkspaceCommandEntry(
+            id: .command(.stop), intent: .sessionAction(.stop, first, pane: pane),
             title: "Stop Session…", detail: one.detail)
         let entries = [command, two, one]
         #expect(WorkspaceCommandEntry.matching("session", in: entries).map(\.id) == [two.id, one.id, command.id])
         #expect(WorkspaceCommandEntry.matching("DEV-9  API", in: [two, one]).map(\.id) == [one.id])
         #expect(WorkspaceCommandEntry.current(one, in: [two]) == nil)
         #expect(WorkspaceCommandEntry.current(one, in: [two, one])?.id == one.id)
-        let replacement = WorkspaceCommandEntry(id: command.id, intent: .sessionAction(.stop, other, pane: pane),
+        let replacement = WorkspaceCommandEntry(
+            id: command.id, intent: .sessionAction(.stop, other, pane: pane),
             title: command.title, detail: two.detail)
         #expect(WorkspaceCommandEntry.current(command, in: [replacement, one, two]) == nil)
     }
 
     @Test func sessionSearchUsesTheSidebarAgentAndLocalTaskForBackgroundTabs() {
-        var session = WorkspaceSession(id: UUID(), task: .investigate, program: .shell,
+        var session = WorkspaceSession(
+            id: UUID(), task: .investigate, program: .shell,
             directory: URL(fileURLWithPath: "/work/checkout"), worktreeID: nil)
         session.customName = "Release triage"
         let agent = ShellAgent(id: UUID(), program: .codex, pid: 1, observation: .hooks)
@@ -74,9 +80,11 @@ struct WorkspaceCommandTests {
 
     @Test func libraryAliasAndKeepAwakeChoicesAreDiscoverableWithoutExtraBindings() {
         let workspace = makeWorkspace(TerminalController())
-        let library = WorkspaceCommandEntry(id: .command(.library), intent: .command(.library),
+        let library = WorkspaceCommandEntry(
+            id: .command(.library), intent: .command(.library),
             title: "Open Library", detail: "")
-        let saved = WorkspaceCommandEntry(id: .task(.change), intent: .task(.change),
+        let saved = WorkspaceCommandEntry(
+            id: .task(.change), intent: .task(.change),
             title: "Saved workflow", detail: "Task")
         #expect(WorkspaceCommandEntry.matching("workflow", in: [saved, library]).map(\.id) == [library.id, saved.id])
         #expect(WorkspaceCommand.library.hint == "⇧⌘I")
@@ -114,9 +122,11 @@ struct WorkspaceCommandTests {
         defer { tmux.cleanup() }
         let configuration = try #require(Assets.tmux)
         for index in 1...10 {
-            let launch = try TerminalLaunch(task: WorkspaceTask.local[index % 3], program: .shell,
+            let launch = try TerminalLaunch(
+                task: WorkspaceTask.local[index % 3], program: .shell,
                 directory: tmux.folder, environment: tmux.environment)
-            try #require(try CommandOutput(launch.create(config: configuration, size: tmux.size), timeout: 2).status == 0)
+            try #require(
+                try CommandOutput(launch.create(config: configuration, size: tmux.size), timeout: 2).status == 0)
         }
         let terminal = TerminalController(manager: tmux.manager)
         defer { terminal.detachAll() }
@@ -144,7 +154,8 @@ struct WorkspaceCommandTests {
     }
 
     private func makeWorkspace(_ terminal: TerminalController) -> WorkspaceView {
-        WorkspaceView(terminal: terminal, jira: JiraController(), workflows: WorkflowController(),
+        WorkspaceView(
+            terminal: terminal, jira: JiraController(), workflows: WorkflowController(),
             reviews: ReviewController(), keepAwake: KeepAwakeController(acquire: { _ in nil }, release: { _ in true }),
             theme: .constant(.system), keyboardCommands: WorkspaceCommandRouter())
     }

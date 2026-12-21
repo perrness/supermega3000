@@ -6,12 +6,15 @@ import Testing
 struct ReviewStructureTests {
     private let blob = ReviewBlob(mode: "100644", oid: "fixture")
 
-    private func source(_ path: String, _ before: String?, _ after: String?, oldName: String? = nil,
+    private func source(
+        _ path: String, _ before: String?, _ after: String?, oldName: String? = nil,
         disk: String? = nil
     ) throws -> ReviewSource {
-        let file = ReviewFile(group: .staged, change: "Modified", name: path, oldName: oldName,
+        let file = ReviewFile(
+            group: .staged, change: "Modified", name: path, oldName: oldName,
             before: before.map { _ in blob }, after: after.map { _ in blob })
-        return try ReviewSource(file: file, before: Data((before ?? "").utf8), after: Data((after ?? "").utf8),
+        return try ReviewSource(
+            file: file, before: Data((before ?? "").utf8), after: Data((after ?? "").utf8),
             disk: disk.map { Data($0.utf8) })
     }
 
@@ -24,11 +27,15 @@ struct ReviewStructureTests {
     }
 
     @Test(arguments: [
-        ("Example.java", "class Example { String f(){ return \"a b\"; } }\n",
-            "class Example { String f() { return \"a b\"; } }\n"),
+        (
+            "Example.java", "class Example { String f(){ return \"a b\"; } }\n",
+            "class Example { String f() { return \"a b\"; } }\n"
+        ),
         ("Example.kt", "fun example() { println(\"a b\") }\n", "fun example() { println( \"a b\" ) }\n"),
-        ("Example.cs", "class Example { string F() => \"a b\"; }\n",
-            "class Example { string F ( ) => \"a b\"; }\n")
+        (
+            "Example.cs", "class Example { string F() => \"a b\"; }\n",
+            "class Example { string F ( ) => \"a b\"; }\n"
+        ),
     ])
     func formattingAndLiteralContents(fixture: (String, String, String)) throws {
         let (path, before, formatted) = fixture
@@ -41,10 +48,12 @@ struct ReviewStructureTests {
     }
 
     @Test func commentsAndKotlinNewlinesStayInEvidence() throws {
-        #expect(try summary(source("Example.java", "class T { /* a b */ }", "class T { /* ab */ }")).kind
-            == .syntax)
-        #expect(try summary(source("Example.kt", "fun f() = (1 + 2)\n", "fun f() = (1 +\n 2)\n")).kind
-            == .syntax)
+        #expect(
+            try summary(source("Example.java", "class T { /* a b */ }", "class T { /* ab */ }")).kind
+                == .syntax)
+        #expect(
+            try summary(source("Example.kt", "fun f() = (1 + 2)\n", "fun f() = (1 +\n 2)\n")).kind
+                == .syntax)
     }
 
     @Test func methodReorderMatchesUniqueSyntaxAndLandsOnExactRawRows() throws {
@@ -97,19 +106,19 @@ struct ReviewStructureTests {
 
     @Test func methodPreviewsDistinguishOverloadsAndExposeChangesOutsideMethods() throws {
         let before = """
-        class T {
-          int count = 1;
-          int value(int n) { return 1; }
-          int value(String s) { return 2; }
-        }
-        """
+            class T {
+              int count = 1;
+              int value(int n) { return 1; }
+              int value(String s) { return 2; }
+            }
+            """
         let after = """
-        class T {
-          int count = 2;
-          int value(int n) { return 3; }
-          int value(String s) { return 4; }
-        }
-        """
+            class T {
+              int count = 2;
+              int value(int n) { return 3; }
+              int value(String s) { return 4; }
+            }
+            """
         let version = try #require(source("T.java", before, after).after)
         #expect(version.methods.map(\.name) == ["value", "value"])
         #expect(version.methods[0].preview.contains("value(int n)"))
@@ -120,26 +129,26 @@ struct ReviewStructureTests {
 
     @Test func nearbyMethodEditsKeepSeparateRangesAndShowBothAddedLines() throws {
         let before = """
-        class T {
-          int first() {
-            return 1;
-          }
-          int second() {
-            return 2;
-          }
-        }
-        """
+            class T {
+              int first() {
+                return 1;
+              }
+              int second() {
+                return 2;
+              }
+            }
+            """
         let after = """
-        class T {
-          int first() {
-            int subtotal = 1;
-            return subtotal + 10;
-          }
-          int second() {
-            return 20;
-          }
-        }
-        """
+            class T {
+              int first() {
+                int subtotal = 1;
+                return subtotal + 10;
+              }
+              int second() {
+                return 20;
+              }
+            }
+            """
         let patch = try ReviewPatch(Data(before.utf8), Data(after.utf8))
         #expect(patch.changes.hunks.count == 1)
         let compared = try source("T.java", before, after)
@@ -169,7 +178,7 @@ struct ReviewStructureTests {
             try source("T.java", "class T {}", "class T { void broken("),
             try source("example.py", "if True:\n  pass\n", "if True:\npass\n"),
             try source("T.cs", "#if DEBUG\nclass T {}\n#endif\n", "#if RELEASE\nclass T {}\n#endif\n"),
-            try source("T.java", "class T {}\n", "class  T {}\n", disk: "class  T {}\r\n")
+            try source("T.java", "class T {}\n", "class  T {}\n", disk: "class  T {}\r\n"),
         ] {
             guard case .unavailable = source.structure else {
                 Issue.record("Expected raw fallback for \(source.structure)")
@@ -199,7 +208,9 @@ struct ReviewStructureTests {
         let request = try #require(controller.sourceRequest)
         #expect(try await summary(controller.source(request)).kind == .formatting)
         try Data("class T { int changed; }\n".utf8).write(to: path)
-        async let previous: WorkspaceError? = #expect(throws: WorkspaceError.changed) { try await controller.source(request) }
+        async let previous: WorkspaceError? = #expect(throws: WorkspaceError.changed) {
+            try await controller.source(request)
+        }
         await controller.refresh(visit: controller.visit)
         _ = await previous
         let refreshed = try #require(controller.sourceRequest)

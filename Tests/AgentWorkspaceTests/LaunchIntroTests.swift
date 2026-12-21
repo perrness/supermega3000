@@ -16,7 +16,9 @@ struct LaunchIntroTests {
             delays.append(duration)
         }
         #expect(phases == (reduceMotion ? [.entering] : [.entering, .holding, .fading]))
-        #expect(delays == (reduceMotion ? [.milliseconds(500)] : [.milliseconds(75), .milliseconds(1125), .milliseconds(280)]))
+        #expect(
+            delays
+                == (reduceMotion ? [.milliseconds(500)] : [.milliseconds(75), .milliseconds(1125), .milliseconds(280)]))
         #expect(intro.phase == .finished)
         #expect(!intro.isVisible)
         await intro.play(reduceMotion: !reduceMotion) { _ in

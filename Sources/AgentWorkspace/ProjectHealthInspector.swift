@@ -43,7 +43,7 @@ struct ProjectHealthInspector: View {
                         Button("Import JSON") {
                             importTarget = ProjectAuditImportTarget(request: request, focused: false)
                         }
-                            .keyboardShortcut("i", modifiers: [.control, .command])
+                        .keyboardShortcut("i", modifiers: [.control, .command])
                     }
                     if let followUp = controller.followUp {
                         Button("Import Focused JSON") {
@@ -58,8 +58,11 @@ struct ProjectHealthInspector: View {
                 }
                 .disabled(controller.busy)
                 if let request = controller.request {
-                    Text(verbatim: "Active request scope \(ReviewFile.display(request.scope)) · HEAD \(request.checkout.revision ?? "unavailable")")
-                        .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    Text(
+                        verbatim:
+                            "Active request scope \(ReviewFile.display(request.scope)) · HEAD \(request.checkout.revision ?? "unavailable")"
+                    )
+                    .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 }
                 if let message = controller.message {
                     Text(verbatim: message).foregroundStyle(.red).textSelection(.enabled)
@@ -76,7 +79,9 @@ struct ProjectHealthInspector: View {
                                         reservations.release(reservation, in: checkout)
                                     }
                                 } message: {
-                                    Text("Finish or cancel the request in the agent terminal before releasing. Release allows another implementation in this checkout.")
+                                    Text(
+                                        "Finish or cancel the request in the agent terminal before releasing. Release allows another implementation in this checkout."
+                                    )
                                 }
                         }
                     }
@@ -101,7 +106,8 @@ struct ProjectHealthInspector: View {
             releasing = false
         }
         .sheet(item: $importTarget) { target in
-            ProjectAuditImportSheet(target: target, presented: $importTarget, controller: controller, isCurrent: isCurrent)
+            ProjectAuditImportSheet(
+                target: target, presented: $importTarget, controller: controller, isCurrent: isCurrent)
         }
         .sheet(item: $dismissal) { finding in
             VStack(alignment: .leading, spacing: 12) {
@@ -164,29 +170,38 @@ struct ProjectHealthInspector: View {
                 if !result.report.findings.isEmpty {
                     DisclosureGroup("Improve Project", isExpanded: $improving) {
                         if let checkout {
-                            ProjectImprovementView(controller: controller, checkout: checkout, isCurrent: isCurrent,
+                            ProjectImprovementView(
+                                controller: controller, checkout: checkout, isCurrent: isCurrent,
                                 pendingGitChange: pendingGitChange, improve: improve, reaudit: reaudit,
                                 openProfile: openProfile, review: review)
                         }
                     }
                 }
                 if result.report.findings.isEmpty {
-                    Text(result.report.incomplete
-                        ? "No findings returned. Inspection was incomplete."
-                        : "No findings returned.").font(.headline)
+                    Text(
+                        result.report.incomplete
+                            ? "No findings returned. Inspection was incomplete."
+                            : "No findings returned."
+                    ).font(.headline)
                 } else {
                     Text("Findings").font(.headline)
                     ForEach(result.report.areas) { coverage in
-                        let findings = result.report.findings.filter { $0.area == coverage.area && controller.dismissed[$0.id] == nil }
+                        let findings = result.report.findings.filter {
+                            $0.area == coverage.area && controller.dismissed[$0.id] == nil
+                        }
                         if !findings.isEmpty {
                             Text(coverage.area.title).font(.subheadline.bold())
-                            ForEach(findings) { finding in findingDetails(finding, verified: result.freshness == .verified) }
+                            ForEach(findings) { finding in
+                                findingDetails(finding, verified: result.freshness == .verified)
+                            }
                         }
                     }
                     let dismissed = result.report.findings.filter { controller.dismissed[$0.id] != nil }
                     if !dismissed.isEmpty {
                         DisclosureGroup("Dismissed (\(dismissed.count))") {
-                            ForEach(dismissed) { finding in findingDetails(finding, verified: result.freshness == .verified) }
+                            ForEach(dismissed) { finding in
+                                findingDetails(finding, verified: result.freshness == .verified)
+                            }
                         }
                     }
                 }
@@ -265,7 +280,9 @@ struct ProjectHealthInspector: View {
 
     private func citations(_ evidence: [ProjectAudit.Evidence], verified: Bool) -> some View {
         ForEach(Array(evidence.enumerated()), id: \.offset) { _, citation in
-            Button { Task { await controller.open(citation, current: isCurrent) } } label: {
+            Button {
+                Task { await controller.open(citation, current: isCurrent) }
+            } label: {
                 Text(verbatim: citation.label).font(.callout.monospaced())
             }
             .buttonStyle(.link).disabled(!verified || controller.busy)
@@ -365,7 +382,9 @@ private struct ProjectAuditImportSheet: View {
                 let bytes: Data
                 if let file {
                     let saved = file == target.request.reportURL
-                    bytes = try await Task.detached(priority: .utility) { try ProjectAuditReportFile.read(file, saved: saved) }.value
+                    bytes = try await Task.detached(priority: .utility) {
+                        try ProjectAuditReportFile.read(file, saved: saved)
+                    }.value
                 } else {
                     bytes = pasted
                 }

@@ -33,9 +33,7 @@ struct WorkspaceView: View {
         case narrow, regular, wide
 
         init(_ width: CGFloat) {
-            if width < 770 { self = .narrow }
-            else if width < 930 { self = .regular }
-            else { self = .wide }
+            if width < 770 { self = .narrow } else if width < 930 { self = .regular } else { self = .wide }
         }
     }
 
@@ -133,11 +131,13 @@ struct WorkspaceView: View {
 
     private var reviewTask: ReviewPrompt.TaskContext? {
         if let githubIssue {
-            return .init(task: githubIssue.id, reference: githubIssue.repository.slug + githubIssue.key,
+            return .init(
+                task: githubIssue.id, reference: githubIssue.repository.slug + githubIssue.key,
                 title: githubIssue.title, description: githubIssue.body)
         }
         if let issue {
-            return .init(task: issue.id, reference: issue.key,
+            return .init(
+                task: issue.id, reference: issue.key,
                 title: issue.summary, description: jira.details?.description?.value)
         }
         return nil
@@ -147,7 +147,8 @@ struct WorkspaceView: View {
         let task = terminal.task.source
         if task.isJira {
             let details = issue == nil ? nil : jira.details
-            return ReviewRequirements.issue(for: task, criteria: details?.criteria?.value,
+            return ReviewRequirements.issue(
+                for: task, criteria: details?.criteria?.value,
                 description: details?.description?.value, loaded: details != nil)
         }
         let loaded = github.repository == terminal.repository ? github.page?.issues.first { $0.id == task } : nil
@@ -215,7 +216,8 @@ struct WorkspaceView: View {
                 }
             }
         } detail: {
-            WorkspaceSplitView(selection: inspector == nil ? nil : selection.wrappedValue, hideInspector: reviewing) { _ in
+            WorkspaceSplitView(selection: inspector == nil ? nil : selection.wrappedValue, hideInspector: reviewing) {
+                _ in
                 ReviewSplitView(
                     reviewing: reviewing, showSession: showReviewSession && terminal.selected != nil,
                     terminal: terminalPane
@@ -226,7 +228,8 @@ struct WorkspaceView: View {
                         }
                         ReviewView(
                             controller: reviews, context: terminal.reviewContext, terminal: terminal,
-                            chat: showReviewSession ? terminal.reviewChat : nil, task: reviewTask, guideIssue: reviewIssue,
+                            chat: showReviewSession ? terminal.reviewChat : nil, task: reviewTask,
+                            guideIssue: reviewIssue,
                             selectedCheckoutContext: healthReviewContext, verification: verification,
                             currentPreventionTask: { reviewTask })
                     }
@@ -256,8 +259,9 @@ struct WorkspaceView: View {
                     if let projectHealth, let activation = healthActivation {
                         projectHealthInspector(projectHealth, activation: activation).id(activation)
                     }
-                } else if let inspector, inspector == .verification
-                    || (inspector == .healthVerification && healthActivation != nil)
+                } else if let inspector,
+                    inspector == .verification
+                        || (inspector == .healthVerification && healthActivation != nil)
                 {
                     let context = terminal.reviewContext
                     let connection = terminal.connectionID
@@ -268,13 +272,16 @@ struct WorkspaceView: View {
                             && self.inspector == inspector && !reviewing
                             && (!fromHealth || (activation != nil && healthActivation == activation))
                     }
-                    VerificationView(controller: verification, context: context, current: current,
+                    VerificationView(
+                        controller: verification, context: context, current: current,
                         chat: terminal.skillChat, pullRequests: pullRequests,
-                        agent: terminal.selected.map { terminal.paneActivity($0).reading }, close: {
+                        agent: terminal.selected.map { terminal.paneActivity($0).reading },
+                        close: {
                             guard current() else { return }
                             featureRecheck = nil
                             self.inspector = fromHealth ? .projectHealth : nil
-                        }, healthRecheck: fromHealth, healthJourney: fromHealth ? featureRecheck : nil)
+                        }, healthRecheck: fromHealth, healthJourney: fromHealth ? featureRecheck : nil
+                    )
                     .id(connection)
                     .id(context)
                     .id(fromHealth ? activation : nil)
@@ -314,170 +321,174 @@ struct WorkspaceView: View {
 
     private var workspace: some View {
         navigationSplit
-        .background { palette.base.ignoresSafeArea() }
-        .toolbar(removing: .sidebarToggle)
-        .toolbarBackground(palette.banner, for: .windowToolbar)
-        .toolbarBackground(.visible, for: .windowToolbar)
-        .overlay { WorkspaceEffects().ignoresSafeArea() }
-        .environment(\.workspaceTheme, theme)
-        .preferredColorScheme(theme.colorScheme)
-        .tint(palette.accent)
-        .task { await terminal.refresh() }
-        .task(id: terminal.observedSessions) {
-            guard !terminal.observedSessions.isEmpty else { return }
-            while !Task.isCancelled {
-                await terminal.refreshActivity()
-                do { try await Task.sleep(for: .seconds(2)) } catch { return }
-            }
-        }
-        .task { await terminal.reloadWorkspaces() }
-        .onChange(of: terminal.repository, initial: true) { _, repository in
-            allGitHub = false
-            github.select(repository)
-        }
-        .onChange(of: pullRequestsVisible, initial: true) { _, visible in
-            if !visible { pullRequests.deactivate() }
-        }
-        .onDisappear { pullRequests.deactivate() }
-        .task(id: pullRequestsVisible) {
-            if pullRequestsVisible { await pullRequests.activate() }
-        }
-        .task(id: terminal.selected?.id) { await pullRequests.selectSession(terminal.selected?.id) }
-        .task(id: pullRequestContext) { await trackPullRequestCheckout(pullRequestContext) }
-        .onChange(of: HealthUpdate(context: healthContext, start: terminal.lastSessionStart), initial: true) { old, update in
-            if let start = update.start, start != old.start {
-                healthSessions.transferLaunch(to: start.id, checkout: start.checkout)
-            }
-            let context = update.context
-            guard appliedHealthContext != context else { return }
-            clearHealthRoute()
-            healthSessions.select(context.scope, checkout: context.review.checkout)
-            appliedHealthContext = context
-            if healthSessions.active?.isOpen == true {
-                shownInspector = .projectHealth
-            } else if shownInspector?.belongsToHealth == true {
-                shownInspector = nil
-            }
-        }
-        .onChange(of: terminal.retainedSessionIDs) { _, ids in
-            healthSessions.retainSessions(ids)
-        }
-        .task(id: projectHealthMonitorActivation) { [activation = projectHealthMonitorActivation] in
-            guard let activation, projectHealthMonitorActivation == activation, let projectHealth else { return }
-            await projectHealth.monitor { projectHealthMonitorActivation == activation }
-        }
-        .task(id: reminderActivation) { [activation = reminderActivation] in
-            guard let activation, reminderActivation == activation, let projectHealth else { return }
-            await projectHealth.monitorReminders { reminderActivation == activation }
-        }
-        .task { await workflows.refreshTasks() }
-        .onChange(of: observeAgentCommands, initial: true) { _, enabled in
-            terminal.observeAgentCommands = enabled
-        }
-        .onChange(of: terminal.selectedID) {
-            if libraryFocusTarget != selection.wrappedValue { libraryFocusTarget = nil }
-            showGit = false
-            showIssue = false
-        }
-        .onChange(of: terminal.sessions.map(\.id)) { previous, current in
-            for id in previous where !current.contains(id) { librarySelections[.session(id)] = nil }
-            for session in terminal.sessions
-            where !previous.contains(session.id) && terminal.pane(showing: session) != nil
-            {
-                if let library = librarySelections.removeValue(forKey: .task(session.task)) {
-                    librarySelections[.session(session.id)] = library
+            .background { palette.base.ignoresSafeArea() }
+            .toolbar(removing: .sidebarToggle)
+            .toolbarBackground(palette.banner, for: .windowToolbar)
+            .toolbarBackground(.visible, for: .windowToolbar)
+            .overlay { WorkspaceEffects().ignoresSafeArea() }
+            .environment(\.workspaceTheme, theme)
+            .preferredColorScheme(theme.colorScheme)
+            .tint(palette.accent)
+            .task { await terminal.refresh() }
+            .task(id: terminal.observedSessions) {
+                guard !terminal.observedSessions.isEmpty else { return }
+                while !Task.isCancelled {
+                    await terminal.refreshActivity()
+                    do { try await Task.sleep(for: .seconds(2)) } catch { return }
                 }
             }
-        }
-        .onChange(of: terminal.task, initial: true) { _, task in
-            if libraryFocusTarget != selection.wrappedValue { libraryFocusTarget = nil }
-            showGit = false
-            showIssue = false
-            jira.select(task)
-            workflows.select(task)
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
-                if !terminal.refreshing { Task { await terminal.refresh() } }
-                Task { await terminal.reloadWorkspaces() }
-                Task { await workflows.refreshTasks() }
+            .task { await terminal.reloadWorkspaces() }
+            .onChange(of: terminal.repository, initial: true) { _, repository in
+                allGitHub = false
+                github.select(repository)
             }
-        }
+            .onChange(of: pullRequestsVisible, initial: true) { _, visible in
+                if !visible { pullRequests.deactivate() }
+            }
+            .onDisappear { pullRequests.deactivate() }
+            .task(id: pullRequestsVisible) {
+                if pullRequestsVisible { await pullRequests.activate() }
+            }
+            .task(id: terminal.selected?.id) { await pullRequests.selectSession(terminal.selected?.id) }
+            .task(id: pullRequestContext) { await trackPullRequestCheckout(pullRequestContext) }
+            .onChange(of: HealthUpdate(context: healthContext, start: terminal.lastSessionStart), initial: true) {
+                old, update in
+                if let start = update.start, start != old.start {
+                    healthSessions.transferLaunch(to: start.id, checkout: start.checkout)
+                }
+                let context = update.context
+                guard appliedHealthContext != context else { return }
+                clearHealthRoute()
+                healthSessions.select(context.scope, checkout: context.review.checkout)
+                appliedHealthContext = context
+                if healthSessions.active?.isOpen == true {
+                    shownInspector = .projectHealth
+                } else if shownInspector?.belongsToHealth == true {
+                    shownInspector = nil
+                }
+            }
+            .onChange(of: terminal.retainedSessionIDs) { _, ids in
+                healthSessions.retainSessions(ids)
+            }
+            .task(id: projectHealthMonitorActivation) { [activation = projectHealthMonitorActivation] in
+                guard let activation, projectHealthMonitorActivation == activation, let projectHealth else { return }
+                await projectHealth.monitor { projectHealthMonitorActivation == activation }
+            }
+            .task(id: reminderActivation) { [activation = reminderActivation] in
+                guard let activation, reminderActivation == activation, let projectHealth else { return }
+                await projectHealth.monitorReminders { reminderActivation == activation }
+            }
+            .task { await workflows.refreshTasks() }
+            .onChange(of: observeAgentCommands, initial: true) { _, enabled in
+                terminal.observeAgentCommands = enabled
+            }
+            .onChange(of: terminal.selectedID) {
+                if libraryFocusTarget != selection.wrappedValue { libraryFocusTarget = nil }
+                showGit = false
+                showIssue = false
+            }
+            .onChange(of: terminal.sessions.map(\.id)) { previous, current in
+                for id in previous where !current.contains(id) { librarySelections[.session(id)] = nil }
+                for session in terminal.sessions
+                where !previous.contains(session.id) && terminal.pane(showing: session) != nil {
+                    if let library = librarySelections.removeValue(forKey: .task(session.task)) {
+                        librarySelections[.session(session.id)] = library
+                    }
+                }
+            }
+            .onChange(of: terminal.task, initial: true) { _, task in
+                if libraryFocusTarget != selection.wrappedValue { libraryFocusTarget = nil }
+                showGit = false
+                showIssue = false
+                jira.select(task)
+                workflows.select(task)
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active {
+                    if !terminal.refreshing { Task { await terminal.refresh() } }
+                    Task { await terminal.reloadWorkspaces() }
+                    Task { await workflows.refreshTasks() }
+                }
+            }
     }
 
     private var keyboardPresentation: some View {
         workspace
-        .background {
-            if acceptsInput {
-                WorkspaceCommandConnection(router: keyboardCommands, commands: commandAvailability) { command in
-                    guard let intent = resolve(command) else { return }
-                    perform(intent)
-                }
-            }
-        }
-        .sheet(item: $renamingSession) { session in
-            SessionNameEditor(session: session) { name in
-                Task { await terminal.rename(session, to: name) }
-            } dismiss: {
-                renamingSession = nil
-            }
-        }
-        .sheet(item: $keyboardSheet, onDismiss: dispatchKeyboardSheet) { sheet in
-            switch sheet {
-            case .commands:
-                WorkspaceCommandSheet(entries: commandEntries) { entry in
-                    queuedCommand = entry
-                    keyboardSheet = nil
-                } dismiss: {
-                    keyboardSheet = nil
-                }
-            case .guide:
-                WorkspaceShortcutGuide { keyboardSheet = nil }
-            case .repositories:
-                RepositoryQuickOpenSheet(recent: terminal.catalog.recentRepositories ?? []) { repository in
-                    repositoryPick = .quickOpen(repository)
-                    keyboardSheet = nil
-                } browse: {
-                    repositoryPick = .browse
-                    keyboardSheet = nil
-                } dismiss: {
-                    keyboardSheet = nil
-                }
-            }
-        }
-        .sheet(item: $auditPrompt, onDismiss: insertAuditPrompt) { preview in
-            ReviewPromptEditor(title: preview.title, text: "", chat: preview.chat,
-                isCurrent: { auditPreviewCurrent(preview) }, contentError: { _ in preview.contentError },
-                editorLabel: "Additional instructions", compose: preview.compose, allowsCopy: preview.allowsCopy,
-                showsComposedPrompt: true, insert: { text in
-                    guard auditPreviewCurrent(preview) else { return }
-                    pendingAuditPrompt = (preview, text)
-                    auditPrompt = nil
-                }, copy: { text in
-                    Task {
-                        guard let projectHealth else { return }
-                        let current: @MainActor () -> Bool = {
-                            auditPrompt?.id == preview.id && auditContextCurrent(preview)
-                        }
-                        if await preview.copy(text, in: projectHealth, current: current, writeToClipboard: reviews.copyPrompt),
-                            current()
-                        {
-                            auditPrompt = nil
-                        }
+            .background {
+                if acceptsInput {
+                    WorkspaceCommandConnection(router: keyboardCommands, commands: commandAvailability) { command in
+                        guard let intent = resolve(command) else { return }
+                        perform(intent)
                     }
-                })
-        }
-        .sheet(item: $skillLaunch, onDismiss: insertSkillPrompt) { launch in
-            SkillLaunchView(launch: launch) { prompt, text in
-                skillInserting = true
-                pendingSkill = (launch, prompt, text)
-                skillLaunch = nil
-            } copy: { text in
-                if reviews.copyPrompt(text) { skillLaunch = nil }
-            } cancel: {
-                skillLaunch = nil
+                }
             }
-        }
+            .sheet(item: $renamingSession) { session in
+                SessionNameEditor(session: session) { name in
+                    Task { await terminal.rename(session, to: name) }
+                } dismiss: {
+                    renamingSession = nil
+                }
+            }
+            .sheet(item: $keyboardSheet, onDismiss: dispatchKeyboardSheet) { sheet in
+                switch sheet {
+                case .commands:
+                    WorkspaceCommandSheet(entries: commandEntries) { entry in
+                        queuedCommand = entry
+                        keyboardSheet = nil
+                    } dismiss: {
+                        keyboardSheet = nil
+                    }
+                case .guide:
+                    WorkspaceShortcutGuide { keyboardSheet = nil }
+                case .repositories:
+                    RepositoryQuickOpenSheet(recent: terminal.catalog.recentRepositories ?? []) { repository in
+                        repositoryPick = .quickOpen(repository)
+                        keyboardSheet = nil
+                    } browse: {
+                        repositoryPick = .browse
+                        keyboardSheet = nil
+                    } dismiss: {
+                        keyboardSheet = nil
+                    }
+                }
+            }
+            .sheet(item: $auditPrompt, onDismiss: insertAuditPrompt) { preview in
+                ReviewPromptEditor(
+                    title: preview.title, text: "", chat: preview.chat,
+                    isCurrent: { auditPreviewCurrent(preview) }, contentError: { _ in preview.contentError },
+                    editorLabel: "Additional instructions", compose: preview.compose, allowsCopy: preview.allowsCopy,
+                    showsComposedPrompt: true,
+                    insert: { text in
+                        guard auditPreviewCurrent(preview) else { return }
+                        pendingAuditPrompt = (preview, text)
+                        auditPrompt = nil
+                    },
+                    copy: { text in
+                        Task {
+                            guard let projectHealth else { return }
+                            let current: @MainActor () -> Bool = {
+                                auditPrompt?.id == preview.id && auditContextCurrent(preview)
+                            }
+                            if await preview.copy(
+                                text, in: projectHealth, current: current, writeToClipboard: reviews.copyPrompt),
+                                current()
+                            {
+                                auditPrompt = nil
+                            }
+                        }
+                    })
+            }
+            .sheet(item: $skillLaunch, onDismiss: insertSkillPrompt) { launch in
+                SkillLaunchView(launch: launch) { prompt, text in
+                    skillInserting = true
+                    pendingSkill = (launch, prompt, text)
+                    skillLaunch = nil
+                } copy: { text in
+                    if reviews.copyPrompt(text) { skillLaunch = nil }
+                } cancel: {
+                    skillLaunch = nil
+                }
+            }
     }
 
     private var healthContext: HealthContext {
@@ -532,7 +543,8 @@ struct WorkspaceView: View {
         let checkout = context.checkout
         let active = { healthActivation == activation && inspector == .projectHealth && !reviewing }
         let history = checkout.map { checkout in
-            ProjectHealthHistoryView(controller: projectHealth, checkout: checkout, current: active,
+            ProjectHealthHistoryView(
+                controller: projectHealth, checkout: checkout, current: active,
                 observedRun: verification.completed[context], runCurrent: { verification.completed[context]?.id == $0 },
                 recheck: { request, finding in
                     guard active() else { return }
@@ -540,13 +552,15 @@ struct WorkspaceView: View {
                         .filter { $0.resolution == nil }.prefix(12).map(\.id)
                     showAuditPrompt(request, finding: nil, historicalFinding: finding, resolutionCandidates: candidates)
                 },
-                handoff: { if active() { showAuditPrompt($0, finding: nil, handoff: $1) } }, feature: {
+                handoff: { if active() { showAuditPrompt($0, finding: nil, handoff: $1) } },
+                feature: {
                     guard active() else { return }
                     featureRecheck = $0
                     inspector = .healthVerification
                 })
         }
-        return ProjectHealthInspector(controller: projectHealth, checkout: checkout,
+        return ProjectHealthInspector(
+            controller: projectHealth, checkout: checkout,
             isCurrent: active,
             prompt: { if active() { showAuditPrompt($0, finding: $1) } },
             improve: { if active() { showImprovementPrompt($0, endpoint: $1) } },
@@ -571,7 +585,8 @@ struct WorkspaceView: View {
 
     private func auditContextCurrent(_ preview: ProjectAuditPrompt) -> Bool {
         inspector == .projectHealth && !reviewing && auditPromptID == preview.id
-            && terminal.reviewContext.checkout.map(LibraryCheckout.init) == LibraryCheckout(preview.request.checkout.checkout)
+            && terminal.reviewContext.checkout.map(LibraryCheckout.init)
+                == LibraryCheckout(preview.request.checkout.checkout)
     }
 
     private func auditPreviewCurrent(_ preview: ProjectAuditPrompt) -> Bool {
@@ -585,35 +600,46 @@ struct WorkspaceView: View {
             healthActivation == activation && inspector == .projectHealth && !reviewing && !healthGitChangePending
         }
         Task {
-            guard await projectHealth.checkImprovement(item, endpoint: endpoint, current: current), current() else { return }
+            guard await projectHealth.checkImprovement(item, endpoint: endpoint, current: current), current() else {
+                return
+            }
             showAuditPrompt(item.request, finding: nil, improvement: item, endpoint: endpoint)
         }
     }
 
-    private func showAuditPrompt(_ request: ProjectAuditRequest, finding: ProjectAudit.Finding?,
+    private func showAuditPrompt(
+        _ request: ProjectAuditRequest, finding: ProjectAudit.Finding?,
         improvement: ProjectImprovement? = nil, endpoint: ProjectImprovement.Endpoint? = nil,
         focusedFinding: ProjectAudit.Finding? = nil, historicalFinding: ProjectHealthHistory.Finding? = nil,
-        handoff: ProjectHealthHandoff? = nil, resolutionCandidates: [String] = [])
-    {
+        handoff: ProjectHealthHandoff? = nil, resolutionCandidates: [String] = []
+    ) {
         let context = terminal.reviewContext
         guard let activation = healthActivation, let checkout = context.checkout,
             LibraryCheckout(checkout) == LibraryCheckout(request.checkout.checkout)
         else { return }
         let libraryCheckout = LibraryCheckout(checkout)
-        let requiresSelectedWorkspace = improvement != nil || focusedFinding != nil || historicalFinding != nil || handoff != nil
-        let launch = SkillLaunch(checkout: libraryCheckout, issue: nil, taskTitle: checkout.name,
+        let requiresSelectedWorkspace =
+            improvement != nil || focusedFinding != nil || historicalFinding != nil || handoff != nil
+        let launch = SkillLaunch(
+            checkout: libraryCheckout, issue: nil, taskTitle: checkout.name,
             handoff: GuardedPromptHandoff(chat: terminal.skillChat) {
                 healthActivation == activation
                     && (!requiresSelectedWorkspace || !healthGitChangePending)
             })
-        let preview = ProjectAuditPrompt(request: request, finding: finding, launch: launch,
-            improvement: improvement, endpoint: endpoint, focusedFinding: focusedFinding, historicalFinding: historicalFinding,
+        let preview = ProjectAuditPrompt(
+            request: request, finding: finding, launch: launch,
+            improvement: improvement, endpoint: endpoint, focusedFinding: focusedFinding,
+            historicalFinding: historicalFinding,
             handoff: handoff, resolutionCandidates: resolutionCandidates)
         auditPromptID = preview.id
         Task {
-            guard let projectHealth, let ready = await preview.prepared(in: projectHealth, current: {
-                auditContextCurrent(preview)
-            }), auditPreviewCurrent(preview) else { return }
+            guard let projectHealth,
+                let ready = await preview.prepared(
+                    in: projectHealth,
+                    current: {
+                        auditContextCurrent(preview)
+                    }), auditPreviewCurrent(preview)
+            else { return }
             auditPromptID = ready.id
             auditPrompt = ready
         }
@@ -636,8 +662,10 @@ struct WorkspaceView: View {
         let context = terminal.reviewContext
         let connection = terminal.connectionID
         let issue = reviewTask
-        var launch = SkillLaunch(checkout: context.checkout.map(LibraryCheckout.init), issue: issue,
-            taskTitle: taskTitle, handoff: GuardedPromptHandoff(chat: terminal.skillChat) {
+        var launch = SkillLaunch(
+            checkout: context.checkout.map(LibraryCheckout.init), issue: issue,
+            taskTitle: taskTitle,
+            handoff: GuardedPromptHandoff(chat: terminal.skillChat) {
                 terminal.connectionID == connection && terminal.reviewContext == context && reviewTask == issue
             })
         if let entry, let snapshot { launch.selection = launch.prompt(for: entry, in: snapshot) }
@@ -672,7 +700,8 @@ struct WorkspaceView: View {
             }
         } message: { target in
             let session = target.session
-            let name = "\(session.displayName) · \(session.directory.lastPathComponent) · \(session.id.uuidString.prefix(6))"
+            let name =
+                "\(session.displayName) · \(session.directory.lastPathComponent) · \(session.id.uuidString.prefix(6))"
             Text("This ends the shell and its running commands in \(name) for all clients. Other tabs stay open.")
         }
     }
@@ -875,9 +904,9 @@ struct WorkspaceView: View {
             }
             HStack(spacing: 10) {
                 Button("Git options", systemImage: "arrow.triangle.branch") { toggleGitOptions() }
-                .labelStyle(.iconOnly).buttonStyle(.borderless)
-                .foregroundStyle(showGit ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                .help(showGit ? "Hide Git options and clear pending branch changes" : "Show Git options")
+                    .labelStyle(.iconOnly).buttonStyle(.borderless)
+                    .foregroundStyle(showGit ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                    .help(showGit ? "Hide Git options and clear pending branch changes" : "Show Git options")
                 Button("Open Terminal", systemImage: "terminal") {
                     Task { await terminal.start(request) }
                 }
@@ -1162,13 +1191,15 @@ struct WorkspaceView: View {
         } else {
             if terminal.isSplit {
                 let compactPicker = toolbarWidth == .narrow || (toolbarWidth == .regular && showsResume)
-                let count = Binding(get: { terminal.isSplit ? terminal.panes.count : 1 }, set: {
-                    if $0 == 1 {
-                        if terminal.isSplit { terminal.toggleSplit() }
-                    } else {
-                        terminal.setPaneCount($0)
-                    }
-                })
+                let count = Binding(
+                    get: { terminal.isSplit ? terminal.panes.count : 1 },
+                    set: {
+                        if $0 == 1 {
+                            if terminal.isSplit { terminal.toggleSplit() }
+                        } else {
+                            terminal.setPaneCount($0)
+                        }
+                    })
                 Picker("Panes", selection: count) {
                     Text("Single").tag(1)
                     ForEach(2...4, id: \.self) { count in
@@ -1202,8 +1233,7 @@ struct WorkspaceView: View {
             .accessibilityLabel("Pull Requests")
             .accessibilityValue(inspector == .pullRequests ? "Shown" : "Hidden")
             Button("Health", systemImage: "heart.text.square") {
-                if inspector == .projectHealth { closeProjectHealth() }
-                else { openProjectHealth() }
+                if inspector == .projectHealth { closeProjectHealth() } else { openProjectHealth() }
             }
             .labelStyle(toolbarLabel)
             .help(inspector == .projectHealth ? "Hide Project Health" : "Show Project Health")
@@ -1262,17 +1292,22 @@ struct WorkspaceView: View {
 
     @ViewBuilder private var launchMessage: some View {
         if terminal.repository == nil {
-            LaunchMessage(symbol: "folder.badge.plus", title: "Choose a repository",
+            LaunchMessage(
+                symbol: "folder.badge.plus", title: "Choose a repository",
                 detail: "Press ⌘O to open a main checkout or resume a session in the sidebar.")
         } else if let tree = terminal.launchWorkspace {
-            LaunchMessage(symbol: "arrow.triangle.branch", title: "Saved workspace: \(tree.branch)",
-                detail: "Start a new session here or select an existing session in the sidebar.")
-                .textSelection(.enabled)
+            LaunchMessage(
+                symbol: "arrow.triangle.branch", title: "Saved workspace: \(tree.branch)",
+                detail: "Start a new session here or select an existing session in the sidebar."
+            )
+            .textSelection(.enabled)
         } else if terminal.task.isIssue {
-            LaunchMessage(symbol: "tray", title: "This issue is outside the current list.",
+            LaunchMessage(
+                symbol: "tray", title: "This issue is outside the current list.",
                 detail: "Start in the selected repository, open Library or resume an existing session.")
         } else {
-            LaunchMessage(symbol: "terminal", title: "Terminal for \(taskTitle)",
+            LaunchMessage(
+                symbol: "terminal", title: "Terminal for \(taskTitle)",
                 detail: "Press ⌘Return to open a shell. Run codex or copilot when you’re ready.")
         }
     }
@@ -1318,7 +1353,8 @@ struct WorkspaceView: View {
             if let session = terminal.selected {
                 SessionActivityButton(
                     session: session, activity: terminal.sessionActivity[session.id] ?? SessionActivity(),
-                    compact: true, attachActions: .init(
+                    compact: true,
+                    attachActions: .init(
                         openInGhostty: { Task { await terminal.openInGhostty(session) } },
                         openDisabled: terminal.operation != nil,
                         copyAttachCommand: { copyAttachCommand(session) }
@@ -1354,10 +1390,12 @@ struct WorkspaceView: View {
 
 extension WorkspaceView {
     private var commandAvailability: WorkspaceCommandRouter.Availability {
-        let menuCommands = WorkspaceCommand.actions + [.palette]
+        let menuCommands =
+            WorkspaceCommand.actions + [.palette]
             + WorkspaceCommand.Kind.allCases.flatMap(WorkspaceCommand.navigation)
-        let available = keyboardSheet == nil && skillLaunch == nil && confirmation == nil && closingTab == nil
-            && deletion == nil && renamingSession == nil
+        let available =
+            keyboardSheet == nil && skillLaunch == nil && confirmation == nil && closingTab == nil
+                && deletion == nil && renamingSession == nil
             ? Set(menuCommands.filter { resolve($0) != nil }) : []
         return WorkspaceCommandRouter.Availability(
             commands: available,
@@ -1365,9 +1403,11 @@ extension WorkspaceView {
     }
 
     private var commandEntries: [WorkspaceCommandEntry] {
-        let actions = WorkspaceCommand.actions + WorkspaceCommand.Kind.allCases.flatMap {
-            [WorkspaceCommand.cycle($0, .previous), .cycle($0, .next)]
-        }
+        let actions =
+            WorkspaceCommand.actions
+            + WorkspaceCommand.Kind.allCases.flatMap {
+                [WorkspaceCommand.cycle($0, .previous), .cycle($0, .next)]
+            }
         var entries = actions.compactMap { command -> WorkspaceCommandEntry? in
             guard let intent = resolve(command) else { return nil }
             let detail: String
@@ -1382,49 +1422,62 @@ extension WorkspaceView {
                 detail = ""
             }
             let hint = reviewing && (command == .refresh || command == .resume) ? "" : command.hint
-            return WorkspaceCommandEntry(id: .command(command), intent: intent, title: commandTitle(command),
+            return WorkspaceCommandEntry(
+                id: .command(command), intent: intent, title: commandTitle(command),
                 detail: detail, shortcut: hint)
         }
         guard terminal.operation == nil else { return entries }
         if let session = tabSession {
             for (index, tab) in (terminal.tabs[session.id] ?? []).enumerated() {
-                entries.append(WorkspaceCommandEntry(id: .tab(session.id, tab.id),
-                    intent: .tab(session: session.id, id: tab.id, pane: terminal.connectionID),
-                    title: "Go to Tab · \(tab.title)", detail: sessionDetail(session),
-                    shortcut: index < 9 ? WorkspaceCommand.numbered(.tab, index + 1).hint : ""))
+                entries.append(
+                    WorkspaceCommandEntry(
+                        id: .tab(session.id, tab.id),
+                        intent: .tab(session: session.id, id: tab.id, pane: terminal.connectionID),
+                        title: "Go to Tab · \(tab.title)", detail: sessionDetail(session),
+                        shortcut: index < 9 ? WorkspaceCommand.numbered(.tab, index + 1).hint : ""))
             }
         }
         for (index, session) in terminal.sessions.enumerated() {
-            entries.append(.sessionDestination(sessionLabels(session),
-                branch: terminal.sessionBranches[session.id], position: index + 1))
+            entries.append(
+                .sessionDestination(
+                    sessionLabels(session),
+                    branch: terminal.sessionBranches[session.id], position: index + 1))
         }
         if terminal.isSplit && !reviewing {
             for (index, pane) in terminal.panes.enumerated() {
-                entries.append(WorkspaceCommandEntry(id: .pane(pane.id), intent: .pane(pane.id),
-                    title: "Focus Pane \(index + 1)", detail: paneDetail(pane),
-                    shortcut: WorkspaceCommand.numbered(.pane, index + 1).hint))
+                entries.append(
+                    WorkspaceCommandEntry(
+                        id: .pane(pane.id), intent: .pane(pane.id),
+                        title: "Focus Pane \(index + 1)", detail: paneDetail(pane),
+                        shortcut: WorkspaceCommand.numbered(.pane, index + 1).hint))
             }
         }
-        let tasks = SidebarTasks.commandRows(terminal: terminal, jira: jira, github: github, savedTasks: workflows.savedTasks,
+        let tasks = SidebarTasks.commandRows(
+            terminal: terminal, jira: jira, github: github, savedTasks: workflows.savedTasks,
             hiddenTasks: hiddenTasks)
         for row in tasks {
             let title = row.task.isIssue ? "\(row.key) · \(row.title)" : row.title
             let detail = row.task.isIssue ? "\(row.task.issueSource) issue" : "Task · \(row.key)"
-            entries.append(WorkspaceCommandEntry(id: .task(row.task), intent: .task(row.task),
-                title: title, detail: [detail, row.status].compactMap { $0 }.joined(separator: " · ")))
+            entries.append(
+                WorkspaceCommandEntry(
+                    id: .task(row.task), intent: .task(row.task),
+                    title: title, detail: [detail, row.status].compactMap { $0 }.joined(separator: " · ")))
         }
         return entries
     }
 
     private func sessionLabels(_ session: WorkspaceSession) -> RunningSessionLabel {
         let loadedIssues = github.repository == terminal.repository ? github.page?.issues ?? [] : []
-        return RunningSessionLabel(session: session, reportingTab: terminal.reportingTab(in: session),
+        return RunningSessionLabel(
+            session: session, reportingTab: terminal.reportingTab(in: session),
             issueKey: session.task.issueKey(jira: jira.assignedIssues, github: loadedIssues))
     }
 
     private func sessionDetail(_ session: WorkspaceSession) -> String {
-        [sessionLabels(session).task, session.directory.path, terminal.sessionBranches[session.id],
-            String(session.id.uuidString.prefix(6))].compactMap { $0 }.joined(separator: " · ")
+        [
+            sessionLabels(session).task, session.directory.path, terminal.sessionBranches[session.id],
+            String(session.id.uuidString.prefix(6)),
+        ].compactMap { $0 }.joined(separator: " · ")
     }
 
     private func paneDetail(_ pane: TerminalPane) -> String {
@@ -1499,7 +1552,8 @@ extension WorkspaceView {
         case .split:
             return !reviewing ? .paneAction(command, paneID) : nil
         case .paneCount(let count):
-            return !reviewing && (!terminal.isSplit || count != terminal.panes.count) ? .paneAction(command, paneID) : nil
+            return !reviewing && (!terminal.isSplit || count != terminal.panes.count)
+                ? .paneAction(command, paneID) : nil
         case .closePane:
             return !reviewing && terminal.isSplit ? .paneAction(command, paneID) : nil
         case .review, .library:
@@ -1513,14 +1567,18 @@ extension WorkspaceView {
         case .reviewPanel:
             return reviewing && session != nil ? .paneAction(command, paneID) : nil
         case .numbered(let kind, let number):
-            return navigation(kind, pick: { items, _ in
-                items.indices.contains(number - 1) ? items[number - 1] : nil
-            })
+            return navigation(
+                kind,
+                pick: { items, _ in
+                    items.indices.contains(number - 1) ? items[number - 1] : nil
+                })
         case .cycle(let kind, let direction):
-            return navigation(kind, pick: { items, current in
-                guard items.count > 1 || current == nil else { return nil }
-                return direction.item(in: items, current: current)
-            })
+            return navigation(
+                kind,
+                pick: { items, current in
+                    guard items.count > 1 || current == nil else { return nil }
+                    return direction.item(in: items, current: current)
+                })
         }
     }
 
@@ -1530,10 +1588,12 @@ extension WorkspaceView {
         switch kind {
         case .tab:
             guard let session = tabSession, let tabs = terminal.tabs[session.id] else { return nil }
-            return pick(tabs.map { .tab(session: session.id, id: $0.id, pane: terminal.connectionID) },
+            return pick(
+                tabs.map { .tab(session: session.id, id: $0.id, pane: terminal.connectionID) },
                 tabs.firstIndex(where: \.active))
         case .session:
-            return pick(terminal.sessions.map { .session($0.id) },
+            return pick(
+                terminal.sessions.map { .session($0.id) },
                 terminal.sessions.firstIndex { $0.id == terminal.selectedID })
         case .pane:
             guard terminal.isSplit, !reviewing else { return nil }

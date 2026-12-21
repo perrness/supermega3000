@@ -59,8 +59,9 @@ struct TerminalLaunch: Sendable {
     private static func directCommand(program: Program, observation: ObservationMode) -> String {
         let launch = #"cd "$AGENT_WORKSPACE_DIRECTORY" && exec "$AGENT_WORKSPACE_CLI""#
         guard observation == .hooks else { return launch }
-        return launch + (program == .codex
-            ? #" --no-daemon -c "$AGENT_WORKSPACE_HOOKS""# : #" --plugin-dir "$AGENT_WORKSPACE_HOOKS""#)
+        return launch
+            + (program == .codex
+                ? #" --no-daemon -c "$AGENT_WORKSPACE_HOOKS""# : #" --plugin-dir "$AGENT_WORKSPACE_HOOKS""#)
     }
 
     static func isDirectAgentCommand(_ command: Substring, in session: WorkspaceSession) -> Bool {
@@ -138,8 +139,10 @@ struct TerminalLaunch: Sendable {
                 "-x", String(size.columns), "-y", String(size.rows),
             ] + paneArguments + session.tagArguments
         if session.program != .shell {
-            process.arguments?.append(contentsOf: [";", "set-option", "-F", "-t", "=workspace:",
-                Self.directAgentPIDOption, "#{pane_pid}"])
+            process.arguments?.append(contentsOf: [
+                ";", "set-option", "-F", "-t", "=workspace:",
+                Self.directAgentPIDOption, "#{pane_pid}",
+            ])
         }
         return process
     }

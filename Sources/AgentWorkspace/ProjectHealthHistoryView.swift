@@ -34,9 +34,14 @@ struct ProjectHealthHistoryView: View {
     var body: some View {
         DisclosureGroup("Audit History and Reminders", isExpanded: $expanded) {
             VStack(alignment: .leading, spacing: 8) {
-                Picker("Reminder", selection: Binding(get: { controller.history.cadence }, set: {
-                    controller.setCadence($0, current: current)
-                })) {
+                Picker(
+                    "Reminder",
+                    selection: Binding(
+                        get: { controller.history.cadence },
+                        set: {
+                            controller.setCadence($0, current: current)
+                        })
+                ) {
                     Text("Disabled").tag(nil as ProjectHealthHistory.Cadence?)
                     ForEach(ProjectHealthHistory.Cadence.allCases) { cadence in
                         Text(cadence.title).tag(Optional(cadence))
@@ -59,7 +64,9 @@ struct ProjectHealthHistoryView: View {
                     HStack { controls }
                     VStack(alignment: .leading) { controls }
                 }
-                if controller.comparison != nil || controller.history.scopes.contains(where: { $0.checkout == LibraryCheckout(checkout).directory }) {
+                if controller.comparison != nil
+                    || controller.history.scopes.contains(where: { $0.checkout == LibraryCheckout(checkout).directory })
+                {
                     history
                 }
             }
@@ -68,7 +75,8 @@ struct ProjectHealthHistoryView: View {
         .onAppear { expanded = controller.reminderDue || controller.comparison != nil }
         .onChange(of: controller.reminderDue) { _, due in if due { expanded = true } }
         .onChange(of: controller.comparison?.scope.updated) { if controller.comparison != nil { expanded = true } }
-        .confirmationDialog("Clear local audit and check comparison history for this profile?", isPresented: $clearing) {
+        .confirmationDialog("Clear local audit and check comparison history for this profile?", isPresented: $clearing)
+        {
             Button("Clear History", role: .destructive) { controller.clearHistory(current: current) }
         } message: {
             Text("Dismissal reasons and the reminder schedule are stored separately.")
@@ -80,7 +88,8 @@ struct ProjectHealthHistoryView: View {
                 Task {
                     let active = { current() && runCurrent(selected.run.id) }
                     guard let request = await controller.prepareRecheck(selected.scope, current: active) else { return }
-                    await controller.linkCheck(candidate, journey: journey, run: selected.run, finding: selected.finding,
+                    await controller.linkCheck(
+                        candidate, journey: journey, run: selected.run, finding: selected.finding,
                         request: request, current: active)
                 }
             }
@@ -147,7 +156,8 @@ struct ProjectHealthHistoryView: View {
                 if let resolved = finding.resolution { evidence(resolved, label: "Resolution evidence") }
                 if let resolved = finding.earlierResolution { evidence(resolved, label: "Earlier resolution evidence") }
                 if let reason = controller.dismissed[finding.id],
-                    controller.request.map({ Data($0.scope.utf8) == scope.path }) == true {
+                    controller.request.map({ Data($0.scope.utf8) == scope.path }) == true
+                {
                     Text(verbatim: "Dismissed in active report: " + reason).font(.caption)
                 }
                 checks(finding)
@@ -156,12 +166,16 @@ struct ProjectHealthHistoryView: View {
                     VStack(alignment: .leading) { findingActions(finding, scope: scope) }
                 }.disabled(controller.busy)
             } label: {
-                Text(verbatim: finding.status.rawValue + " · " + finding.id + (finding.changed ? " · Changed evidence" : ""))
+                Text(
+                    verbatim: finding.status.rawValue + " · " + finding.id
+                        + (finding.changed ? " · Changed evidence" : ""))
             }
         }
     }
 
-    @ViewBuilder private func findingActions(_ finding: ProjectHealthHistory.Finding, scope: ProjectHealthHistory.Scope) -> some View {
+    @ViewBuilder private func findingActions(_ finding: ProjectHealthHistory.Finding, scope: ProjectHealthHistory.Scope)
+        -> some View
+    {
         Button("Recheck Finding") { prepare(scope, finding: finding) }
         if let review = controller.resolutionReview(for: finding, in: scope) {
             Button("Review Resolution…") {
@@ -170,7 +184,8 @@ struct ProjectHealthHistoryView: View {
             }
         }
         if finding.latest.fingerprint != nil, let run = observedRun,
-            run.plan.source != nil, !run.plan.journeys.isEmpty {
+            run.plan.source != nil, !run.plan.journeys.isEmpty
+        {
             Button("Link Observed Check…") { selection = .init(scope: scope, finding: finding, run: run) }
         }
         if finding.latest.fingerprint != nil {
@@ -210,12 +225,14 @@ struct ProjectHealthHistoryView: View {
                 Button("Cancel") { resolution = nil }.keyboardShortcut(.cancelAction)
                 Button("Confirm Resolution") {
                     Task {
-                        if await controller.confirmResolution(selection.finding, in: selection.scope, review: selection.review,
+                        if await controller.confirmResolution(
+                            selection.finding, in: selection.scope, review: selection.review,
                             current: { current() && resolution?.id == selection.id })
                         {
                             resolution = nil
                         } else if resolution?.id == selection.id {
-                            resolutionError = controller.message ?? "The report or finding changed. Reopen the comparison."
+                            resolutionError =
+                                controller.message ?? "The report or finding changed. Reopen the comparison."
                         }
                     }
                 }.disabled(controller.busy || !current())
@@ -232,7 +249,9 @@ struct ProjectHealthHistoryView: View {
 
     private func evidence(_ evidence: ProjectHealthHistory.Evidence, label: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(verbatim: label + " · " + evidence.date.formatted() + " · " + (evidence.revision ?? "revision unverified"))
+            Text(
+                verbatim: label + " · " + evidence.date.formatted() + " · "
+                    + (evidence.revision ?? "revision unverified"))
             ForEach(Array(evidence.citations.enumerated()), id: \.offset) { _, citation in
                 Text(verbatim: citation.label).monospaced()
             }
@@ -298,9 +317,11 @@ private struct ProjectHealthCheckPicker: View {
                                 } label: {
                                     VStack(alignment: .leading) {
                                         Text(verbatim: candidate.label + " · " + candidate.test.outcome.rawValue)
-                                        Text(verbatim: candidate.command.name + " · " + candidate.report.id
-                                            + " · Invocation " + candidate.id.invocation.uuidString
-                                            + " · Case \(candidate.id.test + 1)").font(.caption)
+                                        Text(
+                                            verbatim: candidate.command.name + " · " + candidate.report.id
+                                                + " · Invocation " + candidate.id.invocation.uuidString
+                                                + " · Case \(candidate.id.test + 1)"
+                                        ).font(.caption)
                                     }.multilineTextAlignment(.leading)
                                 }.disabled(!current())
                             }

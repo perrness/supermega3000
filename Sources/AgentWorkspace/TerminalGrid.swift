@@ -20,7 +20,8 @@ struct TerminalGrid<Launch: View>: View {
                     let active = pane === terminal.activePane
                     let concealed = hidden || (!split && !active)
                     let session = terminal.session(in: pane)
-                    let working = pane.phase == .attached && !concealed
+                    let working =
+                        pane.phase == .attached && !concealed
                         && session.map { terminal.paneActivity($0).reading.indicator == .working } == true
                     let frame = !split && active ? CGRect(origin: .zero, size: space.size) : layout.frames[index]
                     VStack(spacing: 0) {
@@ -51,10 +52,11 @@ struct TerminalGrid<Launch: View>: View {
                                 let scope = terminal.specialistScope(in: session)
                                 SpecialistActivityView(
                                     history: terminal.specialistHistory[scope] ?? SpecialistTabHistory(),
-                                    activity: terminal.specialistActivity(in: session), paneWidth: frame.width)
-                                    .padding(6)
-                                    .id(scope)
-                                    .id(active)
+                                    activity: terminal.specialistActivity(in: session), paneWidth: frame.width
+                                )
+                                .padding(6)
+                                .id(scope)
+                                .id(active)
                             }
                         }
                         .clipped()
@@ -102,8 +104,10 @@ struct TerminalLayout {
         switch count {
         case 2 where width < 620:
             rowDivider = horizontal
-            frames = [CGRect(x: 0, y: 0, width: width, height: y),
-                CGRect(x: 0, y: y + 1, width: width, height: bottom)]
+            frames = [
+                CGRect(x: 0, y: 0, width: width, height: y),
+                CGRect(x: 0, y: y + 1, width: width, height: bottom),
+            ]
         case 2:
             columnDivider = vertical
             frames = [leftPane, CGRect(x: x + 1, y: 0, width: right, height: height)]
@@ -114,8 +118,10 @@ struct TerminalLayout {
         case 4:
             columnDivider = vertical
             rowDivider = horizontal
-            frames = [CGRect(x: 0, y: 0, width: x, height: y), topRight,
-                CGRect(x: 0, y: y + 1, width: x, height: bottom), bottomRight]
+            frames = [
+                CGRect(x: 0, y: 0, width: x, height: y), topRight,
+                CGRect(x: 0, y: y + 1, width: x, height: bottom), bottomRight,
+            ]
         default:
             frames = [CGRect(origin: .zero, size: size)]
         }
@@ -148,14 +154,16 @@ private struct PaneDivider: View {
                 if over { (vertical ? NSCursor.resizeLeftRight : .resizeUpDown).push() } else { NSCursor.pop() }
             }
             .onTapGesture(count: 2) { fraction = 0.5 }
-            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                .onChanged { drag in
-                    let position = vertical ? line.midX : line.midY
-                    if start == nil { start = position }
-                    let delta = vertical ? drag.translation.width : drag.translation.height
-                    fraction = min(1, max(0, ((start ?? position) + delta) / max(1, length)))
-                }
-                .onEnded { _ in start = nil })
+            .gesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .onChanged { drag in
+                        let position = vertical ? line.midX : line.midY
+                        if start == nil { start = position }
+                        let delta = vertical ? drag.translation.width : drag.translation.height
+                        fraction = min(1, max(0, ((start ?? position) + delta) / max(1, length)))
+                    }
+                    .onEnded { _ in start = nil }
+            )
             .position(x: line.midX, y: line.midY)
     }
 }
@@ -172,7 +180,9 @@ private struct PaneHeader: View {
         let indicator = session.map { terminal.reading($0).indicator } ?? .quiet
         let accent = palette.accent
         HStack(spacing: 8) {
-            Button { terminal.focus(pane) } label: {
+            Button {
+                terminal.focus(pane)
+            } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "\(index + 1).square\(active ? ".fill" : "")")
                         .font(.system(size: 16)).foregroundStyle(active ? accent : .secondary)
@@ -180,7 +190,8 @@ private struct PaneHeader: View {
                         Text(verbatim: session.displayName).fontWeight(.semibold)
                             .truncationMode(.middle).layoutPriority(1)
                         ViewThatFits(in: .horizontal) {
-                            Text(verbatim: session.directory.lastPathComponent + " · " + session.id.uuidString.prefix(6))
+                            Text(
+                                verbatim: session.directory.lastPathComponent + " · " + session.id.uuidString.prefix(6))
                             Text(verbatim: String(session.id.uuidString.prefix(6)))
                             Color.clear.frame(width: 0, height: 0)
                         }
@@ -199,8 +210,10 @@ private struct PaneHeader: View {
             }
             .buttonStyle(.plain)
             .disabled(terminal.operation != nil && pane.phase != .attached)
-            .help((session.map { "\($0.nameAndProgram) · \($0.directory.path)" } ?? "Select this pane")
-                + " (\(WorkspaceCommand.numbered(.pane, index + 1).hint))")
+            .help(
+                (session.map { "\($0.nameAndProgram) · \($0.directory.path)" } ?? "Select this pane")
+                    + " (\(WorkspaceCommand.numbered(.pane, index + 1).hint))"
+            )
             .accessibilityLabel("Pane \(index + 1), \(session?.nameAndProgram ?? "Empty")")
             .accessibilityValue(indicator.badge?.title ?? "")
             .accessibilityAddTraits(active ? .isSelected : [])
@@ -228,8 +241,11 @@ private struct PaneChoices: View {
 
     var body: some View {
         ForEach(terminal.sessions) { session in
-            let name = "\(session.displayName) · \(session.directory.lastPathComponent) · \(session.id.uuidString.prefix(6))"
-            Button { terminal.resume(session, in: pane) } label: {
+            let name =
+                "\(session.displayName) · \(session.directory.lastPathComponent) · \(session.id.uuidString.prefix(6))"
+            Button {
+                terminal.resume(session, in: pane)
+            } label: {
                 if pane.sessionID == session.id {
                     Label(name, systemImage: "checkmark")
                 } else if let index = terminal.panes.firstIndex(where: { $0.sessionID == session.id }) {

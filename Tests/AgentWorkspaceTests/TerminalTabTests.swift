@@ -426,15 +426,18 @@ struct ShellCommandTests {
         let tmux = try PrivateTmux()
         defer { tmux.cleanup() }
         let fixture = try GitFixture()
-        let issue = direct && program == .codex
-            ? ReviewPrompt.TaskContext(task: WorkspaceTask(cloudID: UUID(), issueID: 42),
+        let issue =
+            direct && program == .codex
+            ? ReviewPrompt.TaskContext(
+                task: WorkspaceTask(cloudID: UUID(), issueID: 42),
                 reference: "FIX-42", title: "Private title", description: "first\r\n\tsecond")
             : nil
         let terminal = try await makeController(fixture, tmux, program: direct ? program : .shell, task: issue?.task)
         defer { terminal.detachAll() }
         let host = NSHostingView(
             rootView: TerminalGrid(terminal: terminal, reviewing: false, hidden: false) { EmptyView() })
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 420),
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 650, height: 420),
             styleMask: [.titled], backing: .buffered, defer: true)
         window.contentView = host
         defer { window.contentView = nil }
@@ -445,7 +448,8 @@ struct ShellCommandTests {
         let command = try #require(program.executable)
         if !direct {
             #expect(terminal.skillChat == nil)
-            try FileManager.default.createDirectory(at: fixture.repository.appendingPathComponent("sub"),
+            try FileManager.default.createDirectory(
+                at: fixture.repository.appendingPathComponent("sub"),
                 withIntermediateDirectories: false)
             try send("cd sub; \(command)", to: session, via: tmux)
         }
@@ -461,10 +465,12 @@ struct ShellCommandTests {
         let snapshot = reader.scan(checkout: checkout)
         let entry = try #require(snapshot.entries.first { $0.title == "orchestrate" })
         #expect(!session.task.isIssue || issue?.task == session.task.source)
-        let launch = SkillLaunch(checkout: checkout, issue: issue, taskTitle: "Selected task",
+        let launch = SkillLaunch(
+            checkout: checkout, issue: issue, taskTitle: "Selected task",
             handoff: GuardedPromptHandoff(chat: chat) { terminal.reviewContext == context }, reader: reader)
         let prompt = launch.prompt(for: entry, in: snapshot)
-        let text = prompt.render(request: "Review the project", fields: issue == nil ? [] : [.description],
+        let text = prompt.render(
+            request: "Review the project", fields: issue == nil ? [] : [.description],
             readOnly: true, stopAfterPlan: true)
         #expect(text.hasPrefix(program == .codex ? "$orchestrate " : "/orchestrate "))
         #expect(text.contains("explicit workspace choice is Current"))
@@ -530,8 +536,10 @@ struct ShellCommandTests {
         try writeSkill("correct", to: fixture.repository)
         let terminal = try await makeController(fixture, tmux, program: program)
         defer { terminal.detachAll() }
-        let host = NSHostingView(rootView: TerminalGrid(terminal: terminal, reviewing: false, hidden: false) { EmptyView() })
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 420),
+        let host = NSHostingView(
+            rootView: TerminalGrid(terminal: terminal, reviewing: false, hidden: false) { EmptyView() })
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 650, height: 420),
             styleMask: [.titled], backing: .buffered, defer: true)
         window.contentView = host
         defer { window.contentView = nil }
@@ -551,12 +559,14 @@ struct ShellCommandTests {
         await review.loadPreviews(visit: review.visit, request: review.browser.loadRequest)
         let diff = review.browser.diff
         let section = try #require(diff.sections.first { $0.file.name == "renamed" })
-        let row = try #require(section.lines.first { section.line(at: $0)?.new == nil && section.line(at: $0)?.old == 1 })
+        let row = try #require(
+            section.lines.first { section.line(at: $0)?.new == nil && section.line(at: $0)?.old == 1 })
         let oldBlob = try #require(section.file.before?.oid)
         let request = try #require(review.prevention([row], in: diff, visit: review.visit, source: nil))
         let checkout = try #require(request.checkout)
         let reader = LibraryCatalog(home: tmux.folder.path, environment: [:])
-        let launch = SkillLaunch(checkout: checkout, issue: nil, taskTitle: "Local review",
+        let launch = SkillLaunch(
+            checkout: checkout, issue: nil, taskTitle: "Local review",
             handoff: GuardedPromptHandoff(chat: chat) { terminal.reviewContext == context }, reader: reader)
         let skill = try #require(ReviewPrevention.correct(in: reader.scan(checkout: checkout), launch: launch))
         let behavior = ReviewPrevention.Behavior(expected: "Reject this input.")
@@ -568,9 +578,11 @@ struct ShellCommandTests {
         let entered = tmux.folder.appendingPathComponent("entered").path
         func pane() -> String { (try? tmux.command(session.socket, ["capture-pane", "-pJ"])) ?? "" }
         func sendPrevention(_ transferred: String) async -> Bool {
-            await launch.insert(transferred, prompt: skill, revalidate: {
-                await review.verifyPrevention(request, visit: review.visit)
-            }, isLatest: { true })
+            await launch.insert(
+                transferred, prompt: skill,
+                revalidate: {
+                    await review.verifyPrevention(request, visit: review.visit)
+                }, isLatest: { true })
         }
 
         let verification = VerificationController()
@@ -594,19 +606,25 @@ struct ShellCommandTests {
         let refreshedDiff = review.browser.diff
         let refreshedSection = try #require(refreshedDiff.sections.first { $0.file.name == "renamed" })
         let refreshedRow = try #require(refreshedSection.lines.first { refreshedSection.line(at: $0)?.old == 1 })
-        let refreshed = try #require(review.prevention([refreshedRow], in: refreshedDiff,
-            visit: review.visit, source: nil))
+        let refreshed = try #require(
+            review.prevention(
+                [refreshedRow], in: refreshedDiff,
+                visit: review.visit, source: nil))
         var inserted = false
         let visit = review.visit
         let ready = ReviewPreventionDraft(request: refreshed, launch: launch, destinationProblem: nil, previous: nil)
         presentation.draft = ready
         presentation.approve(ready.id) {
-            inserted = await launch.insert(text, prompt: skill, revalidate: {
-                await review.verifyPrevention(refreshed, visit: visit)
-            }, isLatest: { true })
+            inserted = await launch.insert(
+                text, prompt: skill,
+                revalidate: {
+                    await review.verifyPrevention(refreshed, visit: visit)
+                }, isLatest: { true })
             if inserted {
-                verification.retainPrevention(.init(request: refreshed, behavior: behavior,
-                    date: Date(), implementation: nil))
+                verification.retainPrevention(
+                    .init(
+                        request: refreshed, behavior: behavior,
+                        date: Date(), implementation: nil))
             }
         }
         let pending = presentation.dismissed()
@@ -621,9 +639,12 @@ struct ShellCommandTests {
         terminal.detach()
         await terminal.startRepository()
         try #require(terminal.selectedID != nil && terminal.selectedID != session.id)
-        #expect(await !launch.insert(text, prompt: skill, revalidate: {
-            await review.verifyPrevention(refreshed, visit: visit)
-        }, isLatest: { true }))
+        #expect(
+            await !launch.insert(
+                text, prompt: skill,
+                revalidate: {
+                    await review.verifyPrevention(refreshed, visit: visit)
+                }, isLatest: { true }))
         #expect(!FileManager.default.fileExists(atPath: entered))
     }
 
@@ -795,8 +816,9 @@ struct ShellCommandTests {
         #expect(reopened.reading(session).state == .previous)
         #expect(reopened.paneActivity(session).reading.indicator == .quiet)
         #expect(reopened.specialistHistory.isEmpty)
-        store.receive(id: try #require(terminal.activeTab(in: session)?.agent).id,
-                      hook: "codex-specialist", data: child, now: Date())
+        store.receive(
+            id: try #require(terminal.activeTab(in: session)?.agent).id,
+            hook: "codex-specialist", data: child, now: Date())
         await terminal.refreshActivity()
         #expect(terminal.specialistHistory[firstScope]?.workers.count == 2)
         #expect(terminal.specialistHistory[firstScope]?.workers.contains { $0.id == workerID } == true)

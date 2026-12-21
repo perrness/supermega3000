@@ -49,15 +49,19 @@ struct SpecialistTabHistory: Equatable {
                 if !previous.stopped, row.stopped || row.observed >= previous.observed {
                     // A fresh row can omit actions from before an observation gap.
                     let earlier = workers[index].actions.filter { $0.date < observation.since }
-                    workers[index].earlierActions = Array(earlier.prefix(max(0, SpecialistActivity.historyLimit - row.actions.count)))
+                    workers[index].earlierActions = Array(
+                        earlier.prefix(max(0, SpecialistActivity.historyLimit - row.actions.count)))
                     workers[index].row = row
                 }
-                let newReport = row.observed > previous.observed
+                let newReport =
+                    row.observed > previous.observed
                     || (row.observed == previous.observed && previouslyCurrent.contains(id))
                 workers[index].current = newReport && !workers[index].row.stopped
             } else {
-                workers.append(SpecialistWorker(id: id, program: snapshot.program, row: row,
-                                               lookupDate: lookupDate, current: !row.stopped))
+                workers.append(
+                    SpecialistWorker(
+                        id: id, program: snapshot.program, row: row,
+                        lookupDate: lookupDate, current: !row.stopped))
             }
         }
         if workers.count > Self.limit {

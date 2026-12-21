@@ -332,7 +332,9 @@ struct ReviewDisk {
                 let effectiveEndings = disk.version?.isRegular == true ? lineEndings : .raw
                 if let before, before.mode == disk.version?.mode {
                     let comparison = effectiveEndings.workingBytes(disk.bytes)
-                    if comparison.count != disk.bytes.count, before.oid == blobID(comparison, hashLength: before.oid.count) {
+                    if comparison.count != disk.bytes.count,
+                        before.oid == blobID(comparison, hashLength: before.oid.count)
+                    {
                         return
                     }
                 }

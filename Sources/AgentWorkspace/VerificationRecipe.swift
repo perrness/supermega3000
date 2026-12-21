@@ -42,8 +42,12 @@ struct VerificationRecipe: Equatable, Sendable {
             checkObjects.allSatisfy({ Self.slug($0.key) && Self.fields($0.value, ["argv", "cwd"]) }),
             let journeyObjects = root["journeys"] as? [[String: Any]], (1...5).contains(journeyObjects.count),
             journeyObjects.allSatisfy({
-                Self.fields($0, ["id", "goal", "startingConditions", "interactions", "expectedOutcome",
-                    "checkNames", "artifacts", "failurePath", "status"])
+                Self.fields(
+                    $0,
+                    [
+                        "id", "goal", "startingConditions", "interactions", "expectedOutcome",
+                        "checkNames", "artifacts", "failurePath", "status",
+                    ])
                     && ($0["failurePath"] as? NSNumber).map { CFGetTypeID($0) == CFBooleanGetTypeID() } == true
             })
         else { throw invalid }
@@ -119,7 +123,9 @@ private struct FeatureMapKeys {
 
     mutating func verify() throws {
         whitespace()
-        guard next == 123, !bytes.contains(0) else { throw WorkflowError("Save the feature map as a UTF-8 JSON object.") }
+        guard next == 123, !bytes.contains(0) else {
+            throw WorkflowError("Save the feature map as a UTF-8 JSON object.")
+        }
         try value(depth: 0)
         whitespace()
         guard offset == bytes.count else { throw WorkflowError("Unexpected bytes after the feature map.") }
@@ -200,8 +206,10 @@ struct VerificationCatalog: Equatable, Sendable {
         let snapshot = library.scan(checkout: checkout)
         var sources: [VerificationSource] = []
         var problems: [String] = []
-        for entry in snapshot.entries where (profile ?? LibraryProfile()).suggests(entry)
-            && entry.declaredSkillName?.hasPrefix("verify-") == true {
+        for entry in snapshot.entries
+        where (profile ?? LibraryProfile()).suggests(entry)
+            && entry.declaredSkillName?.hasPrefix("verify-") == true
+        {
             do {
                 guard let file = try LibraryCatalog.verificationFeatureMap(entry) else { continue }
                 let recipe = try VerificationRecipe(file.data)

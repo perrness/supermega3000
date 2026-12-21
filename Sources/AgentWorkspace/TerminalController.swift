@@ -309,9 +309,11 @@ final class TerminalController {
             guard checkoutRequest == request else { return }
             checkout = result
             checkoutError = nil
-            if let old = launchBase, let refreshed = result.choices.first(where: {
-                $0.name == old.name && $0.remote == old.remote
-            }) {
+            if let old = launchBase,
+                let refreshed = result.choices.first(where: {
+                    $0.name == old.name && $0.remote == old.remote
+                })
+            {
                 launchBase = refreshed
             }
         } catch {
@@ -348,7 +350,8 @@ final class TerminalController {
         await gitOperation(change.fetchOrigin == nil ? .switching : .updating) {
             try await manager.switchBranch(change)
             if operationIndex == activeIndex { launchMode = .current }
-            return change.current == change.base ? "Up to date with origin/\(change.branch)"
+            return change.current == change.base
+                ? "Up to date with origin/\(change.branch)"
                 : "Switched to \(change.branch)"
         }
     }
@@ -381,8 +384,9 @@ final class TerminalController {
         guard let base = selectedBase else { throw WorkspaceError("Choose a branch.") }
         let name = GitName.slug(launchName ?? suggestedName ?? task.suggestedName())
         if launchMode != .worktree {
-            return .branch(try checkout.change(
-                to: base, latest: latestFromOrigin, newName: launchMode == .branch ? name : nil))
+            return .branch(
+                try checkout.change(
+                    to: base, latest: latestFromOrigin, newName: launchMode == .branch ? name : nil))
         }
         var preview = try checkout.preview(task: task, name: name)
         preview.fetchOrigin = try checkout.fetchOrigin(for: base, latest: latestFromOrigin)
@@ -410,7 +414,9 @@ final class TerminalController {
                 let mayReturn = unknown.contains(old.id) || live.contains(where: old.matches)
                 forgetActivity(old, mayReturn: mayReturn)
                 // A timed-out server can reappear. Don't treat its old report as new.
-                if mayReturn, old.observation == .hooks || old.observation == .terminal { observedSince[old.id] = Date() }
+                if mayReturn, old.observation == .hooks || old.observation == .terminal {
+                    observedSince[old.id] = Date()
+                }
             }
             let liveIDs = Set(live.map(\.id))
             focusedAt = focusedAt.filter { liveIDs.contains($0.key) || unknown.contains($0.key) }
@@ -656,7 +662,8 @@ final class TerminalController {
                     let detail = unchanged ? details.first { $0.id == tab.id } : nil
                     return SessionActivity.Tab(
                         id: tab.id, title: tab.title, active: tab.active, specialists: detail?.specialists ?? [],
-                        apps: detail?.apps ?? [], locations: detail?.locations ?? [], complete: detail?.complete ?? false)
+                        apps: detail?.apps ?? [], locations: detail?.locations ?? [],
+                        complete: detail?.complete ?? false)
                 }
                 summary.live = summary.tabs.flatMap(\.locations).reduce(into: []) {
                     if !$0.contains($1) { $0.append($1) }
@@ -716,7 +723,11 @@ final class TerminalController {
             }
             return scans
         }
-        return await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+        return await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
     }
 
     private func updateSessionActivity(
@@ -831,8 +842,9 @@ final class TerminalController {
                     apply(snapshot, to: session)
                 } else if session.observation == .hooks {
                     updateActivity(session.id, state: sources.agent?.root)
-                    updateSpecialists(session.id, snapshot: sources.agent?.specialistSnapshot ?? .unavailable,
-                                      scope: specialistScope(in: session), at: Date())
+                    updateSpecialists(
+                        session.id, snapshot: sources.agent?.specialistSnapshot ?? .unavailable,
+                        scope: specialistScope(in: session), at: Date())
                 }
                 let sampled = Date()
                 let scans = await scanActivity(sources.tabs)
@@ -1042,7 +1054,8 @@ final class TerminalController {
 
         do {
             let (session, matching, saved) = try await manager.quickOpen(
-                repository, previous: sessions, attached: attached, focusedAt: focusedAt, size: initialSize, observe: observeAgentCommands)
+                repository, previous: sessions, attached: attached, focusedAt: focusedAt, size: initialSize,
+                observe: observeAgentCommands)
             let task = WorkspaceTask(repository: repository)
             let old = sessions.filter {
                 $0.task == task && $0.directory.path == repository.path && $0.worktreeID == nil
@@ -1217,8 +1230,10 @@ final class TerminalController {
             refreshSessionBranches()
             if panes.indices.contains(destination) {
                 if case .start = action, panes[destination].id == sourceConnection, let launchCheckout,
-                    ReviewContext(task: launchCheckout.task, repository: launchCheckout.repository,
-                        managed: launchCheckout.managed, session: live).checkout == launchCheckout
+                    ReviewContext(
+                        task: launchCheckout.task, repository: launchCheckout.repository,
+                        managed: launchCheckout.managed, session: live
+                    ).checkout == launchCheckout
                 {
                     lastSessionStart = SessionStart(id: live.id, checkout: launchCheckout)
                 }
@@ -1291,7 +1306,8 @@ final class TerminalController {
 
     private func detach(_ pane: TerminalPane, failure: String? = nil, needsReload: Bool = false) {
         guard let index = panes.firstIndex(where: { $0 === pane }) else { return }
-        replacePane(at: index, with: TerminalPane(sessionID: pane.sessionID, needsReload: needsReload, failure: failure))
+        replacePane(
+            at: index, with: TerminalPane(sessionID: pane.sessionID, needsReload: needsReload, failure: failure))
     }
 
     func detachAll() {

@@ -6,6 +6,12 @@ to try the app and `make verify` before opening a pull request. The
 [architecture guide](docs/architecture.md) describes the terminal, updater,
 and optional integrations.
 
+Use four spaces for Swift indentation and aim for 120 columns. The Swift
+formatter also sorts imports and splits semicolon-separated statements.
+Run `make format` to apply the style and `make lint` to check it without
+editing files. CI runs lint through `make verify`. If results differ, compare
+`swift format --version` with the formatter bundled with CI's Xcode 26.6.
+
 Open an issue for a bug or proposal. Include the app version, macOS version,
 and steps to reproduce from a disposable checkout when possible. Explain
 the expected result and include only sanitized snippets. Review screenshots,

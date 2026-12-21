@@ -23,7 +23,8 @@ struct SkillLaunchView: View {
 
     var body: some View {
         if let recovery = launch.recovery {
-            ReviewPromptEditor(title: "Skill prompt could not be inserted", text: recovery, chat: nil,
+            ReviewPromptEditor(
+                title: "Skill prompt could not be inserted", text: recovery, chat: nil,
                 isCurrent: { true }, editorLabel: "Skill prompt", insert: { _ in }, copy: copy)
         } else if let prompt = launch.selection ?? selected {
             preview(prompt)
@@ -46,7 +47,9 @@ struct SkillLaunchView: View {
                     } else {
                         LazyVStack(alignment: .leading, spacing: 2) {
                             ForEach(matches) { entry in
-                                Button { choose(entry) } label: {
+                                Button {
+                                    choose(entry)
+                                } label: {
                                     VStack(alignment: .leading) {
                                         Text(verbatim: entry.title)
                                         Text(verbatim: "\(entry.source) · \(entry.relativePath)")
@@ -108,7 +111,9 @@ struct SkillLaunchView: View {
                 if let choice = prompt.workspaceChoice, prompt.entry.title.lowercased() == "orchestrate" {
                     Text("Workspace selection · \(choice)")
                 }
-                if let fallback = prompt.fallback { Text(verbatim: fallback).font(.callout).foregroundStyle(.secondary) }
+                if let fallback = prompt.fallback {
+                    Text(verbatim: fallback).font(.callout).foregroundStyle(.secondary)
+                }
                 HStack {
                     Toggle("Read-only", isOn: $readOnly)
                     Toggle("Stop after plan", isOn: $stopAfterPlan)
@@ -118,26 +123,33 @@ struct SkillLaunchView: View {
                         Text("Include issue fields")
                         ForEach(SkillPrompt.IssueField.allCases) { field in
                             if prompt.value(for: field)?.isEmpty == false {
-                                Toggle(field.rawValue, isOn: Binding(
-                                    get: { fields.contains(field) },
-                                    set: { if $0 { fields.insert(field) } else { fields.remove(field) } }
-                                ))
+                                Toggle(
+                                    field.rawValue,
+                                    isOn: Binding(
+                                        get: { fields.contains(field) },
+                                        set: { if $0 { fields.insert(field) } else { fields.remove(field) } }
+                                    ))
                             }
                         }
                     }
                 }
                 ScrollView {
-                    Text(verbatim: prompt.render(request: "", fields: fields, readOnly: readOnly, stopAfterPlan: stopAfterPlan))
-                        .font(.caption.monospaced()).textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(
+                        verbatim: prompt.render(
+                            request: "", fields: fields, readOnly: readOnly, stopAfterPlan: stopAfterPlan)
+                    )
+                    .font(.caption.monospaced()).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .frame(height: 75)
             }
             .padding([.horizontal, .top], 20)
-            ReviewPromptEditor(title: "Run \(prompt.entry.title)", text: "",
+            ReviewPromptEditor(
+                title: "Run \(prompt.entry.title)", text: "",
                 chat: prompt.isCompatible ? launch.handoff.chat : nil,
                 isCurrent: launch.handoff.isCurrent,
-                editorLabel: "Skill request", compose: { request in
+                editorLabel: "Skill request",
+                compose: { request in
                     prompt.render(request: request, fields: fields, readOnly: readOnly, stopAfterPlan: stopAfterPlan)
                 }, copyWhenStale: true, insert: { insert(prompt, $0) }, copy: copy)
         }
@@ -152,7 +164,8 @@ struct SkillLaunchView: View {
         switch selector {
         case #selector(NSResponder.moveUp(_:)), #selector(NSResponder.moveDown(_:)):
             let current = matches.firstIndex { $0.id == highlighted }
-            let direction: WorkspaceCommand.Direction = selector == #selector(NSResponder.moveUp(_:)) ? .previous : .next
+            let direction: WorkspaceCommand.Direction =
+                selector == #selector(NSResponder.moveUp(_:)) ? .previous : .next
             highlighted = direction.item(in: matches, current: current)?.id
         case #selector(NSResponder.insertNewline(_:)):
             if let entry = matches.first(where: { $0.id == highlighted }) { choose(entry) }

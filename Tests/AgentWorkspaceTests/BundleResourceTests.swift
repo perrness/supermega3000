@@ -37,7 +37,9 @@ struct BundleResourceTests {
             try #require(files.fileExists(atPath: original.path, isDirectory: &isDirectory), "\(path)")
             if isDirectory.boolValue {
                 var copiedIsDirectory: ObjCBool = false
-                #expect(files.fileExists(atPath: copied.path, isDirectory: &copiedIsDirectory) && copiedIsDirectory.boolValue,
+                #expect(
+                    files.fileExists(atPath: copied.path, isDirectory: &copiedIsDirectory)
+                        && copiedIsDirectory.boolValue,
                     "\(path)")
             } else {
                 #expect(files.contentsEqual(atPath: original.path, andPath: copied.path), "\(path)")
@@ -74,8 +76,10 @@ struct BundleResourceTests {
         try #require(copied.status == 0, "\(String(decoding: copied.stderr, as: UTF8.self))")
         #expect(!files.fileExists(atPath: stale.deletingLastPathComponent().path))
         #expect(files.fileExists(atPath: outsideResources.path))
-        #expect(try Data(contentsOf: resources.appendingPathComponent(
-            "GhosttyKit_GhosttyTerminal.bundle/marker.txt")) == marker)
+        #expect(
+            try Data(
+                contentsOf: resources.appendingPathComponent(
+                    "GhosttyKit_GhosttyTerminal.bundle/marker.txt")) == marker)
         #expect(files.fileExists(atPath: resources.appendingPathComponent("Shell/zsh/.zshenv").path))
 
         let redirected = fixture.appendingPathComponent("RedirectedResources")

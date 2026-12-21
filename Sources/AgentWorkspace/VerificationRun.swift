@@ -114,7 +114,8 @@ struct VerificationRun: Identifiable, Sendable {
     func currency(_ current: Snapshot) -> String {
         guard start.complete, end.complete, current.complete, start.revision != nil,
             end.revision != nil, current.revision != nil, start.digest != nil, end.digest != nil,
-            current.digest != nil else { return "Revision or checkout inputs unverified" }
+            current.digest != nil
+        else { return "Revision or checkout inputs unverified" }
         if start != end || end != current { return "Stale checkout inputs" }
         return current.changeState == "clean" ? "Current clean checkout" : "Current local changes"
     }
@@ -154,9 +155,10 @@ struct VerificationRunner: Sendable {
     let store: WorkspaceStore
     let environment: [String: String]
 
-    init(library: LibraryCatalog = LibraryCatalog(), profiles: LibraryProfileStore = LibraryProfileStore(),
-        store: WorkspaceStore = WorkspaceStore(), environment: [String: String] = ProcessInfo.processInfo.environment)
-    {
+    init(
+        library: LibraryCatalog = LibraryCatalog(), profiles: LibraryProfileStore = LibraryProfileStore(),
+        store: WorkspaceStore = WorkspaceStore(), environment: [String: String] = ProcessInfo.processInfo.environment
+    ) {
         self.library = library
         self.profiles = profiles
         self.store = store
@@ -167,33 +169,41 @@ struct VerificationRunner: Sendable {
         try VerificationCatalog(checkout: LibraryCheckout(checkout), library: library, profiles: profiles)
     }
 
-    func prepare(context: ReviewContext, catalog: VerificationCatalog?, source: VerificationSource?,
+    func prepare(
+        context: ReviewContext, catalog: VerificationCatalog?, source: VerificationSource?,
         checks: [(String, VerificationRecipe.Check)], journeys: [VerificationRecipe.Journey],
-        evidenceDirectory: String = "") throws -> VerificationPlan
-    {
+        evidenceDirectory: String = ""
+    ) throws -> VerificationPlan {
         guard let checkout = context.checkout, !checks.isEmpty else { throw WorkspaceError.stale }
         let commands = try checks.map { try command($0.0, check: $0.1, checkout: checkout) }
-        let evidenceRoot = evidenceDirectory.isEmpty ? nil
+        let evidenceRoot =
+            evidenceDirectory.isEmpty
+            ? nil
             : try VerificationEvidenceRoot(checkout: checkout, relative: evidenceDirectory)
-        return VerificationPlan(context: context, checkout: checkout, source: source, profile: catalog?.profile,
+        return VerificationPlan(
+            context: context, checkout: checkout, source: source, profile: catalog?.profile,
             commands: commands, journeys: journeys,
             evidenceRoot: evidenceRoot)
     }
 
-    func prepareRerun(_ previous: VerificationPlan, commands: [VerificationPlan.Command],
-        journeys: [VerificationRecipe.Journey]) throws -> VerificationPlan
-    {
+    func prepareRerun(
+        _ previous: VerificationPlan, commands: [VerificationPlan.Command],
+        journeys: [VerificationRecipe.Journey]
+    ) throws -> VerificationPlan {
         guard !commands.isEmpty, commands.allSatisfy(previous.commands.contains),
-            journeys.allSatisfy(previous.journeys.contains) else { throw WorkspaceError.stale }
+            journeys.allSatisfy(previous.journeys.contains)
+        else { throw WorkspaceError.stale }
         try validate(previous, commands: commands)
-        return VerificationPlan(context: previous.context, checkout: previous.checkout, source: previous.source,
+        return VerificationPlan(
+            context: previous.context, checkout: previous.checkout, source: previous.source,
             profile: previous.profile, commands: commands, journeys: journeys, evidenceRoot: previous.evidenceRoot)
     }
 
     private func command(_ name: String, check: VerificationRecipe.Check, checkout: ReviewCheckout) throws
         -> VerificationPlan.Command
     {
-        try VerificationPlan.Command(name: name, check: check, checkout: LibraryCheckout(checkout),
+        try VerificationPlan.Command(
+            name: name, check: check, checkout: LibraryCheckout(checkout),
             path: environment["PATH"] ?? "/usr/bin:/bin")
     }
 
@@ -214,11 +224,12 @@ struct VerificationRunner: Sendable {
         let checkout = LibraryCheckout(plan.checkout)
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
-                continuation.resume(with: Result {
-                    try CheckoutReservation.withExclusiveAccess(checkout.path, identity: checkout.directory) {
-                        try execute(plan, cancellation: cancellation)
-                    }
-                })
+                continuation.resume(
+                    with: Result {
+                        try CheckoutReservation.withExclusiveAccess(checkout.path, identity: checkout.directory) {
+                            try execute(plan, cancellation: cancellation)
+                        }
+                    })
             }
         }
     }
@@ -253,10 +264,12 @@ struct VerificationRunner: Sendable {
             }
             let childEnvironment = TerminalLaunch.checkoutEnvironment(environment, directory: reviewed.directory)
             let before = plan.evidenceRoot.map { VerificationEvidence.inventory($0, capture: false) }
-            var invocation = VerificationProcess.run(reviewed, environment: childEnvironment, cancellation: cancellation,
+            var invocation = VerificationProcess.run(
+                reviewed, environment: childEnvironment, cancellation: cancellation,
                 in: run, filename: "check-\(index + 1).log")
             if let root = plan.evidenceRoot, let before {
-                invocation.evidence = VerificationEvidence(before: before,
+                invocation.evidence = VerificationEvidence(
+                    before: before,
                     after: VerificationEvidence.inventory(root, capture: true), invocation: invocation,
                     cancelled: cancellation.requested, remainingBytes: &remainingBytes, remainingTests: &remainingTests)
             }
@@ -266,13 +279,21 @@ struct VerificationRunner: Sendable {
         let end = VerificationRun.Snapshot(try? git.read(plan.checkout))
         let cancelled = cancellation.requested
         if !start.complete || !end.complete { gaps.append("Git input identity is incomplete.") }
-        if start.revision == nil || end.revision == nil { gaps.append("A Git commit was unavailable at one or both endpoints.") }
-        if start.complete && end.complete && start != end { gaps.append("Checkout inputs changed during the run. Evidence is stale.") }
-        if invocations.count != plan.commands.count {
-            gaps.append("Unattempted checks: " + plan.commands.dropFirst(invocations.count).map(\.name).joined(separator: ", "))
+        if start.revision == nil || end.revision == nil {
+            gaps.append("A Git commit was unavailable at one or both endpoints.")
         }
-        if !plan.journeys.isEmpty { gaps.append("Journey outcomes are unverified. Command exits alone do not establish an observation.") }
-        return VerificationRun(plan: plan, startedAt: startedAt, endedAt: Date(), start: start, end: end,
+        if start.complete && end.complete && start != end {
+            gaps.append("Checkout inputs changed during the run. Evidence is stale.")
+        }
+        if invocations.count != plan.commands.count {
+            gaps.append(
+                "Unattempted checks: " + plan.commands.dropFirst(invocations.count).map(\.name).joined(separator: ", "))
+        }
+        if !plan.journeys.isEmpty {
+            gaps.append("Journey outcomes are unverified. Command exits alone do not establish an observation.")
+        }
+        return VerificationRun(
+            plan: plan, startedAt: startedAt, endedAt: Date(), start: start, end: end,
             invocations: invocations, cancelled: cancelled, gaps: gaps, stopReason: stopReason)
     }
 }

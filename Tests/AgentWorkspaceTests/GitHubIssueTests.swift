@@ -230,21 +230,23 @@ struct GitHubIssueTests {
         let captured = DispatchSemaphore(value: 0)
         let release = DispatchSemaphore(value: 0)
         defer { release.signal() }
-        let controller = GitHubIssues(validate: { checkout in
-            let remote = try GitClient().githubRepository(in: checkout)
-            let count = validations.withLock { count in
-                count += 1
-                return count
-            }
-            if count == holdValidation {
-                captured.signal()
-                _ = release.wait(timeout: .now() + 5)
-            }
-            return remote
-        }, fetch: { _, _, expected in
-            fetched.withLock { $0.append(expected) }
-            return GitHubPage(remote: expected, issues: [], more: false)
-        })
+        let controller = GitHubIssues(
+            validate: { checkout in
+                let remote = try GitClient().githubRepository(in: checkout)
+                let count = validations.withLock { count in
+                    count += 1
+                    return count
+                }
+                if count == holdValidation {
+                    captured.signal()
+                    _ = release.wait(timeout: .now() + 5)
+                }
+                return remote
+            },
+            fetch: { _, _, expected in
+                fetched.withLock { $0.append(expected) }
+                return GitHubPage(remote: expected, issues: [], more: false)
+            })
 
         controller.select(repository)
         if holdValidation == 2 {

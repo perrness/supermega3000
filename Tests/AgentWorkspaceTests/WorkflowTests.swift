@@ -2,9 +2,9 @@ import AppKit
 import Darwin
 import Foundation
 import Observation
-import os
 import SwiftUI
 import Testing
+import os
 
 @testable import AgentWorkspace
 
@@ -528,17 +528,21 @@ struct WorkflowControllerTests {
         defer { defaults.removePersistentDomain(forName: fixture.root.lastPathComponent) }
         let flows = WorkflowController(store: fixture.store, defaults: defaults)
         let discovered = fixture.root.appendingPathComponent("plans/fix.md")
-        try FileManager.default.createDirectory(at: discovered.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: discovered.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("# Project plan".utf8).write(to: discovered)
         let reader = HostedLibraryReader(catalog: LibraryCatalog(home: fixture.root.path, environment: [:]))
-        try FileManager.default.createDirectory(at: fixture.root.appendingPathComponent(".git"), withIntermediateDirectories: false)
+        try FileManager.default.createDirectory(
+            at: fixture.root.appendingPathComponent(".git"), withIntermediateDirectories: false)
         let repository = try LocalRepository(path: fixture.root.path)
         let checkout = LibraryCheckout(ReviewCheckout(task: .explore, repository: repository, managed: nil))
         let entry = try #require(reader.scan(checkout: checkout).entries.first)
         func inspector(_ selection: LibrarySelection = LibrarySelection()) -> some View {
-            LibraryInspector(controller: flows, checkout: checkout, initialFolder: fixture.root,
-                reader: reader, selection: .constant(selection))
-                .environment(\.scenePhase, .active)
+            LibraryInspector(
+                controller: flows, checkout: checkout, initialFolder: fixture.root,
+                reader: reader, selection: .constant(selection)
+            )
+            .environment(\.scenePhase, .active)
         }
         let host = NSHostingView(rootView: inspector())
         let window = NSWindow(
@@ -590,10 +594,12 @@ struct WorkflowControllerTests {
         try Data(("---\nowner: Workspace\n---\n\n" + markdown).utf8).write(to: file)
         for index in 1...30 {
             let skill = fixture.root.appendingPathComponent(".agents/skills/skill-\(index)/SKILL.md")
-            try FileManager.default.createDirectory(at: skill.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(
+                at: skill.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data("# Skill \(index)".utf8).write(to: skill)
         }
-        try FileManager.default.createDirectory(at: fixture.root.appendingPathComponent(".git"), withIntermediateDirectories: false)
+        try FileManager.default.createDirectory(
+            at: fixture.root.appendingPathComponent(".git"), withIntermediateDirectories: false)
         let repository = try LocalRepository(path: fixture.root.path)
         let checkout = LibraryCheckout(ReviewCheckout(task: .explore, repository: repository, managed: nil))
         let reader = HostedLibraryReader(catalog: LibraryCatalog(home: fixture.root.path, environment: [:]))
@@ -607,9 +613,12 @@ struct WorkflowControllerTests {
         let rows = blockCount + 1
 
         @Bindable var state = HostedLibrarySelection()
-        let host = NSHostingView(rootView:
-            LibraryInspector(controller: flows, checkout: checkout, initialFolder: fixture.root,
-                reader: reader, selection: $state.selection)
+        let host = NSHostingView(
+            rootView:
+                LibraryInspector(
+                    controller: flows, checkout: checkout, initialFolder: fixture.root,
+                    reader: reader, selection: $state.selection
+                )
                 .environment(\.scenePhase, .active)
         )
         let window = NSWindow(
@@ -648,7 +657,9 @@ struct WorkflowControllerTests {
         }
         for cycle in 1...2 {
             state.selection.open(entry)
-            try await waitForLayout("Read discovered Markdown on open \(cycle)") { reader.reads.withLock { $0.count == cycle } }
+            try await waitForLayout("Read discovered Markdown on open \(cycle)") {
+                reader.reads.withLock { $0.count == cycle }
+            }
             try await waitForLayout("Show \(rows) rows on open \(cycle)") {
                 descendant(NSTableView.self, in: host)?.numberOfRows == rows
             }
@@ -663,7 +674,9 @@ struct WorkflowControllerTests {
 
             let readerScrollViews = scrollViewCount(in: host)
             state.selection.showingCheatSheet = true
-            try await waitForLayout("Show the cheat sheet over Markdown") { scrollViewCount(in: host) > readerScrollViews }
+            try await waitForLayout("Show the cheat sheet over Markdown") {
+                scrollViewCount(in: host) > readerScrollViews
+            }
             state.selection.cheatSheetQuery = "no-matching-workflow"
             try await waitForLayout("Show empty cheat sheet search") { scrollViewCount(in: host) == readerScrollViews }
             state.selection.showingCheatSheet = false
@@ -682,7 +695,8 @@ struct WorkflowControllerTests {
             state.selection.backToResults()
             try await waitForLayout("Reveal the final result after open \(cycle)") {
                 guard descendant(NSTableView.self, in: host) == nil,
-                    let scroll = descendant(NSScrollView.self, in: host), let document = scroll.documentView else {
+                    let scroll = descendant(NSScrollView.self, in: host), let document = scroll.documentView
+                else {
                     return false
                 }
                 let visible = scroll.documentVisibleRect

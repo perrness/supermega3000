@@ -46,9 +46,12 @@ struct ReviewDiff: Sendable {
     init() {}
 
     init(root: String, file: ReviewFile, source: ReviewPatch.Display, reference: String? = nil) {
-        sections = [Section(root: root, file: file, header: 0, collapsed: false, display: source,
-            message: source.lines.isEmpty ? "Empty file" : nil, stats: nil, canExpand: false, expanded: false,
-            sourceReference: reference)]
+        sections = [
+            Section(
+                root: root, file: file, header: 0, collapsed: false, display: source,
+                message: source.lines.isEmpty ? "Empty file" : nil, stats: nil, canExpand: false, expanded: false,
+                sourceReference: reference)
+        ]
         columns = source.lines.lazy.map { $0.displayText.utf8.count }.max() ?? 0
         hunks = source.hunks.map { $0 + 1 }
     }
@@ -100,9 +103,10 @@ struct ReviewDiff: Sendable {
             }
         }
         let stats = file.stats ?? (patch?.message == nil ? patch?.stats : nil)
-        sections.append(Section(
-            root: root, file: file, header: header, collapsed: collapsed, display: display, message: message,
-            stats: stats, canExpand: patch?.fullFile != nil, expanded: expanded))
+        sections.append(
+            Section(
+                root: root, file: file, header: header, collapsed: collapsed, display: display, message: message,
+                stats: stats, canExpand: patch?.fullFile != nil, expanded: expanded))
     }
 
     func section(at row: Int) -> Section? {

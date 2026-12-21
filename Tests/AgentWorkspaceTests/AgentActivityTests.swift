@@ -684,9 +684,11 @@ extension AgentActivityTests {
         try send("PostToolUse", extra: question)
         let input = ["command": "git worktree list", "description": "private description"]
         try send("PreToolUse", extra: ["tool_input": input, "tool_use_id": "awaited"])
-        try send("PermissionRequest", extra: [
-            "tool_input": ["command": "git worktree list", "description": "different human description"],
-        ])
+        try send(
+            "PermissionRequest",
+            extra: [
+                "tool_input": ["command": "git worktree list", "description": "different human description"]
+            ])
         let waiting = state.last
         #expect(waiting?.kind == .permissionCheck && waiting?.tool != nil)
         try send("PostToolUse", extra: ["tool_use_id": "unrelated"])
@@ -748,8 +750,9 @@ extension AgentActivityTests {
             }
         }
         for index in 0...256 {
-            state.receive(try codex("PreModelRequest", turn: turn, request: "request-\(index)", attempt: Int.max),
-                          hook: "codex", now: epoch)
+            state.receive(
+                try codex("PreModelRequest", turn: turn, request: "request-\(index)", attempt: Int.max),
+                hook: "codex", now: epoch)
         }
         #expect(state.valid && state.problem == .limit)
         #expect(try WorkflowText.encode(state).count < 48 * 1024)
@@ -785,11 +788,15 @@ extension AgentActivityTests {
         #expect(observed.locations.count == 2)
         #expect(observed.locations.last?.prefixes == LocationPrefixes("/repo/another"))
         #expect(observed.root == root.root)
-        let failure: [String: Any] = ["toolName": "edit", "toolArgs": ["path": "/repo/failed/Code.swift"],
-                                      "error": "private failure"]
+        let failure: [String: Any] = [
+            "toolName": "edit", "toolArgs": ["path": "/repo/failed/Code.swift"],
+            "error": "private failure",
+        ]
         try send("postToolUseFailure", failure, after: 5)
         try send("postToolUseFailure", specialist.merging(failure) { $1 }, session: "child", after: 6)
-        #expect(try store.snapshot(id: route, program: .copilot, now: epoch.addingTimeInterval(6)).locations == observed.locations)
+        #expect(
+            try store.snapshot(id: route, program: .copilot, now: epoch.addingTimeInterval(6)).locations
+                == observed.locations)
     }
 
     @Test func hookLocationsKeepOnlyHashedPathsAndNeverReviveLateTurns() throws {
@@ -803,8 +810,9 @@ extension AgentActivityTests {
         _ = try helper.prepare(id: id, program: .codex, now: epoch)
         func send(_ name: String, _ extra: [String: Any] = [:], turn: String = "turn-A", at offset: Double) throws {
             let hook = name.contains("ToolUse") ? "codex-tool" : "codex"
-            helper.receive(id: id, hook: hook, data: try codex(name, turn: turn, extra: extra),
-                           now: epoch.addingTimeInterval(offset))
+            helper.receive(
+                id: id, hook: hook, data: try codex(name, turn: turn, extra: extra),
+                now: epoch.addingTimeInterval(offset))
         }
         try send("UserPromptSubmit", at: 1)
         let input: [String: Any] = [
@@ -820,13 +828,15 @@ extension AgentActivityTests {
         #expect(try helper.snapshot(id: id, program: .codex, now: epoch).locations.isEmpty)
         try send("UserPromptSubmit", turn: "turn-B", at: 4)
         try send("PostToolUse", input.merging(["tool_use_id": "late"]) { $1 }, at: 5)
-        try send("PostToolUse", input.merging(["tool_target_is_remote": true, "tool_use_id": "remote"]) { $1 },
-                 turn: "turn-B", at: 6)
+        try send(
+            "PostToolUse", input.merging(["tool_target_is_remote": true, "tool_use_id": "remote"]) { $1 },
+            turn: "turn-B", at: 6)
         let remote = try helper.snapshot(id: id, program: .codex, now: now)
         #expect(remote.root.last?.kind == .toolResult && remote.root.observed == epoch.addingTimeInterval(6))
         #expect(remote.locations == state.locations)
-        try send("PostToolUse", input.merging(["review_only": true, "tool_use_id": "review"]) { $1 },
-                 turn: "turn-B", at: 7)
+        try send(
+            "PostToolUse", input.merging(["review_only": true, "tool_use_id": "review"]) { $1 },
+            turn: "turn-B", at: 7)
         let review = try helper.snapshot(id: id, program: .codex, now: now)
         #expect(review.root.last?.kind == .toolResult && review.root.observed == epoch.addingTimeInterval(7))
         #expect(review.locations == state.locations)
@@ -836,8 +846,9 @@ extension AgentActivityTests {
         #expect(!saved.contains("sibling") && !saved.contains("git -C") && !saved.contains("private description"))
         let foreign = UUID()
         _ = try helper.prepare(id: foreign, program: .codex, now: epoch)
-        helper.receive(id: foreign, hook: "codex", data: try codex("UserPromptSubmit"),
-                       now: epoch.addingTimeInterval(8))
+        helper.receive(
+            id: foreign, hook: "codex", data: try codex("UserPromptSubmit"),
+            now: epoch.addingTimeInterval(8))
         let pinned = try helper.snapshot(id: foreign, program: .codex, now: now)
         let providerSession = try #require(state.root.specialistSession)
         try #require(pinned.root.specialistSession == providerSession && pinned.root.id == foreign)
@@ -858,8 +869,9 @@ extension AgentActivityTests {
         var seconds = 0.0
         func send(_ event: String, call: String = "a", name: String = "Bash", turn: String = "turn-A") throws {
             seconds += 1
-            state.receive(try codex(event, turn: turn, extra: ["tool_use_id": call, "tool_name": name]),
-                          hook: "codex", now: epoch.addingTimeInterval(seconds))
+            state.receive(
+                try codex(event, turn: turn, extra: ["tool_use_id": call, "tool_name": name]),
+                hook: "codex", now: epoch.addingTimeInterval(seconds))
             #expect(state.valid)
         }
         let a = reverse ? "b" : "a"
@@ -916,8 +928,9 @@ extension AgentActivityTests {
         state = AgentActivity(id: UUID(), program: .codex, now: epoch)
         for index in 0...168 { try send("UserPromptSubmit", "turn-\(index)") }
         for index in 0..<256 {
-            state.receive(try codex("PreModelRequest", turn: turn, request: "request-\(index)", attempt: Int.max),
-                          hook: "codex", now: epoch)
+            state.receive(
+                try codex("PreModelRequest", turn: turn, request: "request-\(index)", attempt: Int.max),
+                hook: "codex", now: epoch)
         }
         try send("PreToolUse", turn, extra: approval.merging(["tool_use_id": "approve"]) { $1 })
         try send("PermissionRequest", turn, extra: approval)
@@ -926,8 +939,9 @@ extension AgentActivityTests {
             try send("PreToolUse", turn, extra: ids)
             try send("PermissionRequest", turn, extra: ids)
         }
-        state.receive(try codex("PreModelRequest", turn: turn, request: "request-last", attempt: Int.max),
-                      hook: "codex", now: epoch)
+        state.receive(
+            try codex("PreModelRequest", turn: turn, request: "request-last", attempt: Int.max),
+            hook: "codex", now: epoch)
         #expect(state.valid && state.problem == .limit)
         #expect(try WorkflowText.encode(state).count < 48 * 1024)
     }
@@ -940,21 +954,26 @@ extension AgentActivityTests {
         let sibling = "/repo/sibling"
         let patch = "*** Begin Patch\n*** Update File: \(sibling)/A.swift\n@@\n-private text\n+another\n*** End Patch"
         func send(_ name: String, after: Double, turn: String = "turn-A", extra: [String: Any] = [:]) throws {
-            store.receive(id: route, hook: name.contains("ToolUse") ? "codex-tool" : "codex",
-                          data: try codex(name, turn: turn, extra: extra), now: epoch.addingTimeInterval(after))
+            store.receive(
+                id: route, hook: name.contains("ToolUse") ? "codex-tool" : "codex",
+                data: try codex(name, turn: turn, extra: extra), now: epoch.addingTimeInterval(after))
         }
         func snapshot(_ after: Double) throws -> AgentActivitySnapshot {
             try store.snapshot(id: route, program: .codex, now: epoch.addingTimeInterval(after))
         }
         try send("UserPromptSubmit", after: 1)
-        try send("PreToolUse", after: 2, extra: [
-            "tool_use_id": "denied", "tool_input": ["command": "git -C \(sibling) status"],
-        ])
+        try send(
+            "PreToolUse", after: 2,
+            extra: [
+                "tool_use_id": "denied", "tool_input": ["command": "git -C \(sibling) status"],
+            ])
         try send("Interrupt", after: 3)
         #expect(try snapshot(3).locations.isEmpty)
         try send("UserPromptSubmit", after: 4, turn: "turn-B")
         try send("PermissionRequest", after: 5, turn: "turn-B", extra: ["tool_use_id": "pending"])
-        let root: [String: Any] = ["tool_name": "apply_patch", "tool_use_id": "patch", "tool_input": ["command": patch]]
+        let root: [String: Any] = [
+            "tool_name": "apply_patch", "tool_use_id": "patch", "tool_input": ["command": patch],
+        ]
         try send("PreToolUse", after: 6, turn: "turn-B", extra: root)
         #expect(try snapshot(6).locations.isEmpty)
         try send("PostToolUse", after: 7, turn: "turn-B", extra: root)
@@ -963,12 +982,17 @@ extension AgentActivityTests {
         #expect(first.locations.map(\.prefixes) == [try #require(LocationPrefixes(sibling))])
         try send("PostToolUse", after: 8, turn: "turn-B", extra: root)
         #expect(try snapshot(8).locations == first.locations)
-        let mixed = patch.replacingOccurrences(of: "*** End Patch", with: "*** Add File: relative.txt\n+x\n*** End Patch")
-        try send("PostToolUse", after: 9, turn: "turn-B", extra: root.merging([
-            "tool_input": ["command": mixed], "tool_use_id": "mixed",
-        ]) { $1 })
+        let mixed = patch.replacingOccurrences(
+            of: "*** End Patch", with: "*** Add File: relative.txt\n+x\n*** End Patch")
+        try send(
+            "PostToolUse", after: 9, turn: "turn-B",
+            extra: root.merging([
+                "tool_input": ["command": mixed], "tool_use_id": "mixed",
+            ]) { $1 })
         #expect(try snapshot(9).locations == first.locations)
-        let child = root.merging(["agent_id": "reviewer", "agent_type": "reviewer", "tool_use_id": "child-patch"]) { $1 }
+        let child = root.merging(["agent_id": "reviewer", "agent_type": "reviewer", "tool_use_id": "child-patch"]) {
+            $1
+        }
         try send("PreToolUse", after: 10, turn: "turn-B", extra: child)
         #expect(try snapshot(10).locations == first.locations)
         try send("PostToolUse", after: 11, turn: "turn-B", extra: child)
@@ -1000,13 +1024,15 @@ extension AgentActivityTests {
         let original = try #require(LocationPrefixes("/original"))
         locations.insert(HookLocation(sample: first, date: epoch, prefixes: original, explicit: true))
         for index in 1...22 {
-            locations.insert(HookLocation(
-                sample: WorkflowText.hash(Data("tool-\(index)".utf8)),
-                date: epoch.addingTimeInterval(Double(index)), prefixes: original, explicit: false))
+            locations.insert(
+                HookLocation(
+                    sample: WorkflowText.hash(Data("tool-\(index)".utf8)),
+                    date: epoch.addingTimeInterval(Double(index)), prefixes: original, explicit: false))
         }
         #expect(!locations.confirmedEntries.contains { $0.sample == first })
         let saved = try JSONDecoder().decode(HookLocations.self, from: WorkflowText.encode(locations))
-        locations.insert(HookLocation(sample: first, date: epoch.addingTimeInterval(50), prefixes: original, explicit: true))
+        locations.insert(
+            HookLocation(sample: first, date: epoch.addingTimeInterval(50), prefixes: original, explicit: true))
         #expect(locations == saved && locations.valid(since: epoch))
     }
 }
@@ -1014,9 +1040,11 @@ extension AgentActivityTests {
 extension AgentActivityTests {
     @Test(arguments: ["git -C /repo/sibling status", "cd /repo/sibling && git status"])
     func literalDirectoryOverridesABashLaunchWorkdir(command: String) throws {
-        let data = try codex("PostToolUse", extra: [
-            "cwd": "/repo/main", "tool_input": ["command": command, "workdir": "/repo/main"],
-        ])
+        let data = try codex(
+            "PostToolUse",
+            extra: [
+                "cwd": "/repo/main", "tool_input": ["command": command, "workdir": "/repo/main"],
+            ])
         let sample = WorkflowText.hash(Data("confirmed-call".utf8))
         let location = HookLocation.tool(data, program: .codex, hook: "codex", date: epoch, sample: sample)
         #expect(location?.prefixes == LocationPrefixes("/repo/sibling"))
@@ -1068,15 +1096,17 @@ extension AgentActivityTests {
             state.receive(try codex("PreToolUse", extra: payload), hook: "codex", now: epoch)
             state.receive(try codex("PostToolUse", extra: payload), hook: "codex", now: epoch)
         }
-        let folder = try #require(try support.directory("Activity-v1", create: false)?.child(route.uuidString, create: false))
+        let folder = try #require(
+            try support.directory("Activity-v1", create: false)?.child(route.uuidString, create: false))
         #expect(try folder.publish(WorkflowText.encode(state), as: "signal.json", replace: true))
         let patch = "*** Begin Patch\n*** Add File: /repo/sibling/A.swift\n+private\n*** End Patch"
         let tool: [String: Any] = [
             "tool_name": "apply_patch", "tool_use_id": "overflow", "tool_input": ["command": patch],
         ]
         func send(_ event: String, _ time: Double, turn: String = "turn-A", fields: [String: Any]? = nil) throws {
-            store.receive(id: route, hook: event.contains("ToolUse") ? "codex-tool" : "codex",
-                          data: try codex(event, turn: turn, extra: fields ?? tool), now: epoch.addingTimeInterval(time))
+            store.receive(
+                id: route, hook: event.contains("ToolUse") ? "codex-tool" : "codex",
+                data: try codex(event, turn: turn, extra: fields ?? tool), now: epoch.addingTimeInterval(time))
         }
         func snapshot() throws -> AgentActivitySnapshot {
             try store.snapshot(id: route, program: .codex, now: epoch.addingTimeInterval(20))

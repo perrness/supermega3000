@@ -28,8 +28,10 @@ struct SpecialistEvent {
         else {
             // An incomplete root boundary must invalidate the preceding signal.
             // Supplemental hooks may carry large payloads and can be dropped.
-            return ["codex", "sessionStart", "userPromptSubmitted", "notification", "agentStop", "errorOccurred",
-                    "sessionEnd"].contains(command) ? .root(nil) : .ignore
+            return [
+                "codex", "sessionStart", "userPromptSubmitted", "notification", "agentStop", "errorOccurred",
+                "sessionEnd",
+            ].contains(command) ? .root(nil) : .ignore
         }
         let eventName = object["hook_event_name"] as? String
         let lifecycle = eventName == "SubagentStart" || eventName == "SubagentStop"
@@ -59,7 +61,8 @@ struct SpecialistEvent {
             let session = identity(object["session_id"]), let turn = identity(object["turn_id"]),
             let call = identity(object["tool_use_id"]), let input = object["tool_input"] as? [String: Any]
         else { return nil }
-        return SpecialistLaunch(call: call, session: session, turn: turn, date: date,
+        return SpecialistLaunch(
+            call: call, session: session, turn: turn, date: date,
             role: label(input["agent_type"]) ?? SpecialistActivity.fallbackRole, returned: name == "PostToolUse")
     }
 
@@ -85,8 +88,9 @@ struct SpecialistEvent {
             kind = .progress
             tool = label(SpecialistAction.toolAlias(rawTool)) ?? "Tool"
             sample = digest((eventName ?? "") + call)
-            action = .tool(rawTool, input: object["tool_input"],
-                           phase: eventName == "PreToolUse" ? .started : .returned, date: now, call: call)
+            action = .tool(
+                rawTool, input: object["tool_input"],
+                phase: eventName == "PreToolUse" ? .started : .returned, date: now, call: call)
         case "PermissionRequest":
             guard let name = object["tool_name"] as? String else { return nil }
             kind = .progress
@@ -156,7 +160,8 @@ struct SpecialistEvent {
             kind = .progress
             tool = label(rawTool) ?? "Tool"
             let resultType = (object["toolResult"] as? [String: Any])?["resultType"] as? String
-            let phase: SpecialistAction.Phase = command == "postToolUseFailure"
+            let phase: SpecialistAction.Phase =
+                command == "postToolUseFailure"
                 ? .failed : resultType == "success" ? .succeeded : .returned
             action = .tool(rawTool, input: object["toolArgs"], phase: phase, date: date)
         }
@@ -258,7 +263,9 @@ struct SpecialistActivity: Codable, Equatable, Sendable {
         }
 
         func permission(at now: Date) -> SpecialistAction? {
-            pendingPermissions?.first { $0.date <= now && now.timeIntervalSince($0.date) < SpecialistActivity.activityLife }
+            pendingPermissions?.first {
+                $0.date <= now && now.timeIntervalSince($0.date) < SpecialistActivity.activityLife
+            }
         }
 
         func currentAction(at now: Date) -> SpecialistAction? {
@@ -352,9 +359,10 @@ struct SpecialistActivity: Codable, Equatable, Sendable {
         let earliest = created.addingTimeInterval(program == .copilot ? -0.001 : 0)
         let starts = [notice].compactMap { $0 } + (priorStarts ?? [])
         let requests = launches ?? []
-        guard starts.count <= Self.launchLimit, starts.allSatisfy({
-            program == .copilot && $0.date >= earliest && SpecialistEvent.label($0.role) != nil
-        }), requests.count <= Self.launchRetention,
+        guard starts.count <= Self.launchLimit,
+            starts.allSatisfy({
+                program == .copilot && $0.date >= earliest && SpecialistEvent.label($0.role) != nil
+            }), requests.count <= Self.launchRetention,
             Set(requests.map { [$0.turn, $0.call] }).count == requests.count,
             requests.allSatisfy({
                 program == .codex && $0.session == session && $0.date >= earliest
@@ -381,27 +389,28 @@ struct SpecialistActivity: Codable, Equatable, Sendable {
         }
 
         return rows.allSatisfy { row in
-                (1...(Self.rowLimit + Self.retiredLimit)).contains(row.number)
-                    && (row.lookup.map { program == .codex && $0.matches(row.id) } ?? true)
-                    && SpecialistEvent.label(row.role) != nil && row.observed >= earliest
-                    && (row.started.map { $0 >= earliest && $0 <= row.observed } ?? true)
-                    && (row.tool == nil) == (row.toolDate == nil)
-                    && (row.tool.map { SpecialistEvent.label($0) != nil } ?? true)
-                    && (row.toolDate.map { $0 >= earliest && $0 <= row.observed } ?? true)
-                    && row.samples.count <= Self.sampleLimit && row.samples.allSatisfy(SpecialistEvent.validDigest)
-                    && row.actions.count <= Self.historyLimit
-                    && row.actions.allSatisfy { valid($0, observed: row.observed) }
-                    && (row.pendingPermissions.map { permissions in
-                        !row.stopped && permissions.count <= Self.pendingActionLimit && permissions.allSatisfy {
+            (1...(Self.rowLimit + Self.retiredLimit)).contains(row.number)
+                && (row.lookup.map { program == .codex && $0.matches(row.id) } ?? true)
+                && SpecialistEvent.label(row.role) != nil && row.observed >= earliest
+                && (row.started.map { $0 >= earliest && $0 <= row.observed } ?? true)
+                && (row.tool == nil) == (row.toolDate == nil)
+                && (row.tool.map { SpecialistEvent.label($0) != nil } ?? true)
+                && (row.toolDate.map { $0 >= earliest && $0 <= row.observed } ?? true)
+                && row.samples.count <= Self.sampleLimit && row.samples.allSatisfy(SpecialistEvent.validDigest)
+                && row.actions.count <= Self.historyLimit
+                && row.actions.allSatisfy { valid($0, observed: row.observed) }
+                && (row.pendingPermissions.map { permissions in
+                    !row.stopped && permissions.count <= Self.pendingActionLimit
+                        && permissions.allSatisfy {
                             $0.kind == .permission && $0.phase == .started && valid($0, observed: row.observed)
                         }
-                    } ?? true)
-                    && (row.pendingActions.map { pending in
-                        pending.count <= Self.pendingActionLimit
-                            && Set(pending.compactMap(\.call)).count == pending.count
-                            && pending.allSatisfy { $0.phase == .started && valid($0, observed: row.observed) }
-                    } ?? true)
-            }
+                } ?? true)
+                && (row.pendingActions.map { pending in
+                    pending.count <= Self.pendingActionLimit
+                        && Set(pending.compactMap(\.call)).count == pending.count
+                        && pending.allSatisfy { $0.phase == .started && valid($0, observed: row.observed) }
+                } ?? true)
+        }
     }
 
     mutating func receive(_ launch: SpecialistLaunch) {
@@ -500,7 +509,8 @@ struct SpecialistActivity: Codable, Equatable, Sendable {
             } else if let action = event.action, let call = action.call {
                 let previous = row.inFlight.first { $0.call == call }
                 if action.phase == .started {
-                    let returned = SpecialistEvent.digest((action.kind == .model ? "PostModelRequest" : "PostToolUse") + call)
+                    let returned = SpecialistEvent.digest(
+                        (action.kind == .model ? "PostModelRequest" : "PostToolUse") + call)
                     guard previous == nil, !row.samples.contains(returned),
                         !row.actions.contains(where: { $0.call == call && $0.kind != .permission })
                     else { return false }
@@ -531,9 +541,10 @@ struct SpecialistActivity: Codable, Equatable, Sendable {
                     }
                     var pending = inFlight.filter { $0.call != call }
                     if action.phase == .started {
-                        let index = pending.firstIndex {
-                            $0.date < action.date || ($0.date == action.date && ($0.call ?? "") > call)
-                        } ?? pending.endIndex
+                        let index =
+                            pending.firstIndex {
+                                $0.date < action.date || ($0.date == action.date && ($0.call ?? "") > call)
+                            } ?? pending.endIndex
                         pending.insert(action, at: index)
                     }
                     if pending.count > Self.pendingActionLimit {
@@ -612,9 +623,11 @@ struct SpecialistActivity: Codable, Equatable, Sendable {
     mutating func trimSupplementalEvidence() -> Bool {
         var trimmed = false
         for _ in 0..<8 {
-            guard let oldest = rows.indices.compactMap({ index in
-                rows[index].history?.last.map { (index: index, date: $0.date) }
-            }).min(by: { $0.date < $1.date }) else { break }
+            guard
+                let oldest = rows.indices.compactMap({ index in
+                    rows[index].history?.last.map { (index: index, date: $0.date) }
+                }).min(by: { $0.date < $1.date })
+            else { break }
             rows[oldest.index].history?.removeLast()
             trimmed = true
         }
@@ -629,7 +642,8 @@ struct SpecialistActivity: Codable, Equatable, Sendable {
 
     func reading(since: Date, now: Date) -> Reading {
         let fresh = rows.filter { $0.observed >= since && $0.observed <= now }
-        let visible = fresh
+        let visible =
+            fresh
             .map { row in
                 var row = row
                 row.history?.removeAll { $0.date < since }
@@ -652,9 +666,10 @@ struct SpecialistActivity: Codable, Equatable, Sendable {
         let pending = (launches ?? []).filter {
             !$0.returned && $0.date >= since && $0.date <= now && now.timeIntervalSince($0.date) < Self.launchLife
         }
-        return Reading(rows: visible, starts: starts, pending: Array(pending.suffix(Self.launchLimit)),
-                       limited: limitedAt.map { $0 >= since && $0 <= now } ?? false,
-                       lookupDates: Dictionary(uniqueKeysWithValues: fresh.map { ($0.id, $0.started ?? $0.observed) }))
+        return Reading(
+            rows: visible, starts: starts, pending: Array(pending.suffix(Self.launchLimit)),
+            limited: limitedAt.map { $0 >= since && $0 <= now } ?? false,
+            lookupDates: Dictionary(uniqueKeysWithValues: fresh.map { ($0.id, $0.started ?? $0.observed) }))
     }
 }
 

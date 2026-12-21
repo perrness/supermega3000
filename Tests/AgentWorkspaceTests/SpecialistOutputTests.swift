@@ -40,13 +40,15 @@ struct SpecialistOutputTests {
                 let year = try #require(parts.year)
                 let month = try #require(parts.month)
                 let number = try #require(parts.day)
-                path = String(format: ".codex/sessions/%04d/%02d/%02d/rollout-%04d-%02d-%02dT%@-%@.jsonl",
-                              year, month, number, year, month, number, clock, child)
+                path = String(
+                    format: ".codex/sessions/%04d/%02d/%02d/rollout-%04d-%02d-%02dT%@-%@.jsonl",
+                    year, month, number, year, month, number, clock, child)
             } else {
                 path = ".copilot/session-state/\(provider)/events.jsonl"
             }
             let file = root.appendingPathComponent(path)
-            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(
+                at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             return file
         }
 
@@ -79,12 +81,16 @@ struct SpecialistOutputTests {
         func item(_ id: String, _ text: String, child: String? = nil, turn: String? = nil, phase: Any = "commentary")
             -> [String: Any]
         {
-            event("item_completed", [
-                "thread_id": child ?? self.child,
-                "turn_id": turn ?? self.turn,
-                "item": ["id": id, "type": "AgentMessage", "phase": phase,
-                         "content": [["type": "Text", "text": text], ["type": "Thinking", "text": "private thought"]]],
-            ])
+            event(
+                "item_completed",
+                [
+                    "thread_id": child ?? self.child,
+                    "turn_id": turn ?? self.turn,
+                    "item": [
+                        "id": id, "type": "AgentMessage", "phase": phase,
+                        "content": [["type": "Text", "text": text], ["type": "Thinking", "text": "private thought"]],
+                    ],
+                ])
         }
 
         func write(_ lines: [[String: Any]], to file: URL, tail: String = "") throws {
@@ -104,28 +110,30 @@ struct SpecialistOutputTests {
         let fixture = try Fixture()
         defer { fixture.cleanup() }
         let file = try fixture.file(.codex, dayOffset: -1)
-        try fixture.write([
-            fixture.meta(),
-            fixture.event("task_started", ["turn_id": "earlier"]),
-            fixture.event("agent_message", ["message": "earlier private reply"]),
-            fixture.event("task_complete", ["turn_id": "earlier"]),
-            fixture.event("task_started", ["turn_id": fixture.turn]),
-            fixture.event("agent_message", ["message": "private legacy thinking", "phase": "thinking"]),
-            fixture.item("comment", "Checking the change"),
-            fixture.response("comment", "Checking the change", phase: "commentary"),
-            fixture.event("agent_message", ["message": "Checking the change"]),
-            fixture.item("sibling", "private sibling", child: "another-child"),
-            fixture.item("different-turn", "private turn", turn: "another-turn"),
-            fixture.response("other-turn", "private mirrored turn", turn: "another-turn"),
-            fixture.item("partial", "  *verbatim*\n", phase: NSNull()),
-            fixture.item("done", "Final answer", phase: "final_answer"),
-            fixture.response("done", "Final answer"),
-            fixture.event("task_complete", ["turn_id": fixture.turn, "last_agent_message": "Final answer"]),
-            fixture.event("task_started", ["turn_id": "next"]),
-            fixture.event("agent_message", ["message": "private subsequent reply"]),
-        ], to: file)
-        #expect(fixture.reader.read(fixture.worker(.codex)) ==
-                SpecialistOutput(messages: ["Checking the change", "  *verbatim*\n", "Final answer"]))
+        try fixture.write(
+            [
+                fixture.meta(),
+                fixture.event("task_started", ["turn_id": "earlier"]),
+                fixture.event("agent_message", ["message": "earlier private reply"]),
+                fixture.event("task_complete", ["turn_id": "earlier"]),
+                fixture.event("task_started", ["turn_id": fixture.turn]),
+                fixture.event("agent_message", ["message": "private legacy thinking", "phase": "thinking"]),
+                fixture.item("comment", "Checking the change"),
+                fixture.response("comment", "Checking the change", phase: "commentary"),
+                fixture.event("agent_message", ["message": "Checking the change"]),
+                fixture.item("sibling", "private sibling", child: "another-child"),
+                fixture.item("different-turn", "private turn", turn: "another-turn"),
+                fixture.response("other-turn", "private mirrored turn", turn: "another-turn"),
+                fixture.item("partial", "  *verbatim*\n", phase: NSNull()),
+                fixture.item("done", "Final answer", phase: "final_answer"),
+                fixture.response("done", "Final answer"),
+                fixture.event("task_complete", ["turn_id": fixture.turn, "last_agent_message": "Final answer"]),
+                fixture.event("task_started", ["turn_id": "next"]),
+                fixture.event("agent_message", ["message": "private subsequent reply"]),
+            ], to: file)
+        #expect(
+            fixture.reader.read(fixture.worker(.codex))
+                == SpecialistOutput(messages: ["Checking the change", "  *verbatim*\n", "Final answer"]))
     }
 
     @Test func codexSkipsInheritedParentRecordsBeforeTheForkedChildTurn() throws {
@@ -139,9 +147,12 @@ struct SpecialistOutputTests {
         payload["parent_thread_id"] = fixture.provider
         payload["subagent_history_start_ordinal"] = 4
         metadata["payload"] = payload
-        let parent: [String: Any] = ["type": "session_meta", "payload": [
-            "id": fixture.provider, "session_id": fixture.provider, "source": "exec",
-        ]]
+        let parent: [String: Any] = [
+            "type": "session_meta",
+            "payload": [
+                "id": fixture.provider, "session_id": fixture.provider, "source": "exec",
+            ],
+        ]
         let inherited = [
             parent, fixture.event("task_started", ["turn_id": fixture.turn]),
             fixture.response("inherited", "Private parent reply"),
@@ -167,33 +178,43 @@ struct SpecialistOutputTests {
         payload["parent_thread_id"] = fixture.provider
         payload["subagent_history_start_ordinal"] = 10
         metadata["payload"] = payload
-        let parent: [String: Any] = ["type": "session_meta", "payload": [
-            "id": fixture.provider, "session_id": fixture.provider, "source": "exec",
-        ]]
-        let tool: [String: Any] = ["type": "response_item", "payload": [
-            "type": "function_call_output", "output": String(repeating: "x", count: 1200 * 1024),
-        ]]
+        let parent: [String: Any] = [
+            "type": "session_meta",
+            "payload": [
+                "id": fixture.provider, "session_id": fixture.provider, "source": "exec",
+            ],
+        ]
+        let tool: [String: Any] = [
+            "type": "response_item",
+            "payload": [
+                "type": "function_call_output", "output": String(repeating: "x", count: 1200 * 1024),
+            ],
+        ]
         let local = [
             fixture.event("task_started", ["turn_id": fixture.turn]),
             tool, fixture.item("after-tools", "Final after large records", phase: "final_answer"),
             fixture.event("task_complete", ["turn_id": fixture.turn]),
         ]
         try fixture.write([metadata, parent] + Array(repeating: tool, count: 8) + local, to: file)
-        #expect(fixture.reader.read(fixture.worker(.codex)) ==
-                SpecialistOutput(messages: ["Final after large records"]))
+        #expect(
+            fixture.reader.read(fixture.worker(.codex)) == SpecialistOutput(messages: ["Final after large records"]))
     }
 
     @Test func codexMarksOutputTruncatedWhenAnOversizedRecordCouldHideATurnBoundary() throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }
         let file = try fixture.file(.codex)
-        let tool: [String: Any] = ["type": "response_item", "payload": [
-            "type": "function_call_output", "output": String(repeating: "x", count: 8 * 1024 * 1024),
-        ]]
-        try fixture.write([
-            fixture.meta(), fixture.event("task_started", ["turn_id": fixture.turn]),
-            tool, fixture.item("final", "After an unvalidated record", phase: "final_answer"),
-        ], to: file)
+        let tool: [String: Any] = [
+            "type": "response_item",
+            "payload": [
+                "type": "function_call_output", "output": String(repeating: "x", count: 8 * 1024 * 1024),
+            ],
+        ]
+        try fixture.write(
+            [
+                fixture.meta(), fixture.event("task_started", ["turn_id": fixture.turn]),
+                tool, fixture.item("final", "After an unvalidated record", phase: "final_answer"),
+            ], to: file)
         #expect(fixture.reader.read(fixture.worker(.codex)) == SpecialistOutput(truncated: true))
     }
 
@@ -203,10 +224,11 @@ struct SpecialistOutputTests {
         let file = try fixture.file(.codex)
         let worker = fixture.worker(.codex)
         let final = try JSONSerialization.data(withJSONObject: fixture.response("answer", "Fallback final"))
-        try fixture.write([
-            fixture.meta(), fixture.event("turn_started", ["turn_id": fixture.turn]),
-            fixture.event("agent_message", ["message": "Legacy progress"]),
-        ], to: file, tail: String(decoding: final, as: UTF8.self))
+        try fixture.write(
+            [
+                fixture.meta(), fixture.event("turn_started", ["turn_id": fixture.turn]),
+                fixture.event("agent_message", ["message": "Legacy progress"]),
+            ], to: file, tail: String(decoding: final, as: UTF8.self))
         #expect(fixture.reader.read(worker)?.messages == ["Legacy progress"])
         let handle = try FileHandle(forWritingTo: file)
         defer { try? handle.close() }
@@ -215,8 +237,9 @@ struct SpecialistOutputTests {
         #expect(fixture.reader.read(worker)?.messages == ["Legacy progress", "Fallback final"])
         try handle.write(contentsOf: Data("broken line\n".utf8))
         try handle.write(contentsOf: final + Data([10]))
-        #expect(fixture.reader.read(worker) ==
-                SpecialistOutput(messages: ["Legacy progress", "Fallback final"], truncated: true))
+        #expect(
+            fixture.reader.read(worker)
+                == SpecialistOutput(messages: ["Legacy progress", "Fallback final"], truncated: true))
     }
 
     @Test func codexRejectsForeignMetadataAmbiguousFilesAndLinks() throws {
@@ -254,19 +277,27 @@ struct SpecialistOutputTests {
         defer { fixture.cleanup() }
         let file = try fixture.file(.copilot)
         let header: [String: Any] = ["type": "session.start", "data": ["sessionId": fixture.provider]]
-        try fixture.write([
-            header,
-            ["type": "assistant.message", "data": ["content": "private parent reply", "agentId": fixture.child]],
-            ["type": "assistant.message", "agentId": "another", "data": ["content": "private sibling"]],
-            ["type": "assistant.message", "agentId": fixture.child, "data": ["content": "private thought", "phase": "thinking"]],
-            ["type": "assistant.reasoning", "agentId": fixture.child, "data": ["content": "private reasoning"]],
-            ["type": "user.message", "agentId": fixture.child, "data": ["content": "private prompt"]],
-            ["type": "tool.execution_complete", "agentId": fixture.child, "data": ["content": "private result"]],
-            ["type": "assistant.message", "agentId": fixture.child,
-             "data": ["phase": "response", "content": "Visible update", "reasoningText": "private reasoning"]],
-            ["type": "assistant.message", "agentId": fixture.child,
-             "data": ["content": "Visible final"]],
-        ], to: file)
+        try fixture.write(
+            [
+                header,
+                ["type": "assistant.message", "data": ["content": "private parent reply", "agentId": fixture.child]],
+                ["type": "assistant.message", "agentId": "another", "data": ["content": "private sibling"]],
+                [
+                    "type": "assistant.message", "agentId": fixture.child,
+                    "data": ["content": "private thought", "phase": "thinking"],
+                ],
+                ["type": "assistant.reasoning", "agentId": fixture.child, "data": ["content": "private reasoning"]],
+                ["type": "user.message", "agentId": fixture.child, "data": ["content": "private prompt"]],
+                ["type": "tool.execution_complete", "agentId": fixture.child, "data": ["content": "private result"]],
+                [
+                    "type": "assistant.message", "agentId": fixture.child,
+                    "data": ["phase": "response", "content": "Visible update", "reasoningText": "private reasoning"],
+                ],
+                [
+                    "type": "assistant.message", "agentId": fixture.child,
+                    "data": ["content": "Visible final"],
+                ],
+            ], to: file)
         let worker = fixture.worker(.copilot)
         #expect(fixture.reader.read(worker)?.messages == ["Visible update", "Visible final"])
         try fixture.write([["type": "session.start", "data": ["sessionId": "foreign"]]], to: file)
@@ -297,15 +328,18 @@ struct SpecialistOutputTests {
         let file = try fixture.file(.copilot)
         let worker = fixture.worker(.copilot)
         let header: [String: Any] = ["type": "session.start", "data": ["sessionId": fixture.provider]]
-        let reply: [String: Any] = ["type": "assistant.message", "agentId": fixture.child, "data": ["content": "First"]]
+        let reply: [String: Any] = [
+            "type": "assistant.message", "agentId": fixture.child, "data": ["content": "First"],
+        ]
         try fixture.write([header, reply], to: file)
         let initial = try #require(fixture.reader.refresh(worker, previous: nil))
         #expect(fixture.reader.refresh(worker, previous: initial)?.output.messages == ["First"])
 
         let siblingID = SpecialistEvent.digest("sibling")
-        let sibling = SpecialistWorker(id: .init(invocation: worker.id.invocation, session: worker.id.session, row: siblingID),
-                                   program: .copilot, row: .init(id: siblingID, number: 2, role: "tester", observed: fixture.date),
-                                   lookupDate: fixture.date, current: true)
+        let sibling = SpecialistWorker(
+            id: .init(invocation: worker.id.invocation, session: worker.id.session, row: siblingID),
+            program: .copilot, row: .init(id: siblingID, number: 2, role: "tester", observed: fixture.date),
+            lookupDate: fixture.date, current: true)
         #expect(fixture.reader.refresh(sibling, previous: initial)?.output.messages == [])
 
         let handle = try FileHandle(forWritingTo: file)
@@ -343,7 +377,9 @@ struct SpecialistOutputTests {
         defer { fixture.cleanup() }
         let file = try fixture.file(.copilot)
         let header: [String: Any] = ["type": "session.start", "data": ["sessionId": fixture.provider]]
-        let parent: [String: Any] = ["type": "user.message", "data": ["content": String(repeating: "x", count: 256 * 1024)]]
+        let parent: [String: Any] = [
+            "type": "user.message", "data": ["content": String(repeating: "x", count: 256 * 1024)],
+        ]
         let child = (0...105).map { index -> [String: Any] in
             ["type": "assistant.message", "agentId": fixture.child, "data": ["content": "message \(index)"]]
         }

@@ -86,7 +86,8 @@ actor SessionManager {
                     exited.insert(id)
                     return nil
                 }
-                guard let output = Self.text(result), let session = WorkspaceSession.parse(socket: socket, output: output)
+                guard let output = Self.text(result),
+                    let session = WorkspaceSession.parse(socket: socket, output: output)
                 else { return nil }
                 unknown.remove(session.id)
                 // A concurrent refresh can discard this result before the caller sees the session again.
@@ -105,7 +106,9 @@ actor SessionManager {
         // Keep unresolved hook sessions after the caller drops them from its live list.
         var pending = pendingHookRetirements.filter { gaps[$0.key] == $0.value.identity }
         for old in previous
-        where old.observation == .hooks && pendingHookRetirements[old.socket] == nil && !live.contains(where: old.matches) {
+        where old.observation == .hooks && pendingHookRetirements[old.socket] == nil
+            && !live.contains(where: old.matches)
+        {
             if exited.contains(old.id) {
                 activityStore.retire(old)
             } else if !timedOut.contains(old.socket), retireIfExited(old) {
@@ -423,10 +426,12 @@ actor SessionManager {
 
     func directReviewAgent(in session: WorkspaceSession) throws -> TerminalProcessScanner.Identity? {
         guard session.program != .shell,
-            let result = try query(session.socket, WorkspaceSession.query + [";"] + [
-                "list-panes", "-s", "-t", "=workspace:", "-F",
-                "#{window_id}\t#{pane_id}\t#{pane_pid}\t#{pid}\t#{\(TerminalLaunch.directAgentPIDOption)}\t#{pane_start_command}",
-            ]),
+            let result = try query(
+                session.socket,
+                WorkspaceSession.query + [";"] + [
+                    "list-panes", "-s", "-t", "=workspace:", "-F",
+                    "#{window_id}\t#{pane_id}\t#{pane_pid}\t#{pid}\t#{\(TerminalLaunch.directAgentPIDOption)}\t#{pane_start_command}",
+                ]),
             result.last == "\n", let separator = result.firstIndex(of: "\n"),
             separator < result.index(before: result.endIndex),
             let live = WorkspaceSession.parse(socket: session.socket, output: String(result[...separator])),

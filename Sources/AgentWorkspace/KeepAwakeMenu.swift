@@ -69,7 +69,7 @@ struct KeepAwakeMenu: View {
             if let title { Text(title).monospacedDigit() }
         }
         .foregroundStyle(
-            controller.problem != nil ? Color.orange :
-                controller.choice == .off ? Color.primary : theme.palette(for: appearance).accent)
+            controller.problem != nil
+                ? Color.orange : controller.choice == .off ? Color.primary : theme.palette(for: appearance).accent)
     }
 }

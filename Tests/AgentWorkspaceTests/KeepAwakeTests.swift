@@ -55,7 +55,8 @@ struct KeepAwakeTests {
         }
 
         func controller(_ assertions: Assertions) -> KeepAwakeController {
-            KeepAwakeController(acquire: assertions.acquire, release: assertions.release, now: { self.now }, sleep: sleep)
+            KeepAwakeController(
+                acquire: assertions.acquire, release: assertions.release, now: { self.now }, sleep: sleep)
         }
     }
 

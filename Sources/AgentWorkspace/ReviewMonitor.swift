@@ -66,9 +66,10 @@ final class ReviewMonitor {
             let monitor = Unmanaged<ReviewMonitor>.fromOpaque(info).takeUnretainedValue()
             MainActor.assumeIsolated { monitor.changed = true }
         }
-        guard let stream = FSEventStreamCreate(
-            nil, callback, &context, Array(paths) as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
-            0.25, FSEventStreamCreateFlags(kFSEventStreamCreateFlagWatchRoot))
+        guard
+            let stream = FSEventStreamCreate(
+                nil, callback, &context, Array(paths) as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
+                0.25, FSEventStreamCreateFlags(kFSEventStreamCreateFlagWatchRoot))
         else { return nil }
         FSEventStreamSetDispatchQueue(stream, .main)
         guard FSEventStreamStart(stream) else {

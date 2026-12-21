@@ -16,8 +16,10 @@ struct ReviewGuideRequest {
             var entries: [Comparison] = []
             for comparison in comparisons {
                 guard comparison.problem == nil, let snapshot = comparison.snapshot else { return nil }
-                entries.append(Comparison(checkout: comparison.checkout,
-                    request: comparison.branchRequest, digest: snapshot.digest))
+                entries.append(
+                    Comparison(
+                        checkout: comparison.checkout,
+                        request: comparison.branchRequest, digest: snapshot.digest))
             }
             self.task = task
             self.comparisons = entries
@@ -45,7 +47,8 @@ struct ReviewGuideRequest {
     let requirements: ReviewRequirements?
     private let criteriaBlock: String?
 
-    init(scope: Scope, comparisons: [ReviewComparison], task: ReviewPrompt.TaskContext?,
+    init(
+        scope: Scope, comparisons: [ReviewComparison], task: ReviewPrompt.TaskContext?,
         requirements: ReviewRequirements? = nil
     ) {
         self.scope = scope
@@ -57,9 +60,12 @@ struct ReviewGuideRequest {
         var changes: [Change] = []
         for comparison in comparisons {
             for file in comparison.snapshot?.files ?? [] {
-                changes.append(Change(id: "C\(changes.count + 1)", root: comparison.id,
-                    key: file.key, label: file.label, name: file.name, oldName: file.oldName,
-                    problem: file.problem ?? file.special, before: file.before, after: file.disk?.version ?? file.after))
+                changes.append(
+                    Change(
+                        id: "C\(changes.count + 1)", root: comparison.id,
+                        key: file.key, label: file.label, name: file.name, oldName: file.oldName,
+                        problem: file.problem ?? file.special, before: file.before,
+                        after: file.disk?.version ?? file.after))
             }
         }
         self.changes = changes
@@ -86,7 +92,8 @@ struct ReviewGuideRequest {
              Optionally include "complexity":[{"observation":"possible issue","impact":"why it matters","anchors":[{"change":"C1","side":"after","start":1,"end":1,"label":"relevant code"}]}]. Use at most 8 observations and 24 changed-source anchors total. Cite specific code for possible unnecessary abstraction, duplication, complex control flow or unrelated refactoring. One implementation of an interface alone is insufficient evidence. Omit speculative observations without source evidence. These are advisory observations for the human reviewer.
             """
         if let task, task.task == scope.task.source {
-            text += " Task \(ReviewPrompt.quote(task.reference, limit: 160)) \(ReviewPrompt.quote(task.title, limit: 360))."
+            text +=
+                " Task \(ReviewPrompt.quote(task.reference, limit: 160)) \(ReviewPrompt.quote(task.title, limit: 360))."
             if let description = task.description {
                 text += " Description \(ReviewPrompt.quote(description, limit: 1_200))."
             }
@@ -108,17 +115,20 @@ struct ReviewGuideRequest {
         var offeredCheckouts = Set<Data>()
         for comparison in comparisons {
             guard let snapshot = comparison.snapshot else { continue }
-            let mode = snapshot.branch.map {
-                "Branch Review from merge base \($0.mergeBase) to \($0.includeWorkingTree ? "working tree" : "HEAD " + $0.head)"
-            } ?? "Local Changes at HEAD \(snapshot.target.head)"
-            let checkout = " Checkout \(ReviewPrompt.quote(comparison.id)) (\(mode), flow baseline \(snapshot.flowRevision)):"
+            let mode =
+                snapshot.branch.map {
+                    "Branch Review from merge base \($0.mergeBase) to \($0.includeWorkingTree ? "working tree" : "HEAD " + $0.head)"
+                } ?? "Local Changes at HEAD \(snapshot.target.head)"
+            let checkout =
+                " Checkout \(ReviewPrompt.quote(comparison.id)) (\(mode), flow baseline \(snapshot.flowRevision)):"
             guard count + checkout.utf8.count <= limit else { return (text + suffix, offered, offeredCheckouts) }
             text += checkout
             count += checkout.utf8.count
             offeredCheckouts.insert(Data(comparison.id.utf8))
             for change in changes where change.root == comparison.id {
                 let path = change.oldName.map { ReviewPrompt.quote($0) + " -> " } ?? ""
-                let entry = " \(change.id) \(change.key.group.rawValue) " + path + ReviewPrompt.quote(change.name)
+                let entry =
+                    " \(change.id) \(change.key.group.rawValue) " + path + ReviewPrompt.quote(change.name)
                     + (change.problem == nil ? ";" : " (preview unavailable);")
                 guard count + entry.utf8.count <= limit else { return (text + suffix, offered, offeredCheckouts) }
                 text += entry
@@ -143,14 +153,18 @@ struct ReviewGuideDraft {
     }
 
     func insert(_ text: String, in controller: ReviewController) async -> Bool {
-        guard request.promptContentError(text) == nil, isCurrent(in: controller), let chat, chat.sessionID == controller.context?.sessionID else { return false }
+        guard request.promptContentError(text) == nil, isCurrent(in: controller), let chat,
+            chat.sessionID == controller.context?.sessionID
+        else { return false }
         guard (try? await chat.insert(text, asPrompt: true, isCurrent: { isCurrent(in: controller) })) == true
         else { return false }
         return controller.activateGuide(self)
     }
 
     func copy(_ text: String, in controller: ReviewController) -> Bool {
-        guard request.promptContentError(text) == nil, isCurrent(in: controller), controller.copyPrompt(text) else { return false }
+        guard request.promptContentError(text) == nil, isCurrent(in: controller), controller.copyPrompt(text) else {
+            return false
+        }
         return controller.activateGuide(self)
     }
 }
@@ -311,12 +325,15 @@ struct ReviewGuide {
         guard flows.count <= 8, flows.reduce(0, { $0 + $1.nodes.count }) <= 48,
             flows.reduce(0, { $0 + $1.edges.count }) <= 96
         else { throw WorkspaceError("Guide exceeds 8 flows, 48 flow nodes or 96 flow edges.") }
-        guard flows.allSatisfy({ flow in
-            !flow.nodes.isEmpty && flow.edges.allSatisfy { edge in
-                let positions = 1...flow.nodes.count
-                return positions.contains(edge.from) && (edge.to.map(positions.contains) ?? true)
-            }
-        }) else { throw WorkspaceError("Guide flows need nodes and valid edge positions.") }
+        guard
+            flows.allSatisfy({ flow in
+                !flow.nodes.isEmpty
+                    && flow.edges.allSatisfy { edge in
+                        let positions = 1...flow.nodes.count
+                        return positions.contains(edge.from) && (edge.to.map(positions.contains) ?? true)
+                    }
+            })
+        else { throw WorkspaceError("Guide flows need nodes and valid edge positions.") }
         let mappings = result.requirements ?? []
         let anchors = mappings.reduce(0) { $0 + ($1.implementation?.count ?? 0) + ($1.tests?.count ?? 0) }
         guard mappings.count <= 24, anchors <= 48, Set(mappings.map(\.criterion)).count == mappings.count else {
@@ -324,13 +341,19 @@ struct ReviewGuide {
         }
         let observations = result.complexity ?? []
         guard observations.count <= 8, observations.reduce(0, { $0 + $1.anchors.count }) <= 24,
-            observations.allSatisfy({ !$0.anchors.isEmpty && !$0.observation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                && !$0.impact.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
-        else { throw WorkspaceError("Include up to 8 complexity observations with explanations and up to 24 source anchors.") }
+            observations.allSatisfy({
+                !$0.anchors.isEmpty && !$0.observation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && !$0.impact.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            })
+        else {
+            throw WorkspaceError(
+                "Include up to 8 complexity observations with explanations and up to 24 source anchors.")
+        }
         return result
     }
 
-    init(request: ReviewGuideRequest, result: Result, verified: Set<Anchor>, flowSources: Set<SourceAnchor> = [],
+    init(
+        request: ReviewGuideRequest, result: Result, verified: Set<Anchor>, flowSources: Set<SourceAnchor> = [],
         requirementSources: Set<SourceAnchor> = [], complexitySources: Set<Anchor> = []
     ) {
         self.request = request
@@ -352,12 +375,14 @@ struct ReviewGuide {
             } else if implementation.isEmpty && tests.isEmpty {
                 evidence = .missing
             } else if hasImplementation && hasTests, mapping?.gaps?.isEmpty != false,
-                (implementation + tests).allSatisfy(requirementSources.contains) {
+                (implementation + tests).allSatisfy(requirementSources.contains)
+            {
                 evidence = .located
             } else {
                 evidence = .partial
             }
-            return RequirementEntry(criterion: criterion, mapping: mapping, implementation: implementation,
+            return RequirementEntry(
+                criterion: criterion, mapping: mapping, implementation: implementation,
                 tests: tests, evidence: evidence)
         }
         let changes = Dictionary(uniqueKeysWithValues: request.changes.map { ($0.id, $0) })
@@ -366,13 +391,22 @@ struct ReviewGuide {
         var duplicates = 0
         self.groups = (result.groups ?? []).map { group in
             let members = (group.changes ?? []).compactMap { id -> ReviewGuideRequest.Change? in
-                guard request.offered.contains(id), let change = changes[id] else { invalid += 1; return nil }
-                guard assigned.insert(id).inserted else { duplicates += 1; return nil }
+                guard request.offered.contains(id), let change = changes[id] else {
+                    invalid += 1
+                    return nil
+                }
+                guard assigned.insert(id).inserted else {
+                    duplicates += 1
+                    return nil
+                }
                 return change
             }
             var anchors = Set<Anchor>()
             let unique = (group.anchors ?? []).filter {
-                guard anchors.insert($0).inserted else { duplicates += 1; return false }
+                guard anchors.insert($0).inserted else {
+                    duplicates += 1
+                    return false
+                }
                 return true
             }
             return Entry(group: group, changes: members, anchors: unique)
@@ -393,7 +427,9 @@ struct ReviewGuide {
                 node.kind != .new || anchor.side == .after
             else { return nil }
         case .tracked(let anchor):
-            guard node.kind == .unchanged, request.offeredCheckouts.contains(Data(anchor.checkout.utf8)) else { return nil }
+            guard node.kind == .unchanged, request.offeredCheckouts.contains(Data(anchor.checkout.utf8)) else {
+                return nil
+            }
         case nil: return nil
         }
         return node.anchor
@@ -409,9 +445,10 @@ struct ReviewGuide {
     }
 
     func hasRequirementSource(_ anchor: SourceAnchor, criterion: String) -> Bool {
-        requirementSources.contains(anchor) && requirements.contains {
-            $0.id == criterion && ($0.implementation.contains(anchor) || $0.tests.contains(anchor))
-        }
+        requirementSources.contains(anchor)
+            && requirements.contains {
+                $0.id == criterion && ($0.implementation.contains(anchor) || $0.tests.contains(anchor))
+            }
     }
 
     func isNavigable(_ node: Flow.Node) -> Bool {

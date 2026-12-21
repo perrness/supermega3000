@@ -51,13 +51,15 @@ struct LaunchIntroView: View {
                 ZStack(alignment: .bottom) {
                     WorkspaceCanvas(surface: .launch)
                     WorkspaceLandscape(width: size.width, height: landscapeHeight)
-                    WorkspaceWordmark(size: min(132, size.width * 0.107, size.height * 0.24),
-                        glint: reduceMotion ? nil : settled ? 1.25 : -0.25)
-                        .padding(.horizontal, 32)
-                        .scaleEffect(reduceMotion || settled ? 1 : 0.89)
-                        .animation(reduceMotion ? nil : .easeOut(duration: 0.65), value: settled)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .offset(y: theme.landscape == nil ? 0 : -landscapeHeight * 0.23)
+                    WorkspaceWordmark(
+                        size: min(132, size.width * 0.107, size.height * 0.24),
+                        glint: reduceMotion ? nil : settled ? 1.25 : -0.25
+                    )
+                    .padding(.horizontal, 32)
+                    .scaleEffect(reduceMotion || settled ? 1 : 0.89)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.65), value: settled)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .offset(y: theme.landscape == nil ? 0 : -landscapeHeight * 0.23)
                 }
                 .opacity(intro.phase == .fading ? 0 : 1)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.28), value: intro.phase == .fading)

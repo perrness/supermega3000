@@ -22,11 +22,13 @@ struct WorkspaceWordmark: View {
                 .overlay {
                     if let glint {
                         GeometryReader { space in
-                            LinearGradient(colors: [.clear, .white.opacity(0.78), .clear],
-                                startPoint: .leading, endPoint: .trailing)
-                                .frame(width: space.size.width * 0.22, height: space.size.height * 2)
-                                .rotationEffect(.degrees(19))
-                                .position(x: space.size.width * glint, y: space.size.height / 2)
+                            LinearGradient(
+                                colors: [.clear, .white.opacity(0.78), .clear],
+                                startPoint: .leading, endPoint: .trailing
+                            )
+                            .frame(width: space.size.width * 0.22, height: space.size.height * 2)
+                            .rotationEffect(.degrees(19))
+                            .position(x: space.size.width * glint, y: space.size.height / 2)
                         }
                         .mask { lettering }
                     }
@@ -47,22 +49,28 @@ struct WorkspaceWordmark: View {
     private var finish: AnyShapeStyle {
         switch theme {
         case .christmas:
-            AnyShapeStyle(LinearGradient(stops: [
-                .init(color: Color(rgb: 0xf1ffff), location: 0.24),
-                .init(color: Color(rgb: 0xfff6d9), location: 0.54),
-                .init(color: Color(rgb: 0xeeb35f), location: 0.84),
-            ], startPoint: .top, endPoint: .bottom))
+            AnyShapeStyle(
+                LinearGradient(
+                    stops: [
+                        .init(color: Color(rgb: 0xf1ffff), location: 0.24),
+                        .init(color: Color(rgb: 0xfff6d9), location: 0.54),
+                        .init(color: Color(rgb: 0xeeb35f), location: 0.84),
+                    ], startPoint: .top, endPoint: .bottom))
         case .gta6:
-            AnyShapeStyle(LinearGradient(stops: [
-                .init(color: Color(rgb: 0x65faff), location: 0.22),
-                .init(color: Color(rgb: 0xf5ffff), location: 0.47),
-                .init(color: Color(rgb: 0xc378ff), location: 0.49),
-                .init(color: Color(rgb: 0xff67cf), location: 0.76),
-                .init(color: Color(rgb: 0xffbbeb), location: 0.90),
-            ], startPoint: .top, endPoint: .bottom))
+            AnyShapeStyle(
+                LinearGradient(
+                    stops: [
+                        .init(color: Color(rgb: 0x65faff), location: 0.22),
+                        .init(color: Color(rgb: 0xf5ffff), location: 0.47),
+                        .init(color: Color(rgb: 0xc378ff), location: 0.49),
+                        .init(color: Color(rgb: 0xff67cf), location: 0.76),
+                        .init(color: Color(rgb: 0xffbbeb), location: 0.90),
+                    ], startPoint: .top, endPoint: .bottom))
         default:
-            AnyShapeStyle(LinearGradient(colors: [palette.working, palette.glow, palette.edge],
-                startPoint: .topLeading, endPoint: .bottomTrailing))
+            AnyShapeStyle(
+                LinearGradient(
+                    colors: [palette.working, palette.glow, palette.edge],
+                    startPoint: .topLeading, endPoint: .bottomTrailing))
         }
     }
 
@@ -93,7 +101,8 @@ struct WorkspaceLandscape: View {
                 .clipped()
                 .mask {
                     if height < width * 0.30 {
-                        LinearGradient(colors: [.clear, .white], startPoint: .top,
+                        LinearGradient(
+                            colors: [.clear, .white], startPoint: .top,
                             endPoint: UnitPoint(x: 0.5, y: 0.30))
                     } else {
                         Color.white
@@ -124,7 +133,8 @@ struct EmptyTerminalArtwork<Prompt: View>: View {
         GeometryReader { pane in
             let width = pane.size.width
             let landscapeHeight = width * 0.30
-            let showsLandscape = pane.size.height - landscapeHeight >= content.landscapeClearance
+            let showsLandscape =
+                pane.size.height - landscapeHeight >= content.landscapeClearance
                 && theme.landscape != nil
             let space = pane.size.height - (showsLandscape ? landscapeHeight : 0)
             let markHeight = min(106, width * 0.17, max(0, space - content.promptHeight))

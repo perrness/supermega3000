@@ -6,7 +6,9 @@ struct SessionCheckoutLocation: Equatable, Identifiable, Sendable {
     let prefixes: LocationPrefixes
 
     var id: String { checkout.path }
-    var directory: DirectoryID { checkout.managed?.directory ?? checkout.linked?.directory ?? checkout.repository.directory }
+    var directory: DirectoryID {
+        checkout.managed?.directory ?? checkout.linked?.directory ?? checkout.repository.directory
+    }
     var admin: DirectoryID { checkout.managed?.admin ?? checkout.linked?.admin ?? checkout.repository.gitDirectory }
 
     func matchesCheckout(_ expected: ReviewCheckout) -> Bool {
@@ -95,8 +97,7 @@ struct SessionReviewChoices {
         var recent: [Choice] = []
         var others: [Choice] = []
         for location in inventory.checkouts
-            where location.checkout.repository == checkout.repository && included.insert(location.id).inserted
-        {
+        where location.checkout.repository == checkout.repository && included.insert(location.id).inserted {
             if observed[location.id]?.contains(where: { matches(location, $0) }) == true {
                 current.append(Choice(location: location, evidence: .live))
             } else if let last, matches(location, last) {
@@ -164,7 +165,9 @@ struct SessionLocationHistory {
     mutating func report(
         _ prefixes: LocationPrefixes, at date: Date, tabTitle: String? = nil, in inventory: SessionCheckoutInventory?
     ) -> SessionCheckoutLocation? {
-        guard let inventory, let location = inventory.deepestMatch(prefixes), location.existed(at: date) else { return nil }
+        guard let inventory, let location = inventory.deepestMatch(prefixes), location.existed(at: date) else {
+            return nil
+        }
         let pin = Pin(directory: location.directory, admin: location.admin)
         if let previous = pins[location.id] {
             guard previous == pin else { return nil }

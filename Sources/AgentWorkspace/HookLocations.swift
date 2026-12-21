@@ -36,14 +36,17 @@ struct HookLocation: Codable, Equatable, Sendable {
 
     static func tool(_ data: Data, program: Program, hook: String, date: Date, sample: String) -> Self? {
         guard let payload = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-            let cwd = payload["cwd"] as? String else { return nil }
+            let cwd = payload["cwd"] as? String
+        else { return nil }
         return tool(payload, cwd: cwd, program: program, hook: hook, date: date, sample: sample)
     }
 
     private static func tool(
         _ object: [String: Any], cwd: String, program: Program, hook: String, date: Date, sample: String
     ) -> Self? {
-        guard object["tool_target_is_remote"] as? Bool != true, object["review_only"] as? Bool != true else { return nil }
+        guard object["tool_target_is_remote"] as? Bool != true, object["review_only"] as? Bool != true else {
+            return nil
+        }
         let rawArguments: Any?
         let name: String
         switch program {
@@ -70,14 +73,16 @@ struct HookLocation: Codable, Equatable, Sendable {
         }
         let explicit: String?
         if ["exec_command", "shell_command", "bash", "shell", "powershell"].contains(name.lowercased()) {
-            explicit = (arguments?["command"] as? String ?? arguments?["cmd"] as? String).flatMap(literalDirectory)
+            explicit =
+                (arguments?["command"] as? String ?? arguments?["cmd"] as? String).flatMap(literalDirectory)
                 ?? (arguments?["workdir"] ?? arguments?["workingDirectory"]) as? String
         } else if name == "apply_patch" {
             let patch = arguments?["command"] ?? arguments?["patch"] ?? arguments?["input"] ?? rawArguments
             guard let directory = patchDirectory(patch as? String, cwd: cwd) else { return nil }
             explicit = directory
         } else if program == .copilot, SpecialistAction.isFileTool(name),
-            let path = arguments?["path"] as? String, path.hasPrefix("/") {
+            let path = arguments?["path"] as? String, path.hasPrefix("/")
+        {
             guard let directory = absoluteParent(path[...]) else { return nil }
             explicit = directory
         } else {

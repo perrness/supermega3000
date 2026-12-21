@@ -72,7 +72,8 @@ enum RepositoryQuickOpen {
             var paths: Set<String> = []
             entries = (recent + discovered).compactMap { repository in
                 guard paths.insert(repository.path).inserted else { return nil }
-                return Entry(repository: repository, name: repository.name.lowercased(), path: repository.path.lowercased())
+                return Entry(
+                    repository: repository, name: repository.name.lowercased(), path: repository.path.lowercased())
             }
         }
 

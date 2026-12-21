@@ -54,7 +54,8 @@ struct ReviewComplexity: Sendable {
         "Package.swift", "Package.resolved", "package.json", "package-lock.json", "npm-shrinkwrap.json",
         "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb", "Cargo.toml", "Cargo.lock", "go.mod", "go.sum",
         "go.work", "go.work.sum", "Gemfile", "Gemfile.lock", "Podfile", "Podfile.lock", "Cartfile", "Cartfile.resolved",
-        "pyproject.toml", "requirements.txt", "Pipfile", "Pipfile.lock", "poetry.lock", "uv.lock", "setup.py", "setup.cfg",
+        "pyproject.toml", "requirements.txt", "Pipfile", "Pipfile.lock", "poetry.lock", "uv.lock", "setup.py",
+        "setup.cfg",
         "pom.xml", "gradle.lockfile", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts",
         "libs.versions.toml", "build.sbt", "composer.json", "composer.lock", "mix.exs", "mix.lock",
         "pubspec.yaml", "pubspec.lock", "packages.config", "packages.lock.json", "Directory.Packages.props",
@@ -63,7 +64,8 @@ struct ReviewComplexity: Sendable {
 
     static func isManifest(_ path: String) -> Bool {
         let name = (path as NSString).lastPathComponent
-        return manifestNames.contains(name) || ["csproj", "fsproj", "vbproj"].contains((name as NSString).pathExtension)
+        return manifestNames.contains(name)
+            || ["csproj", "fsproj", "vbproj"].contains((name as NSString).pathExtension)
     }
 
     struct Changes {
@@ -82,7 +84,8 @@ struct ReviewComplexity: Sendable {
         }
     }
 
-    private static func difference<Key: Hashable>(_ left: [Declaration], _ right: [Declaration],
+    private static func difference<Key: Hashable>(
+        _ left: [Declaration], _ right: [Declaration],
         key: (Declaration) -> Key
     ) -> [Declaration] {
         var counts = right.reduce(into: [Key: Int]()) { $0[key($1), default: 0] += 1 }

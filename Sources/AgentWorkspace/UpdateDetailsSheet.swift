@@ -82,12 +82,14 @@ struct UpdateDetailsSheet: View {
             }
             Spacer(minLength: 12)
             if let offer = updates.offer {
-                Label(offer.downloadSize.formatted(.byteCount(style: .file)),
-                    systemImage: "arrow.down.to.line")
-                    .font(.callout.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel("Download size")
-                    .accessibilityValue(offer.downloadSize.formatted(.byteCount(style: .file)))
+                Label(
+                    offer.downloadSize.formatted(.byteCount(style: .file)),
+                    systemImage: "arrow.down.to.line"
+                )
+                .font(.callout.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .accessibilityLabel("Download size")
+                .accessibilityValue(offer.downloadSize.formatted(.byteCount(style: .file)))
             }
         }
     }
@@ -122,14 +124,17 @@ struct UpdateDetailsSheet: View {
                     HStack {
                         Text(title)
                         Spacer()
-                        Text("\(received.formatted(.byteCount(style: .file))) of \(total.formatted(.byteCount(style: .file)))")
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                        Text(
+                            "\(received.formatted(.byteCount(style: .file))) of \(total.formatted(.byteCount(style: .file)))"
+                        )
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
                     }
                     .font(.callout)
                 }
                 .accessibilityLabel(title)
-                .accessibilityValue("\(received.formatted(.byteCount(style: .file))) of \(total.formatted(.byteCount(style: .file)))")
+                .accessibilityValue(
+                    "\(received.formatted(.byteCount(style: .file))) of \(total.formatted(.byteCount(style: .file)))")
             } else {
                 ProgressView(title)
                     .font(.callout)

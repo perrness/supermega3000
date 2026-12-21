@@ -76,8 +76,10 @@ enum WorkspaceTheme: String, CaseIterable {
             base: Color(rgb: 0xf2f5fc), accent: Color(rgb: 0x3854c6),
             working: Color(rgb: 0x225aca), glow: Color(rgb: 0x8346db), edge: Color(rgb: 0x008097),
             header: [0xe1eaff, 0xf4f6ff, 0xe5e5ff].map(Color.init(rgb:)),
-            terminal: TerminalColors(background: 0xfcfdff, foreground: 0x202b43, cursor: 0x3854c6,
-                selection: 0xc6daff, ansi: [
+            terminal: TerminalColors(
+                background: 0xfcfdff, foreground: 0x202b43, cursor: 0x3854c6,
+                selection: 0xc6daff,
+                ansi: [
                     0x20273b, 0xb42146, 0x067353, 0x965300, 0x2e55c8, 0x8e32ad, 0x006e81, 0xe5eafa,
                     0x626d85, 0xce2041, 0x008154, 0xaa5600, 0x144cde, 0xad269c, 0x007a91, 0xffffff,
                 ]))
@@ -85,8 +87,10 @@ enum WorkspaceTheme: String, CaseIterable {
             base: Color(rgb: 0x161c28), accent: Color(rgb: 0xbad3ff),
             working: Color(rgb: 0x6acfff), glow: Color(rgb: 0x859cff), edge: Color(rgb: 0xc99bff),
             header: [0x263755, 0x1c253a, 0x312947].map(Color.init(rgb:)),
-            terminal: TerminalColors(background: 0x0e131e, foreground: 0xe2eaff, cursor: 0xbad3ff,
-                selection: 0x35456b, ansi: [
+            terminal: TerminalColors(
+                background: 0x0e131e, foreground: 0xe2eaff, cursor: 0xbad3ff,
+                selection: 0x35456b,
+                ansi: [
                     0x080b13, 0xff8195, 0x68dbac, 0xf8c879, 0x8cadff, 0xd399ff, 0x6acfff, 0xdae2f6,
                     0x8d9bb8, 0xffa6b7, 0x94f8c8, 0xffe3a9, 0xb2c9ff, 0xe7bfff, 0xa0ecff, 0xffffff,
                 ]))
@@ -94,8 +98,10 @@ enum WorkspaceTheme: String, CaseIterable {
             base: Color(rgb: 0x0d2928), accent: Color(rgb: 0xffd687),
             working: Color(rgb: 0x82eae8), glow: Color(rgb: 0xffd687), edge: Color(rgb: 0xff6d80),
             header: [0x105843, 0x18443b, 0x552036, 0x871f3d].map(Color.init(rgb:)),
-            terminal: TerminalColors(background: 0x071e20, foreground: 0xfff7e7, cursor: 0xffd687,
-                selection: 0x674050, ansi: [
+            terminal: TerminalColors(
+                background: 0x071e20, foreground: 0xfff7e7, cursor: 0xffd687,
+                selection: 0x674050,
+                ansi: [
                     0x031214, 0xff7888, 0x73e5a7, 0xffd687, 0x94cfff, 0xfda3ca, 0x72e3db, 0xf6f4e8,
                     0x91adae, 0xffa4ac, 0x9dffc9, 0xffedb1, 0xbcdeff, 0xffc3df, 0xb0fff1, 0xfffffa,
                 ]))
@@ -103,8 +109,10 @@ enum WorkspaceTheme: String, CaseIterable {
             base: Color(rgb: 0x201337), accent: Color(rgb: 0x64faff),
             working: Color(rgb: 0x4dfbff), glow: Color(rgb: 0xbd74ff), edge: Color(rgb: 0xff49b7),
             header: [0x123e69, 0x412080, 0x8c146a, 0x953347].map(Color.init(rgb:)),
-            terminal: TerminalColors(background: 0x100c23, foreground: 0xf5efff, cursor: 0x4dfbff,
-                selection: 0x593075, ansi: [
+            terminal: TerminalColors(
+                background: 0x100c23, foreground: 0xf5efff, cursor: 0x4dfbff,
+                selection: 0x593075,
+                ansi: [
                     0x090618, 0xff6b88, 0x37f7be, 0xffb465, 0x91a4ff, 0xff58c6, 0x4dfbff, 0xf3e7ff,
                     0xa099c5, 0xff9899, 0x8bffd5, 0xffda8c, 0xbba2ff, 0xff97e3, 0xa1ffff, 0xfffaff,
                 ]))
@@ -113,7 +121,8 @@ enum WorkspaceTheme: String, CaseIterable {
 
 extension Color {
     init(rgb: UInt32) {
-        self.init(.sRGB, red: Double(rgb >> 16) / 255, green: Double(rgb >> 8 & 255) / 255,
+        self.init(
+            .sRGB, red: Double(rgb >> 16) / 255, green: Double(rgb >> 8 & 255) / 255,
             blue: Double(rgb & 255) / 255)
     }
 }
@@ -148,7 +157,8 @@ struct WorkspaceCanvas: View {
             LinearGradient(colors: palette.header, startPoint: .topLeading, endPoint: .bottomTrailing)
                 .opacity(sidebar ? 0.22 : launch ? 0.24 : 0.07)
             if launch {
-                RadialGradient(colors: [palette.working.opacity(0.12), .clear], center: .center,
+                RadialGradient(
+                    colors: [palette.working.opacity(0.12), .clear], center: .center,
                     startRadius: 0, endRadius: 300)
                 if theme.landscape == nil { LaunchWaves(palette: palette) }
             }

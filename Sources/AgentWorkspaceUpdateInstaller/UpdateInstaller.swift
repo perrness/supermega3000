@@ -18,11 +18,14 @@ enum UpdateInstaller {
         guard await ParentExit.wait(for: parent) else { return }
 
         let temporary = FileManager.default.temporaryDirectory
-        let downloadIdentity = UpdateBundle.privateDirectoryIdentity(download, in: temporary,
+        let downloadIdentity = UpdateBundle.privateDirectoryIdentity(
+            download, in: temporary,
             prefix: UpdateBundle.downloadPrefix)
         defer {
-            if let downloadIdentity, UpdateBundle.privateDirectoryIdentity(download, in: temporary,
-                prefix: UpdateBundle.downloadPrefix) == downloadIdentity
+            if let downloadIdentity,
+                UpdateBundle.privateDirectoryIdentity(
+                    download, in: temporary,
+                    prefix: UpdateBundle.downloadPrefix) == downloadIdentity
             {
                 try? FileManager.default.removeItem(at: download)
             }
@@ -42,7 +45,8 @@ enum UpdateInstaller {
         let identity = UpdateBundle.Identity(device: device, inode: inode)
         do {
             guard downloadIdentity != nil else { throw UpdateVerificationError.archive }
-            try await install(download: download, destination: destination, identity: identity,
+            try await install(
+                download: download, destination: destination, identity: identity,
                 current: current, expected: expected, progress: progress)
             progress.dismiss()
         } catch let error as RecoveryRequired {
@@ -88,11 +92,13 @@ enum UpdateInstaller {
         download: URL, destination: URL, identity: UpdateBundle.Identity,
         current: ReleaseVersion, expected: ReleaseVersion, progress: InstallationPanel
     ) async throws {
-        let archive = try await verifiedArchive(download: download, destination: destination,
+        let archive = try await verifiedArchive(
+            download: download, destination: destination,
             identity: identity, current: current, expected: expected)
 
         progress.show("Preparing the new app…")
-        let stage = try UpdateBundle.privateDirectory(in: destination.deletingLastPathComponent(),
+        let stage = try UpdateBundle.privateDirectory(
+            in: destination.deletingLastPathComponent(),
             prefix: UpdateBundle.replacementPrefix)
         var preserveStage = false
         defer { if !preserveStage { try? FileManager.default.removeItem(at: stage) } }
@@ -150,9 +156,11 @@ enum UpdateInstaller {
         current: ReleaseVersion, expected: ReleaseVersion
     ) async throws -> Data {
         try await verifyInstalledApp(destination, identity: identity, version: current)
-        let archive = try UpdateBundle.readFile(download.appending(path: expected.archiveName),
+        let archive = try UpdateBundle.readFile(
+            download.appending(path: expected.archiveName),
             limit: UpdateRelease.archiveLimit)
-        let signature = try UpdateBundle.readFile(download.appending(path: expected.signatureName),
+        let signature = try UpdateBundle.readFile(
+            download.appending(path: expected.signatureName),
             limit: UpdateRelease.signatureLimit)
         try UpdateRelease.verify(archive: archive, signature: signature)
         return archive
@@ -171,7 +179,9 @@ enum UpdateInstaller {
         return replacement
     }
 
-    private static func verifyDestination(_ bundle: URL, identity: UpdateBundle.Identity, version: ReleaseVersion) throws {
+    private static func verifyDestination(_ bundle: URL, identity: UpdateBundle.Identity, version: ReleaseVersion)
+        throws
+    {
         guard try UpdateBundle.destination(bundle) == identity, try UpdateBundle.version(at: bundle) == version else {
             throw UpdateVerificationError.destination
         }
@@ -202,7 +212,9 @@ enum UpdateInstaller {
         let expected = Data(String(application.processIdentifier).utf8)
         for _ in 0..<120 {
             if application.isTerminated { return false }
-            if (try? UpdateBundle.readFile(directory.appending(path: "launched"), limit: 32)) == expected { return true }
+            if (try? UpdateBundle.readFile(directory.appending(path: "launched"), limit: 32)) == expected {
+                return true
+            }
             try? await Task.sleep(for: .milliseconds(250))
         }
         return false
@@ -214,9 +226,10 @@ enum UpdateInstaller {
         NSApplication.shared.activate()
         let alert = NSAlert()
         alert.messageText = "supermega3000 could not restart"
-        alert.informativeText = directory.map {
-            "Your previous app is still in \($0.path). Quit supermega3000, then restore it with Finder."
-        } ?? "Open supermega3000 again in Finder. If it still cannot open, reinstall the release you were using."
+        alert.informativeText =
+            directory.map {
+                "Your previous app is still in \($0.path). Quit supermega3000, then restore it with Finder."
+            } ?? "Open supermega3000 again in Finder. If it still cannot open, reinstall the release you were using."
         if let directory {
             alert.addButton(withTitle: "Show Previous App")
             alert.addButton(withTitle: "Close")
@@ -260,8 +273,7 @@ private final class LaunchRequest: @unchecked Sendable {
             } else {
                 self.continuation = continuation
                 timeout = Task {
-                    do { try await Task.sleep(for: .seconds(20)) }
-                    catch { return }
+                    do { try await Task.sleep(for: .seconds(20)) } catch { return }
                     finish(.timedOut)
                 }
             }

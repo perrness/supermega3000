@@ -78,7 +78,8 @@ struct UpdateClient: Sendable {
             return nil
         }
         guard result.status == 200 else { throw UpdateProblem.request }
-        guard let metadata = try? JSONDecoder().decode(Metadata.self, from: result.body), !metadata.draft, !metadata.prerelease,
+        guard let metadata = try? JSONDecoder().decode(Metadata.self, from: result.body), !metadata.draft,
+            !metadata.prerelease,
             let version = ReleaseVersion(tag: metadata.tag_name),
             metadata.assets.count == 2, metadata.assets.allSatisfy({ $0.state == "uploaded" }),
             let archive = metadata.assets.first(where: { $0.name == version.archiveName }),
@@ -87,7 +88,8 @@ struct UpdateClient: Sendable {
             (1...UpdateRelease.signatureLimit).contains(signature.size)
         else { throw UpdateProblem.metadata }
         guard version > installed else { return nil }
-        return UpdateOffer(version: version, notes: metadata.body ?? "", archiveSize: archive.size,
+        return UpdateOffer(
+            version: version, notes: metadata.body ?? "", archiveSize: archive.size,
             signatureSize: signature.size)
     }
 
@@ -104,13 +106,17 @@ struct UpdateClient: Sendable {
         let archive = try await download(offer.version.archiveName, version: offer.version, size: offer.archiveSize) {
             progress(.downloading(received: $0, total: total))
         }
-        let signature = try await download(offer.version.signatureName, version: offer.version, size: offer.signatureSize) {
+        let signature = try await download(
+            offer.version.signatureName, version: offer.version, size: offer.signatureSize
+        ) {
             progress(.downloading(received: offer.archiveSize + $0, total: total))
         }
         try Task.checkCancellation()
         progress(.verifying)
-        guard let stage = try? UpdateBundle.privateDirectory(in: FileManager.default.temporaryDirectory,
-            prefix: UpdateBundle.downloadPrefix)
+        guard
+            let stage = try? UpdateBundle.privateDirectory(
+                in: FileManager.default.temporaryDirectory,
+                prefix: UpdateBundle.downloadPrefix)
         else { throw UpdateProblem.destination }
         do {
             try UpdateRelease.verify(archive: archive, signature: signature)
@@ -204,7 +210,8 @@ private final class UpdateTransfer: NSObject, URLSessionDataDelegate, @unchecked
     func request(to url: URL) -> URLRequest {
         var request = URLRequest(url: url)
         request.httpShouldHandleCookies = false
-        request.setValue(problem == .request ? "application/vnd.github+json" : "application/octet-stream",
+        request.setValue(
+            problem == .request ? "application/vnd.github+json" : "application/octet-stream",
             forHTTPHeaderField: "Accept")
         return request
     }
@@ -314,7 +321,8 @@ struct PreparedUpdate: Sendable {
         process.executableURL = bundle.appending(path: "Contents/MacOS/\(UpdateRelease.installerName)")
         process.currentDirectoryURL = URL(fileURLWithPath: "/")
         process.arguments = [
-            String(getpid()), installed.description, version.description, String(identity.device), String(identity.inode),
+            String(getpid()), installed.description, version.description, String(identity.device),
+            String(identity.inode),
             directory.path,
         ]
         process.standardInput = FileHandle.nullDevice

@@ -33,7 +33,8 @@ struct ReviewDiffTests {
         let markers = section.lines.filter { section.line(at: $0)?.text.hasPrefix("\\ No newline") == true }
         #expect(markers.count == 2)
         #expect(rows.visual(for: markers[0]) == rows.visual(for: markers[1]))
-        #expect(rows.pair(at: try #require(rows.visual(for: markers[0]))) == .init(before: markers[0], after: markers[1]))
+        #expect(
+            rows.pair(at: try #require(rows.visual(for: markers[0]))) == .init(before: markers[0], after: markers[1]))
         #expect(rows.raw(at: try #require(rows.visual(for: diff.hunks[0]))) == diff.hunks[0])
         let loading = diff.count - 1
         #expect(rows.raw(at: try #require(rows.visual(for: loading))) == loading)
@@ -54,12 +55,14 @@ struct ReviewDiffTests {
         let position = ReviewPosition()
         var copied = IndexSet()
         func document(_ split: Bool) -> ReviewCodeTable {
-            ReviewCodeTable(controller: review, diff: diff, navigation: review.browser.navigation,
+            ReviewCodeTable(
+                controller: review, diff: diff, navigation: review.browser.navigation,
                 position: position, width: 320, wrap: true, sideBySide: split,
                 copy: { copied = $0 }, ask: nil)
         }
         let host = NSHostingView(rootView: document(true))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 260),
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 260),
             styleMask: [.titled], backing: .buffered, defer: true)
         window.contentView = host
         defer { window.contentView = nil }
@@ -275,7 +278,8 @@ struct ReviewDiffTests {
     }
 
     @Test func referencesEscapeControlCharactersAndKeepRenameSidesAndSeparateRanges() throws {
-        let file = ReviewFile(group: .staged, change: "Renamed",
+        let file = ReviewFile(
+            group: .staged, change: "Renamed",
             name: "next\nfile\t.swift", oldName: "old\r.swift")
         let patch = try ReviewPatch(Data("before\nstill\nlast\n".utf8), Data("after\nstill\nlast\n".utf8))
         var document = ReviewDiff()

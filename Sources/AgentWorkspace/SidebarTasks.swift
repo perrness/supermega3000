@@ -102,7 +102,8 @@ struct SidebarTasks {
 
         // Keep Restore available even while search or status filters are active.
         let loadedGitHub = currentGitHub ? github.page?.issues ?? [] : []
-        var hiddenRows = jira.assignedIssues.filter { hiddenTasks.contains($0.id) }.map { Self.row($0, in: repository) }
+        var hiddenRows =
+            jira.assignedIssues.filter { hiddenTasks.contains($0.id) }.map { Self.row($0, in: repository) }
             + loadedGitHub.filter { hiddenTasks.contains($0.id) }.map { Self.row($0, in: repository) }
         Self.appendScopedWork(to: &hiddenRows, terminal: terminal, savedTasks: savedTasks) {
             $0.isIssue && hiddenTasks.contains($0)
@@ -118,7 +119,8 @@ struct SidebarTasks {
         let repository = terminal.repositoryTask
         let assignments = jira.assignedIssues
         let issues = github.repository == terminal.repository ? github.page?.issues ?? [] : []
-        var rows = assignments.filter { !hiddenTasks.contains($0.id) }.map { row($0, in: repository) }
+        var rows =
+            assignments.filter { !hiddenTasks.contains($0.id) }.map { row($0, in: repository) }
             + issues.filter { !hiddenTasks.contains($0.id) }.map { row($0, in: repository) }
         appendScopedWork(to: &rows, terminal: terminal, savedTasks: savedTasks) {
             !$0.isIssue || !hiddenTasks.contains($0)

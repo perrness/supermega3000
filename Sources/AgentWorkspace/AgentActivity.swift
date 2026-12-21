@@ -108,7 +108,8 @@ struct AgentEvent: Codable, Equatable, Sendable {
                     guard object["tool_response"] != nil else { throw Invalid.payload }
                     kind = .toolResult
                 } else {
-                    kind = ["request_user_input", "request_user_input_async"].contains(SpecialistAction.toolAlias(name))
+                    kind =
+                        ["request_user_input", "request_user_input_async"].contains(SpecialistAction.toolAlias(name))
                         ? .question : .toolUse
                 }
             case "PermissionRequest":
@@ -230,8 +231,9 @@ struct AgentActivity: Codable, Equatable, Sendable {
             } else {
                 return nil
             }
-            return AgentEvent(kind: kind, session: turn.session, turn: turn.turn, request: nil,
-                              milliseconds: nil, tool: call)
+            return AgentEvent(
+                kind: kind, session: turn.session, turn: turn.turn, request: nil,
+                milliseconds: nil, tool: call)
         }
     }
     private var codexAttention: CodexAttention?
@@ -390,12 +392,15 @@ struct AgentActivity: Codable, Equatable, Sendable {
                 let needsSignature = event.kind == .toolUse || (event.kind == .permissionCheck && event.tool == nil)
                 let signature = needsSignature ? AgentEvent.shellSignature(data) : nil
                 if event.kind == .permissionCheck, event.tool == nil, event.turn == prior?.turn,
-                    let candidate = permissionCandidate, candidate.signature == signature {
+                    let candidate = permissionCandidate, candidate.signature == signature
+                {
                     event = event.correlating(tool: candidate.tool)
                 }
-                let openTurn = event.turn != nil && event.turn == prior?.turn
+                let openTurn =
+                    event.turn != nil && event.turn == prior?.turn
                     && prior?.kind != .stop && prior?.kind != .interrupted
-                let newBash = openTurn && event.kind == .toolUse && signature != nil
+                let newBash =
+                    openTurn && event.kind == .toolUse && signature != nil
                     && event.tool.map { tools?.contains($0) != true } == true
                 recordCodex(event, at: now)
                 if prior?.turn != last?.turn || (openTurn && [.stop, .interrupted].contains(event.kind)) {
@@ -423,8 +428,7 @@ struct AgentActivity: Codable, Equatable, Sendable {
     private mutating func registerBashCall(_ tool: String, signature: String) {
         let index = tools?.firstIndex(of: tool)
         if permissionAmbiguous == true {
-            if let index { overlappingBash?.append(index) }
-            else { overlappingBash = nil }
+            if let index { overlappingBash?.append(index) } else { overlappingBash = nil }
         } else if let candidate = permissionCandidate, candidate.tool != tool {
             if let index, let prior = tools?.firstIndex(of: candidate.tool) {
                 overlappingBash = [prior, index]
@@ -473,7 +477,8 @@ struct AgentActivity: Codable, Equatable, Sendable {
         let terminal = last?.kind == .stop || last?.kind == .interrupted
         if !different, event.kind == .working, let request = event.request,
             let prior = requests.first(where: { $0.id == request.id }),
-            prior != requests.last || request.attempt <= prior.attempt {
+            prior != requests.last || request.attempt <= prior.attempt
+        {
             return
         }
         if different {
@@ -568,8 +573,11 @@ struct AgentActivity: Codable, Equatable, Sendable {
         var attention = CodexAttention()
         if let last, last.kind == .question || last.kind == .permissionCheck {
             if let tool = last.tool, let index = tools?.firstIndex(of: tool) {
-                if last.kind == .question { attention.questions.append(index) }
-                else { attention.permissions.append(index) }
+                if last.kind == .question {
+                    attention.questions.append(index)
+                } else {
+                    attention.permissions.append(index)
+                }
             } else {
                 attention.uncertain = true
             }

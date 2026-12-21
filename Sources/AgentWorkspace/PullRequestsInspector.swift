@@ -51,17 +51,23 @@ struct PullRequestsInspector: View {
                 .help("Refresh Pull Requests")
             }
 
-            Picker("Repository scope", selection: Binding(
-                get: { controller.scope }, set: { scope in Task { await controller.setScope(scope) } }
-            )) {
+            Picker(
+                "Repository scope",
+                selection: Binding(
+                    get: { controller.scope }, set: { scope in Task { await controller.setScope(scope) } }
+                )
+            ) {
                 ForEach(PullRequestScope.allCases) { scope in Text(scope.title).tag(scope) }
             }
             .labelsHidden()
             .help("Choose which repositories to include on this Mac")
 
-            Picker("Pull request status", selection: Binding(
-                get: { controller.filter }, set: { filter in Task { await controller.setFilter(filter) } }
-            )) {
+            Picker(
+                "Pull request status",
+                selection: Binding(
+                    get: { controller.filter }, set: { filter in Task { await controller.setFilter(filter) } }
+                )
+            ) {
                 ForEach(PullRequestFilter.allCases) { filter in Text(filter.rawValue).tag(filter) }
             }
             .labelsHidden()
@@ -206,10 +212,13 @@ struct PullRequestsInspector: View {
     }
 
     @ViewBuilder private func signals(_ request: GitHubPullRequest) -> some View {
-        status(request.unavailableSignals.contains(.review)
-            ? ("Review status unavailable", "person.crop.circle", .secondary) : reviewSignal(request.reviewDecision))
-        status(request.unavailableSignals.contains(.checks)
-            ? ("Check status unavailable", "minus.circle", .secondary) : checkSignal(request.checkState))
+        status(
+            request.unavailableSignals.contains(.review)
+                ? ("Review status unavailable", "person.crop.circle", .secondary) : reviewSignal(request.reviewDecision)
+        )
+        status(
+            request.unavailableSignals.contains(.checks)
+                ? ("Check status unavailable", "minus.circle", .secondary) : checkSignal(request.checkState))
     }
 
     private func status(_ signal: (String, String, Color)) -> some View {

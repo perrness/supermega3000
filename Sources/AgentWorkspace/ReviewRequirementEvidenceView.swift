@@ -51,7 +51,9 @@ struct ReviewRequirementEvidenceView: View {
     }
 
     private var resolution: ReviewRequirementEvidence.Resolution {
-        guard current else { return .init(status: .stale, detail: "The requirement mapping is unavailable or out of date.") }
+        guard current else {
+            return .init(status: .stale, detail: "The requirement mapping is unavailable or out of date.")
+        }
         switch record {
         case .observed(let link):
             return controller.resolveRequirement(link, run: verification.completed[link.context], inputs: inputs)
@@ -59,12 +61,16 @@ struct ReviewRequirementEvidenceView: View {
             guard let comparison = comparison(manual.checkout) else {
                 return .init(status: .stale, detail: manual.name + " · The playtest checkout changed.")
             }
-            return ReviewRequirementEvidence.resolve(manual, current: inputs?[manual.checkout],
+            return ReviewRequirementEvidence.resolve(
+                manual, current: inputs?[manual.checkout],
                 revision: comparison.snapshot?.target.head,
                 headOnly: comparison.branchRequest?.includeWorkingTree == false)
         case nil:
-            return .init(status: .unknown, detail: runs.isEmpty ? "No retained run for this task and reviewed checkout."
-                : "No test or journey linked to this criterion.")
+            return .init(
+                status: .unknown,
+                detail: runs.isEmpty
+                    ? "No retained run for this task and reviewed checkout."
+                    : "No test or journey linked to this criterion.")
         }
     }
 
@@ -87,14 +93,19 @@ struct ReviewRequirementEvidenceView: View {
             Text(verbatim: result.detail).foregroundStyle(.secondary)
             Text(verbatim: "Evidence origin · " + origin).foregroundStyle(.secondary)
             if let run = result.run {
-                Text(verbatim: run.plan.checkout.path + " · " + (run.start.revision ?? "Unknown revision")
-                    + " · Run " + run.id.uuidString).font(.caption).textSelection(.enabled)
+                Text(
+                    verbatim: run.plan.checkout.path + " · " + (run.start.revision ?? "Unknown revision")
+                        + " · Run " + run.id.uuidString
+                ).font(.caption).textSelection(.enabled)
             }
             if case .manual(let manual) = record {
                 Text(verbatim: manual.notes).textSelection(.enabled)
                 if let artifact = manual.artifact {
-                    Button("Open Playtest Artifact") { selectedArtifact = artifact; sheet = .artifact }
-                        .disabled(!current)
+                    Button("Open Playtest Artifact") {
+                        selectedArtifact = artifact
+                        sheet = .artifact
+                    }
+                    .disabled(!current)
                 }
             }
             if let message { Text(verbatim: message).foregroundStyle(.secondary) }
@@ -135,7 +146,9 @@ struct ReviewRequirementEvidenceView: View {
 
     @ViewBuilder private func runActions(_ action: Action) -> some View {
         Button("Rerun Relevant Checks…") { prepareRun(action) }
-            .disabled(preparing || verification.runningID(in: action.link.context) != nil || action.link.rerunCommands.isEmpty)
+            .disabled(
+                preparing || verification.runningID(in: action.link.context) != nil || action.link.rerunCommands.isEmpty
+            )
         Button("Investigate…") {
             guard isCurrent(action) else { return }
             self.action = action
@@ -162,13 +175,20 @@ struct ReviewRequirementEvidenceView: View {
                 }
             }
         case .manual:
-            ReviewRequirementPlaytest(checkouts: guide.request.scope.comparisons.map(\.checkout),
-                current: { isCurrent() }) { checkout, name, notes, blocked, artifact in
+            ReviewRequirementPlaytest(
+                checkouts: guide.request.scope.comparisons.map(\.checkout),
+                current: { isCurrent() }
+            ) { checkout, name, notes, blocked, artifact in
                 guard let inputs = await controller.readRequirementInputs(request: guide.request.id),
                     isCurrent(), sheet == .manual, let snapshot = inputs[checkout]
                 else { return false }
-                guard save(.manual(.init(checkout: checkout, snapshot: snapshot, name: name,
-                    notes: notes, blocked: blocked, artifact: artifact))) else {
+                guard
+                    save(
+                        .manual(
+                            .init(
+                                checkout: checkout, snapshot: snapshot, name: name,
+                                notes: notes, blocked: blocked, artifact: artifact)))
+                else {
                     throw WorkflowError("Retained playtest artifacts exceed 32 MiB for this Review visit.")
                 }
                 sheet = nil
@@ -176,11 +196,14 @@ struct ReviewRequirementEvidenceView: View {
             }
         case .report, .failure:
             if let run = selectedRun, let test = selectedCase, isCurrent(run) {
-                ReviewRequirementEvidencePanel(title: item == .report ? "Captured JUnit Report" : "Captured JUnit Failure") {
+                ReviewRequirementEvidencePanel(
+                    title: item == .report ? "Captured JUnit Report" : "Captured JUnit Failure"
+                ) {
                     Text(verbatim: test.report.id).font(.subheadline.bold())
                     Text(verbatim: test.label)
-                    Text(verbatim: "Run " + run.id.uuidString + " · Invocation "
-                        + test.id.invocation.uuidString + " · Case \(test.id.test + 1)")
+                    Text(
+                        verbatim: "Run " + run.id.uuidString + " · Invocation "
+                            + test.id.invocation.uuidString + " · Case \(test.id.test + 1)")
                     Text(verbatim: test.test.outcome.rawValue).bold()
                     if !test.test.detail.isEmpty { Text(verbatim: test.test.detail).monospaced() }
                     if item == .report { VerificationJUnitResults(report: test.report.parsed) }
@@ -198,7 +221,8 @@ struct ReviewRequirementEvidenceView: View {
             }
         case .rerun:
             if let plan = preview, let action {
-                VerificationPreview(plan: plan,
+                VerificationPreview(
+                    plan: plan,
                     current: { isCurrent(action) && verification.runningID(in: action.link.context) == nil },
                     execute: { start(plan, action: action, copy: false) },
                     copy: { start(plan, action: action, copy: true) })
@@ -214,7 +238,8 @@ struct ReviewRequirementEvidenceView: View {
     }
 
     private func isCurrent(_ run: VerificationRun? = nil) -> Bool {
-        visible && scenePhase == .active && controller.requirementEvidenceKey(criterion: entry.id, request: guide.request.id) != nil
+        visible && scenePhase == .active
+            && controller.requirementEvidenceKey(criterion: entry.id, request: guide.request.id) != nil
             && (run.map { verification.completed[$0.plan.context]?.id == $0.id } ?? true)
     }
 
@@ -263,7 +288,8 @@ struct ReviewRequirementEvidenceView: View {
     private func start(_ plan: VerificationPlan, action: Action, copy: Bool) {
         Task {
             guard await revalidate(action), preview?.id == plan.id, sheet == .rerun,
-                verification.runningID(in: plan.context) == nil else { return }
+                verification.runningID(in: plan.context) == nil
+            else { return }
             if copy {
                 guard let text = plan.copyText else { return }
                 NSPasteboard.general.clearContents()
@@ -282,8 +308,11 @@ struct ReviewRequirementEvidenceView: View {
     }
 
     private func revalidateInvestigation(_ action: Action) async -> Bool {
-        guard isCurrentInvestigation(action), await controller.revalidateRequirementInvestigation(action.link,
-            expected: action.result, request: guide.request.id) else { return false }
+        guard isCurrentInvestigation(action),
+            await controller.revalidateRequirementInvestigation(
+                action.link,
+                expected: action.result, request: guide.request.id)
+        else { return false }
         return isCurrentInvestigation(action)
     }
 
@@ -291,15 +320,22 @@ struct ReviewRequirementEvidenceView: View {
         let checkout = action.link.plan.checkout
         let text = action.link.investigation(criterion: entry.criterion.text, result: action.result)
         let destination = controller.context?.checkout == checkout ? chat : nil
-        return ReviewPromptEditor(title: "Investigate Requirement Evidence", text: text, chat: destination,
-            isCurrent: { isCurrentInvestigation(action) && sheet == .investigate }, insert: { edited in
+        return ReviewPromptEditor(
+            title: "Investigate Requirement Evidence", text: text, chat: destination,
+            isCurrent: { isCurrentInvestigation(action) && sheet == .investigate },
+            insert: { edited in
                 guard isCurrentInvestigation(action), sheet == .investigate else { return }
-                insertion.queue(edited, handoff: GuardedPromptHandoff(chat: destination, isCurrent: {
-                    isCurrentInvestigation(action) && controller.context?.checkout == checkout
-                }),
+                insertion.queue(
+                    edited,
+                    handoff: GuardedPromptHandoff(
+                        chat: destination,
+                        isCurrent: {
+                            isCurrentInvestigation(action) && controller.context?.checkout == checkout
+                        }),
                     revalidate: { await revalidateInvestigation(action) })
                 sheet = nil
-            }, copy: { edited in
+            },
+            copy: { edited in
                 Task {
                     let validated = await revalidateInvestigation(action)
                     guard sheet == .investigate, investigationID == action.id else { return }
@@ -324,7 +360,9 @@ struct ReviewRequirementEvidenceView: View {
         Task {
             let added = await insert()
             if visible, investigationID == dismissedInvestigation {
-                message = added ? "Added investigation prompt to chat. Submit it manually."
+                message =
+                    added
+                    ? "Added investigation prompt to chat. Submit it manually."
                     : "The requirement, execution evidence or terminal changed. Reopen the investigation."
             }
         }
@@ -373,12 +411,17 @@ private struct ReviewRequirementRunPicker: View {
                     }
                     ForEach(ReviewRequirementEvidence.cases(in: run).filter { matches($0.label) }) { candidate in
                         Button {
-                            if let link = ReviewRequirementEvidence.link(candidate, in: run), current() { select(run, link) }
+                            if let link = ReviewRequirementEvidence.link(candidate, in: run), current() {
+                                select(run, link)
+                            }
                         } label: {
                             VStack(alignment: .leading) {
                                 Text(verbatim: candidate.label + " · " + candidate.test.outcome.rawValue)
-                                Text(verbatim: candidate.command.name + " · Invocation " + candidate.id.invocation.uuidString
-                                    + " · " + candidate.report.id + " · Case \(candidate.id.test + 1)").font(.caption)
+                                Text(
+                                    verbatim: candidate.command.name + " · Invocation "
+                                        + candidate.id.invocation.uuidString
+                                        + " · " + candidate.report.id + " · Case \(candidate.id.test + 1)"
+                                ).font(.caption)
                             }.multilineTextAlignment(.leading)
                         }.disabled(!current())
                     }
@@ -438,8 +481,9 @@ private struct ReviewRequirementPlaytest: View {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Record Playtest") { save() }.buttonStyle(.borderedProminent)
-                    .disabled(!current() || selected == nil || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        || notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy)
+                    .disabled(
+                        !current() || selected == nil || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            || notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy)
             }
         }.padding(20).frame(width: 540)
             .fileImporter(isPresented: $picker, allowedContentTypes: [.item]) { result in
@@ -449,8 +493,13 @@ private struct ReviewRequirementPlaytest: View {
                     defer { busy = false }
                     do {
                         let url = try result.get()
-                        let file = try await Task.detached(priority: .utility) { try VerificationEvidenceFile(importing: url) }.value
-                        if current() { artifact = file; problem = nil }
+                        let file = try await Task.detached(priority: .utility) {
+                            try VerificationEvidenceFile(importing: url)
+                        }.value
+                        if current() {
+                            artifact = file
+                            problem = nil
+                        }
                     } catch {
                         if current() { problem = error.localizedDescription }
                     }
@@ -464,7 +513,8 @@ private struct ReviewRequirementPlaytest: View {
         Task {
             defer { busy = false }
             do {
-                let saved = try await record(selected, String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200)),
+                let saved = try await record(
+                    selected, String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200)),
                     String(notes.trimmingCharacters(in: .whitespacesAndNewlines).prefix(4_000)), blocked, artifact)
                 if !saved { problem = "The comparison changed. Reopen the playtest for the current mapping." }
             } catch {

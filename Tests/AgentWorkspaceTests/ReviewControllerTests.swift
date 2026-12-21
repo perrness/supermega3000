@@ -10,7 +10,8 @@ struct ReviewControllerTests {
         let repository = try LocalRepository(path: fixture.repository.path)
         let task = WorkspaceTask(repository: repository)
         func context() -> ReviewContext {
-            let session = WorkspaceSession(id: UUID(), task: task, program: .codex, directory: fixture.repository,
+            let session = WorkspaceSession(
+                id: UUID(), task: task, program: .codex, directory: fixture.repository,
                 worktreeID: nil)
             return ReviewContext(task: task, repository: repository, session: session)
         }
@@ -94,9 +95,10 @@ struct ReviewControllerTests {
         await review.refresh(visit: review.visit)
         #expect(review.stale?.contains("unavailable locally") == true)
         #expect(review.browser.matches.map(\.file.id) == [reopenedOther.id])
-        #expect(review.selectionText(
-            IndexSet(integersIn: reopenedSection.lines), in: reopenedDiff, visit: review.visit,
-            includeCode: true) == nil)
+        #expect(
+            review.selectionText(
+                IndexSet(integersIn: reopenedSection.lines), in: reopenedDiff, visit: review.visit,
+                includeCode: true) == nil)
         await review.chooseComparison(nil, at: checkout, visit: review.visit)
         #expect(review.stale == nil && review.snapshot?.files.first?.group == .unstaged)
         let currentLocal = try #require(review.snapshot?.files.first)
@@ -141,7 +143,8 @@ struct ReviewControllerTests {
         let issue = WorkspaceTask(cloudID: UUID(), issueID: 42)
         let tree = try await fixture.create(issue)
         let task = tree.task
-        let session = WorkspaceSession(id: UUID(), task: task, program: .codex, directory: tree.url, worktreeID: tree.id)
+        let session = WorkspaceSession(
+            id: UUID(), task: task, program: .codex, directory: tree.url, worktreeID: tree.id)
         let context = ReviewContext(task: task, repository: tree.repository, managed: tree, session: session)
         let manager = fixture.manager()
         let catalog = try await manager.catalog()
@@ -189,7 +192,8 @@ struct ReviewControllerTests {
         let catalog = try await manager.selectRepository(at: fixture.repository)
         let repository = try #require(catalog.activeRepository)
         let task = WorkspaceTask(repository: repository)
-        let session = WorkspaceSession(id: UUID(), task: task, program: .codex, directory: repository.url, worktreeID: nil)
+        let session = WorkspaceSession(
+            id: UUID(), task: task, program: .codex, directory: repository.url, worktreeID: nil)
         let context = ReviewContext(task: task, repository: repository, session: session)
         let fresh = await manager.sessionBranches([session], in: catalog)
         let suggestion = try #require(fresh.locations[session.id]?.checkouts.first { $0.id == sibling.path })
@@ -220,7 +224,8 @@ struct ReviewControllerTests {
         let fixture = try GitFixture()
         let repository = try LocalRepository(path: fixture.repository.path)
         let task = WorkspaceTask(repository: repository)
-        let session = WorkspaceSession(id: UUID(), task: task, program: .codex, directory: repository.url, worktreeID: nil)
+        let session = WorkspaceSession(
+            id: UUID(), task: task, program: .codex, directory: repository.url, worktreeID: nil)
         let context = ReviewContext(task: task, repository: repository, session: session)
         let review = ReviewController(git: ReviewGit(store: WorkspaceStore(location: fixture.support)))
         var release: CheckedContinuation<Void, Never>?
@@ -251,13 +256,16 @@ struct ReviewControllerTests {
         if tree == nil { try fixture.git("switch", "-qc", "feature") }
         let repo = try LocalRepository(path: fixture.repository.path)
         let checkout = tree?.url ?? repo.url
-        let context = ReviewContext(task: tree?.task ?? WorkspaceTask(repository: repo), repository: repo, managed: tree)
+        let context = ReviewContext(
+            task: tree?.task ?? WorkspaceTask(repository: repo), repository: repo, managed: tree)
         let controller = ReviewController(git: ReviewGit(store: WorkspaceStore(location: fixture.support)))
         let path = checkout.appendingPathComponent("tracked")
         try Data("first edit\n".utf8).write(to: path)
-        let host = NSHostingView(rootView: ReviewView(controller: controller, context: context)
-            .environment(\.scenePhase, .active))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 500),
+        let host = NSHostingView(
+            rootView: ReviewView(controller: controller, context: context)
+                .environment(\.scenePhase, .active))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 500, height: 500),
             styleMask: [.titled], backing: .buffered, defer: true)
         window.contentView = host
         defer { window.contentView = nil }
@@ -341,8 +349,9 @@ struct ReviewControllerTests {
         #expect(next.sections.count == 1 && next.sections.first?.file.group == .unstaged)
         #expect(next.sections.first?.display.lines.suffix(2).map(\.text) == ["\tsecond", "third"])
         let last = IndexSet(integersIn: (next.count - 2)..<next.count)
-        #expect(review.selectionText(last, in: next, visit: token, includeCode: false)
-            == "tracked:3 (index) → tracked:3 (working tree)")
+        #expect(
+            review.selectionText(last, in: next, visit: token, includeCode: false)
+                == "tracked:3 (index) → tracked:3 (working tree)")
         review.leave()
         await review.open(context)
         #expect(!review.copyLines(last, in: next, visit: token))
@@ -450,7 +459,10 @@ struct ReviewControllerTests {
         let references = review.selectionText(
             selected.union(IndexSet(integer: try #require(diff.matches("session edit").first))),
             in: diff, visit: visit, includeCode: false)
-        #expect(references == "\(repo.path) (main) / tracked:1 (working tree), \(other.repository.path) (api-work) / tracked:1 (working tree)")
+        #expect(
+            references
+                == "\(repo.path) (main) / tracked:1 (working tree), \(other.repository.path) (api-work) / tracked:1 (working tree)"
+        )
 
         try Data("updated\n".utf8).write(to: file)
         await review.checkForChanges(visit: visit)
@@ -579,7 +591,8 @@ struct ReviewControllerTests {
         let controller = ReviewController(
             git: ReviewGit(store: WorkspaceStore(location: fixture.support)), pasteboard: board)
         let task = WorkspaceTask(repository: repository)
-        let session = WorkspaceSession(id: UUID(), task: task, program: .codex, directory: repository.url, worktreeID: nil)
+        let session = WorkspaceSession(
+            id: UUID(), task: task, program: .codex, directory: repository.url, worktreeID: nil)
         let context = ReviewContext(task: task, repository: repository, session: session)
         var inserted: String?
         var waitForSelectionChange = false
@@ -643,16 +656,19 @@ struct ReviewControllerTests {
         table.addToChat(nil)
         try await waitUntil { inserted != nil }
         #expect(inserted == "[Values.swift:4999-5000 (working tree), Z.txt:1 (working tree)] ")
-        let key = try #require(NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: [.command, .shift],
-            timestamp: 0, windowNumber: window.windowNumber, context: nil,
-            characters: "L", charactersIgnoringModifiers: "L", isARepeat: false, keyCode: 37))
+        let key = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [.command, .shift],
+                timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                characters: "L", charactersIgnoringModifiers: "L", isARepeat: false, keyCode: 37))
         let menu = try #require(table.keyboardSelectionMenu(for: key))
-        #expect(menu.items.filter { !$0.isSeparatorItem }.map(\.title)
-            == ReviewIntent.allCases.map(\.rawValue) + ["Add to Chat", "Copy with Line Numbers"])
-        let prompt = try #require(controller.selectionPrompt(
-            .explain, rows: table.selectedRowIndexes, in: controller.browser.diff,
-            visit: controller.visit, source: nil, task: nil))
+        #expect(
+            menu.items.filter { !$0.isSeparatorItem }.map(\.title)
+                == ReviewIntent.allCases.map(\.rawValue) + ["Add to Chat", "Copy with Line Numbers"])
+        let prompt = try #require(
+            controller.selectionPrompt(
+                .explain, rows: table.selectedRowIndexes, in: controller.browser.diff,
+                visit: controller.visit, source: nil, task: nil))
         #expect(prompt.contains("after \"Values.swift\" (working tree)"))
         #expect(prompt.contains("lines 4999-5000"))
         #expect(prompt.contains("[2,null,1,\"second file\"]"))

@@ -66,14 +66,16 @@ struct ProjectHealthHistory: Sendable {
         func comparison(_ result: ProjectAuditResult, focusedOn target: String?, now: Date) throws -> [Finding] {
             let report = result.report
             let relevant = findings.filter { target == nil || $0.id == target }
-            let observed = Dictionary(uniqueKeysWithValues: report.findings.filter { target == nil || $0.id == target }
-                .map { ($0.id, $0) })
+            let observed = Dictionary(
+                uniqueKeysWithValues: report.findings.filter { target == nil || $0.id == target }
+                    .map { ($0.id, $0) })
             let verified = result.freshness == .verified
             var compared: [Finding] = []
             for var finding in relevant {
                 if verified, let present = observed[finding.id] {
                     finding.prior = finding.latest
-                    finding.latest = Evidence(date: now, revision: report.revision,
+                    finding.latest = Evidence(
+                        date: now, revision: report.revision,
                         fingerprint: try result.fingerprint(present), citations: present.evidence)
                     finding.status = finding.resolution == nil ? .stillOpen : .recurring
                     if let resolution = finding.resolution { finding.earlierResolution = resolution }
@@ -85,10 +87,13 @@ struct ProjectHealthHistory: Sendable {
             }
             let known = Set(relevant.map(\.id))
             for finding in observed.values where !known.contains(finding.id) && finding.id.utf8.count <= 160 {
-                let evidence = Evidence(date: now, revision: report.revision,
+                let evidence = Evidence(
+                    date: now, revision: report.revision,
                     fingerprint: verified ? try result.fingerprint(finding) : nil, citations: finding.evidence)
-                compared.append(Finding(id: finding.id, area: finding.area, status: verified ? .new : .unknown,
-                    latest: evidence))
+                compared.append(
+                    Finding(
+                        id: finding.id, area: finding.area, status: verified ? .new : .unknown,
+                        latest: evidence))
             }
             return compared.sorted { $0.id < $1.id }
         }
@@ -110,9 +115,11 @@ struct ProjectHealthHistory: Sendable {
             let stored = Dictionary(uniqueKeysWithValues: findings.map { ($0.id, $0) })
             let affected = Set(compared.map(\.id))
             // Uncertain absence never overwrites the last verified finding or resolution.
-            findings = findings.filter { !affected.contains($0.id) } + compared.compactMap {
-                $0.status == .unknown ? stored[$0.id] : $0
-            }
+            findings =
+                findings.filter { !affected.contains($0.id) }
+                + compared.compactMap {
+                    $0.status == .unknown ? stored[$0.id] : $0
+                }
             findings.sort {
                 let left = $0.resolution == nil
                 let right = $1.resolution == nil
@@ -203,14 +210,16 @@ struct ProjectHealthHistory: Sendable {
         return WorkflowText.hash(try encoder.encode(checkout.repository)) + ".json"
     }
 
-    private func access<Value>(_ checkout: ReviewCheckout, create: Bool,
-        _ body: (WorkflowDirectory?, Record) throws -> Value) throws -> Value
-    {
+    private func access<Value>(
+        _ checkout: ReviewCheckout, create: Bool,
+        _ body: (WorkflowDirectory?, Record) throws -> Value
+    ) throws -> Value {
         guard LibraryCatalog.verifies(LibraryCheckout(checkout)) else { throw WorkspaceError.stale }
         let root = try workspace.root
         let path = root + "/ProjectHealth History-v1"
         guard !containsPath(path, checkout.path), !containsPath(checkout.path, path),
-            !containsPath(path, checkout.repository.path), !containsPath(checkout.repository.path, path) else {
+            !containsPath(path, checkout.repository.path), !containsPath(checkout.repository.path, path)
+        else {
             throw WorkspaceError("Project Health history storage overlaps the project checkout.")
         }
         if !create, try fileInfo(root) == nil { return try body(nil, Record()) }

@@ -190,8 +190,10 @@ struct LibraryCatalog: LibraryReading {
                 scan.notes(path, at: folder + "/instructions", scope, .copilot, group: .instructions)
             }
             scan.instructions(path, paths: ["AGENTS.md", "AGENTS.override.md"], scope, .shared)
-            for folder in [".agent", ".agents", "docs/plans", "docs/superpowers", "plans",
-                ".codex/plans", ".copilot/plans", ".github/plans"] {
+            for folder in [
+                ".agent", ".agents", "docs/plans", "docs/superpowers", "plans",
+                ".codex/plans", ".copilot/plans", ".github/plans",
+            ] {
                 scan.notes(path, at: folder, scope, .project, group: .notes)
             }
             for folder in [".codex", ".copilot", ".github"] {
@@ -286,8 +288,9 @@ struct LibraryCatalog: LibraryReading {
             repository = try LocalRepository(path: String(admin.dropLast(suffix.count)))
             linked = try ReviewGit().linkedIdentity(at: url.path, repository: repository).0
         }
-        let source = LibraryCheckout(ReviewCheckout(
-            task: WorkspaceTask(repository: repository), repository: repository, managed: nil, linked: linked))
+        let source = LibraryCheckout(
+            ReviewCheckout(
+                task: WorkspaceTask(repository: repository), repository: repository, managed: nil, linked: linked))
         guard verifiesTrustedSource(source) else { throw failure }
         return source
     }
@@ -391,7 +394,8 @@ struct LibraryCatalog: LibraryReading {
                 guard let identity = current.identity else { return false }
                 if identities.contains(identity) { return true }
                 guard let parent = Directory(fd: openat(current.fd, "..", Self.directoryFlags)),
-                    parent.identity != identity else { return false }
+                    parent.identity != identity
+                else { return false }
                 current = parent
             }
             return false
@@ -451,7 +455,8 @@ struct LibraryCatalog: LibraryReading {
                 budget -= 1
                 count += 1
                 if let name, name.utf8.first != 46,
-                    (try? WorkflowText.check(name, limit: Int(NAME_MAX), field: "Filename")) != nil {
+                    (try? WorkflowText.check(name, limit: Int(NAME_MAX), field: "Filename")) != nil
+                {
                     names.append(name)
                 }
             }
@@ -502,7 +507,8 @@ struct LibraryCatalog: LibraryReading {
                 let profilePath = path.precomposedStringWithCanonicalMapping.lowercased()
                 let prefix = checkoutPath == "/" ? "/" : checkoutPath + "/"
                 guard profilePath != checkoutPath, !profilePath.utf8.starts(with: prefix.utf8),
-                    let directory = folder(path) else { return nil }
+                    let directory = folder(path)
+                else { return nil }
                 // APFS also exposes the data volume under a second path. Check ancestry
                 // of the opened profile, including the directory now at a stale checkout path.
                 let current = Directory(path: checkout.path)?.identity
@@ -524,8 +530,10 @@ struct LibraryCatalog: LibraryReading {
         }
 
         private mutating func names(_ folder: Directory, path: String) -> [String] {
-            do { return try folder.names(budget: &budget) }
-            catch { warn(path, error.localizedDescription); return [] }
+            do { return try folder.names(budget: &budget) } catch {
+                warn(path, error.localizedDescription)
+                return []
+            }
         }
 
         private mutating func add(
@@ -539,7 +547,9 @@ struct LibraryCatalog: LibraryReading {
             let id = LibraryEntry.ID(scope: scope, path: path)
             guard entries[id] == nil else { return }
             let name = (relative as NSString).lastPathComponent
-            let display = name.lowercased().hasSuffix(".agent.md") ? String(name.dropLast(9))
+            let display =
+                name.lowercased().hasSuffix(".agent.md")
+                ? String(name.dropLast(9))
                 : (name as NSString).deletingPathExtension
             entries[id] = LibraryEntry(
                 id: id, group: group, provider: provider, relativePath: relative,
@@ -553,11 +563,13 @@ struct LibraryCatalog: LibraryReading {
         ) {
             let name = (relative as NSString).lastPathComponent
             guard let parent = folder(root, at: (relative as NSString).deletingLastPathComponent, scope),
-                let info = parent.info(name) else { return }
+                let info = parent.info(name)
+            else { return }
             add(root, relative, scope, provider, group: group, info: info, title: group == .instructions ? name : nil)
         }
 
-        mutating func instructions(_ root: String, paths: [String], _ scope: LibraryScope, _ provider: LibraryProvider) {
+        mutating func instructions(_ root: String, paths: [String], _ scope: LibraryScope, _ provider: LibraryProvider)
+        {
             for relative in paths { direct(root, at: relative, scope, provider, group: .instructions) }
         }
 
@@ -604,11 +616,13 @@ struct LibraryCatalog: LibraryReading {
                 }
                 let base = relative + "/" + name
                 let skillFile = base + "/SKILL.md"
-                add(root, skillFile, scope, provider, group: .skills, info: info, title: metadata?.name ?? name,
+                add(
+                    root, skillFile, scope, provider, group: .skills, info: info, title: metadata?.name ?? name,
                     readPath: readPath + "/SKILL.md", installLink: link, declaredSkillName: metadata?.name,
                     skillDescription: metadata?.description)
                 let id = LibraryEntry.ID(scope: scope, path: root + "/" + skillFile)
-                walk(skill, root: root, relative: base, readPath: readPath, scope: scope,
+                walk(
+                    skill, root: root, relative: base, readPath: readPath, scope: scope,
                     provider: provider, group: .skills, parentSkill: id, installLink: link)
             }
         }
@@ -616,7 +630,9 @@ struct LibraryCatalog: LibraryReading {
         mutating func agents(_ root: String, at relative: String, _ scope: LibraryScope, _ provider: LibraryProvider) {
             let path = root + "/" + relative
             guard let directory = folder(root, at: relative, scope) else { return }
-            walk(directory, root: root, relative: relative, readPath: path, scope: scope, provider: provider, group: .agents)
+            walk(
+                directory, root: root, relative: relative, readPath: path, scope: scope, provider: provider,
+                group: .agents)
         }
 
         mutating func notes(
@@ -624,7 +640,9 @@ struct LibraryCatalog: LibraryReading {
         ) {
             let path = root + "/" + relative
             guard let directory = folder(root, at: relative, scope) else { return }
-            walk(directory, root: root, relative: relative, readPath: path, scope: scope, provider: provider, group: group)
+            walk(
+                directory, root: root, relative: relative, readPath: path, scope: scope, provider: provider,
+                group: group)
         }
 
         private mutating func walk(
@@ -639,24 +657,32 @@ struct LibraryCatalog: LibraryReading {
                 let actual = readPath + "/" + name
                 if kind == S_IFDIR {
                     guard group != .agents || provider != .codex, !Self.skippedFolders.contains(name),
-                        group != .notes || !Self.definitions.contains(name) else { continue }
-                    guard depth < 8 else { warn(root + "/" + relative, "folder depth limit reached"); continue }
+                        group != .notes || !Self.definitions.contains(name)
+                    else { continue }
+                    guard depth < 8 else {
+                        warn(root + "/" + relative, "folder depth limit reached")
+                        continue
+                    }
                     guard let child = Directory(at: directory, name: name) else {
                         warn(root + "/" + file, "could not open folder")
                         continue
                     }
-                    walk(child, root: root, relative: file, readPath: actual, scope: scope, provider: provider,
+                    walk(
+                        child, root: root, relative: file, readPath: actual, scope: scope, provider: provider,
                         group: group, parentSkill: parentSkill, installLink: installLink, depth: depth + 1)
                 } else if Self.includes(name, group: group, provider: provider) {
                     if kind == S_IFLNK, group == .agents, scope == .personal, provider == .copilot, depth == 0,
                         name.lowercased().hasSuffix(".agent.md"), let target = LibraryCatalog.target(of: actual),
                         target.lowercased().hasSuffix(".md"),
                         let parent = Directory(path: (target as NSString).deletingLastPathComponent),
-                        let targetInfo = parent.info((target as NSString).lastPathComponent) {
-                        add(root, file, scope, provider, group: group, info: targetInfo, readPath: target,
+                        let targetInfo = parent.info((target as NSString).lastPathComponent)
+                    {
+                        add(
+                            root, file, scope, provider, group: group, info: targetInfo, readPath: target,
                             installLink: .init(path: actual, target: target, revision: LibraryEntry.Revision(info)))
                     } else {
-                        add(root, file, scope, provider, group: group, info: info, parentSkill: parentSkill,
+                        add(
+                            root, file, scope, provider, group: group, info: info, parentSkill: parentSkill,
                             readPath: actual, installLink: installLink)
                     }
                 }
@@ -688,7 +714,8 @@ private struct LibrarySkillMetadata {
         // Read only simple top-level fields. Treat other front matter as document text.
         let lines = text.prefix(8192).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         guard lines.first == "---", let end = lines.dropFirst().firstIndex(where: { $0 == "---" || $0 == "..." }),
-            lines[...end].reduce(0, { $0 + $1.utf8.count + 1 }) <= 8192 else { return nil }
+            lines[...end].reduce(0, { $0 + $1.utf8.count + 1 }) <= 8192
+        else { return nil }
 
         func field(_ key: String, limit: Int) -> String? {
             let prefix = key + ":"
@@ -724,8 +751,9 @@ private struct LibrarySkillMetadata {
         if value.first == "\"" || value.first == "'" {
             guard let quoted = value.prefixMatch(of: /"(?:\\.|[^"\\])*"|'(?:''|[^'])*'/) else { return nil }
             let remainder = value[quoted.range.upperBound...]
-            guard remainder.isEmpty
-                || (remainder.first?.isWhitespace == true && remainder.drop(while: \.isWhitespace).first == "#")
+            guard
+                remainder.isEmpty
+                    || (remainder.first?.isWhitespace == true && remainder.drop(while: \.isWhitespace).first == "#")
             else { return nil }
             return String(quoted.output)
         }

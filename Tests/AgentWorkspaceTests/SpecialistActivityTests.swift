@@ -40,11 +40,16 @@ struct SpecialistActivityTests {
         defer { try? FileManager.default.removeItem(at: path) }
         let id = UUID()
         let config = try store.prepare(id: id, program: .codex, now: epoch)
-        #expect(config.contains(#"SubagentStart=[{hooks=[{type="command",command="exec '/Applications/App' --agent-workspace-hook codex-specialist""#))
+        #expect(
+            config.contains(
+                #"SubagentStart=[{hooks=[{type="command",command="exec '/Applications/App' --agent-workspace-hook codex-specialist""#
+            ))
         #expect(config.contains("SubagentStop"))
-        func send(_ event: String, command: String = "codex-specialist", at seconds: TimeInterval,
-                  agent: String = "private-child-a", turn: String = "private-turn-a",
-                  extra: [String: Any] = [:]) throws {
+        func send(
+            _ event: String, command: String = "codex-specialist", at seconds: TimeInterval,
+            agent: String = "private-child-a", turn: String = "private-turn-a",
+            extra: [String: Any] = [:]
+        ) throws {
             store.receive(
                 id: id, hook: command, data: try codex(event, agent: agent, turn: turn, extra: extra),
                 now: epoch.addingTimeInterval(seconds))
@@ -57,10 +62,13 @@ struct SpecialistActivityTests {
         let root = try store.read(id: id, program: .codex)
         try send("SubagentStart", at: 3)
         try send("SubagentStart", at: 4, agent: "private-child-b")
-        try send("PostToolUse", command: "codex-tool", at: 5, extra: [
-            "tool_name": "apply_patch", "tool_use_id": "private-call", "tool_input": ["command": "sensitive arguments"],
-            "tool_response": "sensitive result",
-        ])
+        try send(
+            "PostToolUse", command: "codex-tool", at: 5,
+            extra: [
+                "tool_name": "apply_patch", "tool_use_id": "private-call",
+                "tool_input": ["command": "sensitive arguments"],
+                "tool_response": "sensitive result",
+            ])
         try send("SubagentStop", at: 6, extra: ["last_assistant_message": "private result"])
         try send("SubagentStart", at: 7)
         try send("PostToolUse", command: "codex-tool", at: 8, extra: ["tool_name": "late", "tool_use_id": "late-call"])
@@ -94,7 +102,8 @@ struct SpecialistActivityTests {
         let id = UUID()
         let prepared = try URL(fileURLWithPath: store.prepare(id: id, program: .copilot, now: epoch))
         let data = try Data(contentsOf: prepared.appendingPathComponent("hooks.json"))
-        let hooks = try #require((try JSONSerialization.jsonObject(with: data) as? [String: Any])?["hooks"] as? [String: Any])
+        let hooks = try #require(
+            (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["hooks"] as? [String: Any])
         for command in ["subagentStart", "subagentStop", "postToolUse", "postToolUseFailure"] {
             let event = try #require((hooks[command] as? [[String: Any]])?.first)
             #expect(event["args"] as? [String] == ["--agent-workspace-hook", command])
@@ -119,15 +128,19 @@ struct SpecialistActivityTests {
         #expect(try reading(at: 2).rows.isEmpty)
         #expect(try reading(at: 2).notice?.role == "tester")
         #expect(try reading(at: 13).notice == nil)
-        try send("postToolUseFailure", at: 3, [
-            "agentId": "private-worker", "agentType": "tester", "toolName": "/private/path", "error": "sensitive",
-        ])
+        try send(
+            "postToolUseFailure", at: 3,
+            [
+                "agentId": "private-worker", "agentType": "tester", "toolName": "/private/path", "error": "sensitive",
+            ])
         #expect(try reading(at: 4).rows.first?.status(at: epoch.addingTimeInterval(4)) == .recent)
         #expect(try reading(at: 4).rows.first?.tool == "Tool")
         #expect(try reading(at: 9).rows.first?.status(at: epoch.addingTimeInterval(9)) == .lastReported)
-        try send("subagentStop", at: 3, [
-            "agentId": "private-worker", "agentName": "tester", "stopReason": "end_turn",
-        ])
+        try send(
+            "subagentStop", at: 3,
+            [
+                "agentId": "private-worker", "agentName": "tester", "stopReason": "end_turn",
+            ])
         try send("postToolUse", at: 5, ["agentId": "private-worker", "agentType": "tester", "toolName": "late"])
         try send("subagentStart", at: 2, ["agentId": "private-worker", "agentName": "tester"])
         let finished = try #require(try reading(at: 6).rows.first)
@@ -142,11 +155,14 @@ struct SpecialistActivityTests {
         defer { try? FileManager.default.removeItem(at: path) }
         let id = UUID()
         _ = try store.prepare(id: id, program: .copilot, now: epoch)
-        func send(_ command: String, at second: Double, session: String = "private-root",
-                  _ fields: [String: Any] = [:]) throws {
+        func send(
+            _ command: String, at second: Double, session: String = "private-root",
+            _ fields: [String: Any] = [:]
+        ) throws {
             let date = epoch.addingTimeInterval(second)
             var payload: [String: Any] = [
-                "sessionId": session, "cwd": "/private/checkout", "timestamp": Int64(date.timeIntervalSince1970 * 1_000),
+                "sessionId": session, "cwd": "/private/checkout",
+                "timestamp": Int64(date.timeIntervalSince1970 * 1_000),
             ]
             payload.merge(fields) { _, replacement in replacement }
             store.receive(id: id, hook: command, data: try JSONSerialization.data(withJSONObject: payload), now: date)
@@ -155,8 +171,10 @@ struct SpecialistActivityTests {
 
         try send("sessionStart", at: 0, ["source": "startup"])
         let root = try snapshot().root
-        let lifecycle = ["agentId": "private-worker", "parentAgentId": "private-root",
-                         "agentName": "explore", "agentType": "explore"]
+        let lifecycle = [
+            "agentId": "private-worker", "parentAgentId": "private-root",
+            "agentName": "explore", "agentType": "explore",
+        ]
         try send("subagentStart", at: 1, lifecycle)
         let childResult: [String: Any] = [
             "agentId": "private-worker", "parentAgentId": "private-root", "agentType": "explore", "toolName": "view",
@@ -177,8 +195,9 @@ struct SpecialistActivityTests {
             ["agentType": "../unsafe"], ["agentId": "../unsafe"], ["parent_agent_id": "foreign-root"],
             ["sessionId": "foreign-root"],
         ] {
-            try send("postToolUse", at: 4, session: "private-worker",
-                     childResult.merging(overrides) { _, replacement in replacement })
+            try send(
+                "postToolUse", at: 4, session: "private-worker",
+                childResult.merging(overrides) { _, replacement in replacement })
         }
         var noParent = childResult
         noParent["parentAgentId"] = nil
@@ -187,9 +206,11 @@ struct SpecialistActivityTests {
         noRole["agentType"] = nil
         try send("postToolUse", at: 4, session: "private-worker", noRole)
         try send("postToolUse", at: 4, childResult.merging(["parentAgentId": "foreign-root"]) { _, v in v })
-        try send("subagentStop", at: 4, lifecycle.merging(["parentAgentId": "foreign-root", "stopReason": "end_turn"]) {
-            _, replacement in replacement
-        })
+        try send(
+            "subagentStop", at: 4,
+            lifecycle.merging(["parentAgentId": "foreign-root", "stopReason": "end_turn"]) {
+                _, replacement in replacement
+            })
         #expect(try snapshot().specialists == before)
         #expect(try snapshot().root == root)
 
@@ -246,10 +267,11 @@ struct SpecialistActivityTests {
         let now = epoch.addingTimeInterval(1)
         let codexID = UUID()
         let broken: [Data] = [Data(), Data("{".utf8), Data(repeating: 0x20, count: AgentEvent.limit + 1)]
-        let working = try JSONSerialization.data(withJSONObject: [
-            "hook_event_name": "PreModelRequest", "cwd": "/", "session_id": "root", "thread_id": "root",
-            "kind": "sampling", "turn_id": "turn", "request_id": "request", "attempt_number": 1,
-        ] as [String: Any])
+        let working = try JSONSerialization.data(
+            withJSONObject: [
+                "hook_event_name": "PreModelRequest", "cwd": "/", "session_id": "root", "thread_id": "root",
+                "kind": "sampling", "turn_id": "turn", "request_id": "request", "attempt_number": 1,
+            ] as [String: Any])
         for (index, data) in broken.enumerated() {
             let id = index == 0 ? codexID : UUID()
             _ = try store.prepare(id: id, program: .codex, now: epoch)
@@ -270,14 +292,17 @@ struct SpecialistActivityTests {
         for command in ["notification", "errorOccurred"] {
             let id = UUID()
             _ = try store.prepare(id: id, program: .copilot, now: epoch)
-            let prompt = try JSONSerialization.data(withJSONObject: [
-                "sessionId": "root", "cwd": "/", "timestamp": Int64(now.timeIntervalSince1970 * 1_000),
-                "prompt": "ignored",
-            ] as [String: Any])
+            let prompt = try JSONSerialization.data(
+                withJSONObject: [
+                    "sessionId": "root", "cwd": "/", "timestamp": Int64(now.timeIntervalSince1970 * 1_000),
+                    "prompt": "ignored",
+                ] as [String: Any])
             store.receive(id: id, hook: "userPromptSubmitted", data: prompt, now: now)
             let root = try store.read(id: id, program: .copilot)
             #expect(root.last?.kind == .submitted)
-            for command in ["postToolUse", "postToolUseFailure", "userPromptTransformed", "subagentStart", "subagentStop"] {
+            for command in [
+                "postToolUse", "postToolUseFailure", "userPromptTransformed", "subagentStart", "subagentStop",
+            ] {
                 store.receive(id: id, hook: command, data: Data(), now: now)
                 #expect(try store.read(id: id, program: .copilot) == root)
             }
@@ -331,7 +356,8 @@ struct SpecialistActivityTests {
     }
 
     @Test func boundedRetentionKeepsNewProgressAndEvictsStoppedRowsFirst() throws {
-        func event(_ name: String, agent: String, at seconds: Int, extra: [String: Any] = [:]) throws -> SpecialistEvent {
+        func event(_ name: String, agent: String, at seconds: Int, extra: [String: Any] = [:]) throws -> SpecialistEvent
+        {
             let data = try codex(name, agent: agent, extra: extra)
             let route = SpecialistEvent.classify(data, command: "codex", now: epoch.addingTimeInterval(Double(seconds)))
             guard case .specialist(let event) = route else { throw AgentEvent.Invalid.payload }
@@ -357,14 +383,20 @@ struct SpecialistActivityTests {
         #expect(state.rows.contains { $0.id == first.key })
         #expect(!state.rows.contains { $0.id == stop.key })
         for index in 1...40 {
-            state.receive(try event("PreModelRequest", agent: "new-worker", at: 27 + index, extra: [
-                "kind": "sampling", "thread_id": "new-worker", "request_id": "request-\(index)", "attempt_number": 1,
-            ]))
+            state.receive(
+                try event(
+                    "PreModelRequest", agent: "new-worker", at: 27 + index,
+                    extra: [
+                        "kind": "sampling", "thread_id": "new-worker", "request_id": "request-\(index)",
+                        "attempt_number": 1,
+                    ]))
         }
-        let tool = try event("PostToolUse", agent: "new-worker", at: 70, extra: [
-            "tool_name": "mcp__workspace__read_large_document_name",
-            "tool_use_id": "call",
-        ])
+        let tool = try event(
+            "PostToolUse", agent: "new-worker", at: 70,
+            extra: [
+                "tool_name": "mcp__workspace__read_large_document_name",
+                "tool_use_id": "call",
+            ])
         state.receive(tool)
         let row = try #require(state.rows.first { $0.id == first.key })
         #expect(row.samples.count == 32)
@@ -376,15 +408,21 @@ struct SpecialistActivityTests {
 
     @Test func toolDescriptionsKeepOnlySafeActionsAndBasenames() throws {
         func activity(_ tool: String, _ input: [String: Any]) throws -> SpecialistAction {
-            let data = try codex("PreToolUse", extra: [
-                "tool_name": tool, "tool_use_id": "demo-call", "tool_input": input,
-            ])
+            let data = try codex(
+                "PreToolUse",
+                extra: [
+                    "tool_name": tool, "tool_use_id": "demo-call", "tool_input": input,
+                ])
             guard case .specialist(let event) = SpecialistEvent.classify(data, command: "codex-tool", now: epoch)
             else { throw AgentEvent.Invalid.payload }
             return try #require(event.action)
         }
-        let patch = try activity("apply_patch", ["command":
-            "*** Begin Patch\n*** Update File: /tmp/private/TerminalGrid.swift\n@@\n+secret body\n*** End Patch"])
+        let patch = try activity(
+            "apply_patch",
+            [
+                "command":
+                    "*** Begin Patch\n*** Update File: /tmp/private/TerminalGrid.swift\n@@\n+secret body\n*** End Patch"
+            ])
         #expect(patch.title == "Editing TerminalGrid.swift")
         let test = try activity("Bash", ["command": "swift test --filter PrivateFixtureTests"])
         #expect(test.title == "Running tests")
@@ -399,18 +437,25 @@ struct SpecialistActivityTests {
         #expect(wait.kind == .wait && wait.title == "Waiting for specialists" && wait.tool == "wait_agent")
         let question = try activity("functionsrequest_user_input_async", [:])
         #expect(question.kind == .question && question.tool == "request_user_input_async")
-        #expect(SpecialistAction.tool("functionsrequest_user_input_async", input: nil, phase: .returned,
-                                      date: epoch).title == "Requested input")
+        #expect(
+            SpecialistAction.tool(
+                "functionsrequest_user_input_async", input: nil, phase: .returned,
+                date: epoch
+            ).title == "Requested input")
         #expect(try activity("othercollaborationwait_agent", [:]).kind == .tool)
-        for name in [".env", "secrets.json", "auth.json", "token.txt", "ID_RSA", "client.pem",
-                     "credentials.yaml", "key.p12", "A\nB.swift", "foo/../Bar.swift", "$(whoami).swift",
-                     "https://site/Foo.swift", "private.exe", "id_rsa.pub", "trace-1ed802f4-a3d2-4192-9b08-0d93e434ce8a.swift",
-                     "c94fc3eda094187c.swift", "060831129411.json", "req_xyz123.swift", "server-key.json",
-                     String(repeating: "a", count: 80) + ".swift"] {
+        for name in [
+            ".env", "secrets.json", "auth.json", "token.txt", "ID_RSA", "client.pem",
+            "credentials.yaml", "key.p12", "A\nB.swift", "foo/../Bar.swift", "$(whoami).swift",
+            "https://site/Foo.swift", "private.exe", "id_rsa.pub", "trace-1ed802f4-a3d2-4192-9b08-0d93e434ce8a.swift",
+            "c94fc3eda094187c.swift", "060831129411.json", "req_xyz123.swift", "server-key.json",
+            String(repeating: "a", count: 80) + ".swift",
+        ] {
             #expect(try activity("view", ["path": name]).file == nil, "\(name)")
         }
-        for command in ["cat Leaf.swift && cat secret.txt", "echo private.swift", "cat x > Notes.swift",
-                        "cat /tmp/dir/a.swift | head", "cat `date`.swift"] {
+        for command in [
+            "cat Leaf.swift && cat secret.txt", "echo private.swift", "cat x > Notes.swift",
+            "cat /tmp/dir/a.swift | head", "cat `date`.swift",
+        ] {
             #expect(try activity("Bash", ["command": command]).file == nil)
         }
         let bytes = try WorkflowText.encode([patch, test])
@@ -425,7 +470,10 @@ struct SpecialistActivityTests {
         let data = try codex("SubagentStart")
         let start = epoch.addingTimeInterval(1)
         guard case .specialist(let event) = SpecialistEvent.classify(data, command: "codex-specialist", now: start)
-        else { Issue.record("Expected the specialist start fixture to decode"); return }
+        else {
+            Issue.record("Expected the specialist start fixture to decode")
+            return
+        }
 
         var state = SpecialistActivity(id: id, program: .codex, session: event.session)
         state.receive(event)
@@ -440,7 +488,10 @@ struct SpecialistActivityTests {
         let stop = try codex("SubagentStop")
         let end = epoch.addingTimeInterval(3)
         guard case .specialist(let completion) = SpecialistEvent.classify(stop, command: "codex-specialist", now: end)
-        else { Issue.record("Expected the specialist stop fixture to decode"); return }
+        else {
+            Issue.record("Expected the specialist stop fixture to decode")
+            return
+        }
         state.receive(completion)
         panel.update(state, sinceSession: epoch, now: end)
         #expect(panel.visible)
@@ -465,14 +516,16 @@ struct SpecialistActivityTests {
             _ name: String, _ call: String, _ seconds: Double, turn: String = "private-parent-turn",
             tool: String = "spawn_agent"
         ) throws {
-            let data = try JSONSerialization.data(withJSONObject: [
-                "session_id": "private-root", "turn_id": turn, "cwd": "/private/path",
-                "hook_event_name": name, "prompt": "private request", "tool_name": tool,
-                "tool_use_id": call, "tool_input": ["agent_type": "reviewer", "message": "private message"],
-                "tool_response": "private response",
-            ] as [String: Any])
-            store.receive(id: id, hook: name == "UserPromptSubmit" ? "codex" : "codex-tool",
-                          data: data, now: epoch.addingTimeInterval(seconds))
+            let data = try JSONSerialization.data(
+                withJSONObject: [
+                    "session_id": "private-root", "turn_id": turn, "cwd": "/private/path",
+                    "hook_event_name": name, "prompt": "private request", "tool_name": tool,
+                    "tool_use_id": call, "tool_input": ["agent_type": "reviewer", "message": "private message"],
+                    "tool_response": "private response",
+                ] as [String: Any])
+            store.receive(
+                id: id, hook: name == "UserPromptSubmit" ? "codex" : "codex-tool",
+                data: data, now: epoch.addingTimeInterval(seconds))
         }
         func reading(_ seconds: Double) throws -> SpecialistActivity.Reading {
             let snapshot = try store.snapshot(id: id, program: .codex)
@@ -518,12 +571,16 @@ struct SpecialistActivityTests {
         let id = UUID()
         _ = try store.prepare(id: id, program: .codex, now: epoch)
         store.receive(id: id, hook: "codex", data: try codex("SessionStart"), now: epoch)
-        store.receive(id: id, hook: "codex-specialist", data: try codex("SubagentStart"), now: epoch.addingTimeInterval(1))
+        store.receive(
+            id: id, hook: "codex-specialist", data: try codex("SubagentStart"), now: epoch.addingTimeInterval(1))
         func send(_ event: String, _ number: Int, _ second: Double, tool: String = "Bash") throws {
-            let data = try codex(event, extra: [
-                "tool_name": tool, "tool_use_id": "private-call-\(number)",
-                "tool_input": ["command": "cat /private/Sample\(number).swift"], "tool_response": "private contents",
-            ])
+            let data = try codex(
+                event,
+                extra: [
+                    "tool_name": tool, "tool_use_id": "private-call-\(number)",
+                    "tool_input": ["command": "cat /private/Sample\(number).swift"],
+                    "tool_response": "private contents",
+                ])
             store.receive(id: id, hook: "codex-tool", data: data, now: epoch.addingTimeInterval(second))
         }
         func snapshot() throws -> SpecialistActivity {
@@ -563,10 +620,12 @@ struct SpecialistActivityTests {
         store.receive(id: id, hook: "codex", data: try codex("SessionStart"), now: epoch)
         store.receive(id: id, hook: "codex-specialist", data: try codex("SubagentStart"), now: epoch)
         func send(_ phase: String, _ tool: String, call: String, second: Double) throws {
-            let data = try codex(phase, extra: [
-                "tool_name": tool, "tool_use_id": call,
-                "tool_input": ["path": "/private/Widget.swift"], "tool_response": "private result",
-            ])
+            let data = try codex(
+                phase,
+                extra: [
+                    "tool_name": tool, "tool_use_id": call,
+                    "tool_input": ["path": "/private/Widget.swift"], "tool_response": "private result",
+                ])
             store.receive(id: id, hook: "codex-tool", data: data, now: epoch.addingTimeInterval(second))
         }
         func row() throws -> SpecialistActivity.Row {
@@ -602,8 +661,9 @@ struct SpecialistActivityTests {
                 "tool_name": tool, "tool_input": ["path": "Source.swift"], "tool_response": "ignored",
             ]
             extra["tool_use_id"] = call
-            store.receive(id: id, hook: event == "PermissionRequest" ? "codex" : "codex-tool",
-                          data: try codex(event, extra: extra), now: epoch.addingTimeInterval(second))
+            store.receive(
+                id: id, hook: event == "PermissionRequest" ? "codex" : "codex-tool",
+                data: try codex(event, extra: extra), now: epoch.addingTimeInterval(second))
         }
         func row() throws -> SpecialistActivity.Row {
             try #require(try store.snapshot(id: id, program: .codex).specialists?.rows.first)
@@ -675,11 +735,13 @@ struct SpecialistActivityTests {
         store.receive(id: id, hook: "codex", data: try codex("SessionStart"), now: epoch)
         func send(_ event: String, at second: Double, agent: String = "worker") throws {
             let sampling = event == "PreModelRequest"
-            let extra: [String: Any] = sampling
+            let extra: [String: Any] =
+                sampling
                 ? ["kind": "sampling", "thread_id": agent, "request_id": "model", "attempt_number": 1] : [:]
-            store.receive(id: id, hook: sampling ? "codex" : "codex-specialist",
-                          data: try codex(event, agent: agent, extra: extra),
-                          now: epoch.addingTimeInterval(second))
+            store.receive(
+                id: id, hook: sampling ? "codex" : "codex-specialist",
+                data: try codex(event, agent: agent, extra: extra),
+                now: epoch.addingTimeInterval(second))
         }
 
         try send("PreModelRequest", at: 1)
@@ -711,19 +773,26 @@ struct SpecialistActivityTests {
         #expect(reordered.prefix(2).allSatisfy { $0.actions.first?.kind == .model })
         #expect(reordered.allSatisfy { $0.elapsed(at: epoch.addingTimeInterval(10)) == nil })
 
-        let copilot = SpecialistEvent(program: .copilot, session: String(repeating: "a", count: 64),
+        let copilot = SpecialistEvent(
+            program: .copilot, session: String(repeating: "a", count: 64),
             key: String(repeating: "b", count: 64), kind: .progress, date: epoch, role: nil, tool: nil, sample: nil)
         var copilotState = SpecialistActivity(id: UUID(), program: .copilot, session: copilot.session)
         copilotState.receive(copilot)
-        copilotState.receive(SpecialistEvent(program: .copilot, session: copilot.session, key: copilot.key,
-            kind: .start, date: epoch.addingTimeInterval(1), role: nil, tool: nil, sample: nil))
+        copilotState.receive(
+            SpecialistEvent(
+                program: .copilot, session: copilot.session, key: copilot.key,
+                kind: .start, date: epoch.addingTimeInterval(1), role: nil, tool: nil, sample: nil))
         #expect(copilotState.rows.first?.started == nil)
         let started = epoch.addingTimeInterval(2)
         let key = String(repeating: "c", count: 64)
-        copilotState.receive(SpecialistEvent(program: .copilot, session: copilot.session, key: key,
-            kind: .start, date: started, role: nil, tool: nil, sample: nil))
-        copilotState.receive(SpecialistEvent(program: .copilot, session: copilot.session, key: key,
-            kind: .stop, date: epoch.addingTimeInterval(1), role: nil, tool: nil, sample: nil))
+        copilotState.receive(
+            SpecialistEvent(
+                program: .copilot, session: copilot.session, key: key,
+                kind: .start, date: started, role: nil, tool: nil, sample: nil))
+        copilotState.receive(
+            SpecialistEvent(
+                program: .copilot, session: copilot.session, key: key,
+                kind: .stop, date: epoch.addingTimeInterval(1), role: nil, tool: nil, sample: nil))
         #expect(copilotState.rows.last?.stopped == false && copilotState.rows.last?.started == started)
     }
 
@@ -746,8 +815,9 @@ struct SpecialistActivityTests {
         try announced.write(to: outside)
         let link = URL(fileURLWithPath: folder.path).appendingPathComponent("specialists.json")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
-        store.receive(id: id, hook: "codex-specialist", data: try codex("SubagentStop"),
-                      now: epoch.addingTimeInterval(1))
+        store.receive(
+            id: id, hook: "codex-specialist", data: try codex("SubagentStop"),
+            now: epoch.addingTimeInterval(1))
         #expect(try store.read(id: id, program: .codex).last?.kind == .start)
         #expect(try store.snapshot(id: id, program: .codex).specialists == nil)
         store.retire(id: id, program: .codex)
@@ -759,7 +829,8 @@ struct SpecialistActivityTests {
         let session = String(repeating: "a", count: 64)
         var state = SpecialistActivity(id: UUID(), program: .copilot, session: session)
         for (offset, role) in ["tester", "designer", "tester"].enumerated() {
-            let event = SpecialistEvent(program: .copilot, session: session, key: nil, kind: .start,
+            let event = SpecialistEvent(
+                program: .copilot, session: session, key: nil, kind: .start,
                 date: epoch.addingTimeInterval(Double(offset)), role: role, tool: nil, sample: nil)
             state.receive(event)
             state.receive(event)
@@ -769,12 +840,13 @@ struct SpecialistActivityTests {
         #expect(reading.rows.isEmpty)
         #expect(!state.reading(since: epoch, now: epoch.addingTimeInterval(15)).hasEvidence)
 
-        let data = try JSONSerialization.data(withJSONObject: [
-            "cwd": "/private", "sessionId": "session", "agentId": "worker", "agentType": "reviewer",
-            "timestamp": Int64(epoch.timeIntervalSince1970 * 1000), "toolName": "view",
-            "toolArgs": #"{"path":"/private/Sample.swift","extra":"sensitive"}"#,
-            "toolResult": ["resultType": "success", "textResultForLlm": "private contents"],
-        ] as [String: Any])
+        let data = try JSONSerialization.data(
+            withJSONObject: [
+                "cwd": "/private", "sessionId": "session", "agentId": "worker", "agentType": "reviewer",
+                "timestamp": Int64(epoch.timeIntervalSince1970 * 1000), "toolName": "view",
+                "toolArgs": #"{"path":"/private/Sample.swift","extra":"sensitive"}"#,
+                "toolResult": ["resultType": "success", "textResultForLlm": "private contents"],
+            ] as [String: Any])
         guard case .specialist(let event) = SpecialistEvent.classify(data, command: "postToolUse", now: epoch)
         else { throw AgentEvent.Invalid.payload }
         #expect(event.action?.title == "Read Sample.swift")

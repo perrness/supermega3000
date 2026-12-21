@@ -7,16 +7,19 @@ import Testing
 @MainActor
 struct UpdateControllerTests {
     @Test func restartWaitsForSheetDismissalAndRejectedQuitDiscardsTheUpdate() async throws {
-        let directory = try UpdateBundle.privateDirectory(in: FileManager.default.temporaryDirectory, prefix: "update-test")
+        let directory = try UpdateBundle.privateDirectory(
+            in: FileManager.default.temporaryDirectory, prefix: "update-test")
         defer { try? FileManager.default.removeItem(at: directory) }
         let bundle = try fixture(in: directory)
         let staged = try UpdateBundle.privateDirectory(in: directory, prefix: "candidate")
         let version = try #require(ReleaseVersion("0.2.0"))
         let prepared = PreparedUpdate(directory: staged, identity: .init(device: 0, inode: 0), version: version)
         let quits = ScheduledQuits()
-        let controller = UpdateController(bundle: bundle, latest: { _ in
-            UpdateOffer(version: version, notes: "Notes", archiveSize: 1, signatureSize: 1)
-        }, prepare: { _, _, _ in prepared }, scheduleQuit: quits.schedule, requestQuit: quits.request)
+        let controller = UpdateController(
+            bundle: bundle,
+            latest: { _ in
+                UpdateOffer(version: version, notes: "Notes", archiveSize: 1, signatureSize: 1)
+            }, prepare: { _, _, _ in prepared }, scheduleQuit: quits.schedule, requestQuit: quits.request)
         quits.onRequest = { [weak controller] in controller?.quitWillWaitForSave() }
 
         #expect(controller.enabled)
@@ -70,18 +73,21 @@ struct UpdateControllerTests {
         let executable = executables.appending(path: UpdateRelease.executableName)
         let installer = executables.appending(path: UpdateRelease.installerName)
         try Data("#!/bin/sh\nexit 0\n".utf8).write(to: executable)
-        try Data("""
+        try Data(
+            """
             #!/bin/sh
             record="${0%/*}/../../../handoffs/$$.log"
             printf '%s\\n' "$@" > "$record.tmp" && /bin/mv "$record.tmp" "$record"
-            """.utf8).write(to: installer)
+            """.utf8
+        ).write(to: installer)
         for path in [executable, installer] {
             try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path.path)
         }
 
         let identity = try UpdateBundle.destination(bundle.bundleURL)
         let installed = try #require(ReleaseVersion("0.6.0"))
-        let cached = UpdateOffer(version: try #require(ReleaseVersion("0.7.0")), notes: "Old notes",
+        let cached = UpdateOffer(
+            version: try #require(ReleaseVersion("0.7.0")), notes: "Old notes",
             archiveSize: 1, signatureSize: 1)
         let version = try #require(ReleaseVersion("0.9.0"))
         let latest = UpdateOffer(version: version, notes: "Latest notes", archiveSize: 15, signatureSize: 3)
@@ -89,13 +95,16 @@ struct UpdateControllerTests {
         let quits = ScheduledQuits()
         let calls = CheckCalls()
         let preparations = SuspendedPreparations()
-        let controller = UpdateController(bundle: bundle, latest: { current in
-            #expect(current == installed)
-            return await calls.next() == 1 ? cached : latest
-        }, prepare: { offer, _, progress in
-            #expect(offer == latest)
-            return await preparations.prepare(progress: progress)
-        }, requestQuit: quits.request)
+        let controller = UpdateController(
+            bundle: bundle,
+            latest: { current in
+                #expect(current == installed)
+                return await calls.next() == 1 ? cached : latest
+            },
+            prepare: { offer, _, progress in
+                #expect(offer == latest)
+                return await preparations.prepare(progress: progress)
+            }, requestQuit: quits.request)
         quits.onRequest = { [weak controller] in
             #expect(controller?.finishQuit(approved: true) == true)
         }
@@ -128,10 +137,11 @@ struct UpdateControllerTests {
         try #require(logs.count == 1)
         let log = handoffs.appending(path: try #require(logs.first))
         let args = try String(contentsOf: log, encoding: .utf8).split(separator: "\n").map(String.init)
-        #expect(args == [
-            String(ProcessInfo.processInfo.processIdentifier), "0.6.0", "0.9.0",
-            String(identity.device), String(identity.inode), staged.path,
-        ])
+        #expect(
+            args == [
+                String(ProcessInfo.processInfo.processIdentifier), "0.6.0", "0.9.0",
+                String(identity.device), String(identity.inode), staged.path,
+            ])
         #expect(quits.requests == 1)
         #expect(await calls.count == 2)
         #expect(!controller.working)
@@ -166,50 +176,63 @@ struct UpdateControllerTests {
 
     @Test(arguments: [true, false])
     func installRefreshWithNoNewReleaseOrAnErrorDoesNotPrepare(_ fails: Bool) async throws {
-        let directory = try UpdateBundle.privateDirectory(in: FileManager.default.temporaryDirectory, prefix: "update-test")
+        let directory = try UpdateBundle.privateDirectory(
+            in: FileManager.default.temporaryDirectory, prefix: "update-test")
         defer { try? FileManager.default.removeItem(at: directory) }
         let bundle = try fixture(in: directory)
-        let cached = UpdateOffer(version: try #require(ReleaseVersion("0.7.0")), notes: "Cached",
+        let cached = UpdateOffer(
+            version: try #require(ReleaseVersion("0.7.0")), notes: "Cached",
             archiveSize: 1, signatureSize: 1)
         let calls = CheckCalls()
-        let controller = UpdateController(bundle: bundle, latest: { _ in
-            if await calls.next() == 1 { return cached }
-            if fails { throw UpdateProblem.request }
-            return nil
-        }, prepare: { _, _, _ in
-            Issue.record("An unconfirmed offer must never download")
-            throw UpdateProblem.download
-        }, scheduleQuit: { _ in Issue.record("An unconfirmed offer must never schedule quit") })
+        let controller = UpdateController(
+            bundle: bundle,
+            latest: { _ in
+                if await calls.next() == 1 { return cached }
+                if fails { throw UpdateProblem.request }
+                return nil
+            },
+            prepare: { _, _, _ in
+                Issue.record("An unconfirmed offer must never download")
+                throw UpdateProblem.download
+            }, scheduleQuit: { _ in Issue.record("An unconfirmed offer must never schedule quit") })
         controller.check(manual: true)
         try await waitFor { !controller.working }
         #expect(controller.offer == cached)
         controller.install()
         try await waitFor { !controller.working }
         #expect(controller.offer == (fails ? cached : nil))
-        #expect(controller.message == (fails ? UpdateProblem.request.localizedDescription : "supermega3000 is up to date."))
+        #expect(
+            controller.message == (fails ? UpdateProblem.request.localizedDescription : "supermega3000 is up to date."))
         #expect(controller.preparationProgress == nil)
         #expect(controller.presentsDetails)
     }
 
     @Test func cancelingDuringRefreshLeavesTheRetryInControl() async throws {
-        let directory = try UpdateBundle.privateDirectory(in: FileManager.default.temporaryDirectory, prefix: "update-test")
+        let directory = try UpdateBundle.privateDirectory(
+            in: FileManager.default.temporaryDirectory, prefix: "update-test")
         defer { try? FileManager.default.removeItem(at: directory) }
         let bundle = try fixture(in: directory)
-        let cached = UpdateOffer(version: try #require(ReleaseVersion("0.7.0")), notes: "Cached",
+        let cached = UpdateOffer(
+            version: try #require(ReleaseVersion("0.7.0")), notes: "Cached",
             archiveSize: 1, signatureSize: 1)
-        let stale = UpdateOffer(version: try #require(ReleaseVersion("0.8.0")), notes: "Canceled",
+        let stale = UpdateOffer(
+            version: try #require(ReleaseVersion("0.8.0")), notes: "Canceled",
             archiveSize: 4, signatureSize: 1)
-        let latest = UpdateOffer(version: try #require(ReleaseVersion("0.9.0")), notes: "Current",
+        let latest = UpdateOffer(
+            version: try #require(ReleaseVersion("0.9.0")), notes: "Current",
             archiveSize: 6, signatureSize: 2)
         let calls = CheckCalls()
         let refreshes = SuspendedRefreshes()
-        let controller = UpdateController(bundle: bundle, latest: { _ in
-            if await calls.next() == 1 { return cached }
-            return await refreshes.wait()
-        }, prepare: { offer, _, _ in
-            #expect(offer == latest)
-            throw UpdateProblem.download
-        })
+        let controller = UpdateController(
+            bundle: bundle,
+            latest: { _ in
+                if await calls.next() == 1 { return cached }
+                return await refreshes.wait()
+            },
+            prepare: { offer, _, _ in
+                #expect(offer == latest)
+                throw UpdateProblem.download
+            })
 
         controller.check(manual: true)
         try await waitFor { !controller.working }
@@ -229,7 +252,8 @@ struct UpdateControllerTests {
     }
 
     @Test func rejectingQuitWhilePreparingInvalidatesOnlyThatRequest() async throws {
-        let directory = try UpdateBundle.privateDirectory(in: FileManager.default.temporaryDirectory, prefix: "update-test")
+        let directory = try UpdateBundle.privateDirectory(
+            in: FileManager.default.temporaryDirectory, prefix: "update-test")
         defer { try? FileManager.default.removeItem(at: directory) }
         let bundle = try fixture(in: directory)
         let version = try #require(ReleaseVersion("0.2.0"))
@@ -238,9 +262,11 @@ struct UpdateControllerTests {
         let identity = UpdateBundle.Identity(device: 0, inode: 0)
         let preparations = SuspendedPreparations()
         let quits = ScheduledQuits()
-        let controller = UpdateController(bundle: bundle, latest: { _ in
-            UpdateOffer(version: version, notes: "", archiveSize: 1, signatureSize: 1)
-        }, prepare: { _, _, progress in await preparations.prepare(progress: progress) },
+        let controller = UpdateController(
+            bundle: bundle,
+            latest: { _ in
+                UpdateOffer(version: version, notes: "", archiveSize: 1, signatureSize: 1)
+            }, prepare: { _, _, progress in await preparations.prepare(progress: progress) },
             scheduleQuit: quits.schedule, requestQuit: quits.request)
         quits.onRequest = { [weak controller] in controller?.quitWillWaitForSave() }
 
@@ -273,7 +299,8 @@ struct UpdateControllerTests {
     }
 
     @Test func staleScheduledQuitCannotConsumeARetry() async throws {
-        let directory = try UpdateBundle.privateDirectory(in: FileManager.default.temporaryDirectory, prefix: "update-test")
+        let directory = try UpdateBundle.privateDirectory(
+            in: FileManager.default.temporaryDirectory, prefix: "update-test")
         defer { try? FileManager.default.removeItem(at: directory) }
         let bundle = try fixture(in: directory)
         let version = try #require(ReleaseVersion("0.2.0"))
@@ -282,9 +309,12 @@ struct UpdateControllerTests {
         let identity = UpdateBundle.Identity(device: 0, inode: 0)
         let preparations = SuspendedPreparations()
         let quits = ScheduledQuits()
-        let controller = UpdateController(bundle: bundle, latest: { _ in
-            UpdateOffer(version: version, notes: "", archiveSize: 1, signatureSize: 1)
-        }, prepare: { _, _, _ in await preparations.prepare() }, scheduleQuit: quits.schedule, requestQuit: quits.request)
+        let controller = UpdateController(
+            bundle: bundle,
+            latest: { _ in
+                UpdateOffer(version: version, notes: "", archiveSize: 1, signatureSize: 1)
+            }, prepare: { _, _, _ in await preparations.prepare() }, scheduleQuit: quits.schedule,
+            requestQuit: quits.request)
         quits.onRequest = { [weak controller] in controller?.quitWillWaitForSave() }
 
         controller.check(manual: false)
@@ -314,15 +344,19 @@ struct UpdateControllerTests {
     }
 
     @Test func ignoredQuitAndFailedHandoffLeaveTheUpdateRetryable() async throws {
-        let directory = try UpdateBundle.privateDirectory(in: FileManager.default.temporaryDirectory, prefix: "update-test")
+        let directory = try UpdateBundle.privateDirectory(
+            in: FileManager.default.temporaryDirectory, prefix: "update-test")
         defer { try? FileManager.default.removeItem(at: directory) }
         let bundle = try fixture(in: directory)
         let version = try #require(ReleaseVersion("0.2.0"))
         let preparations = SuspendedPreparations()
         let quits = ScheduledQuits()
-        let controller = UpdateController(bundle: bundle, latest: { _ in
-            UpdateOffer(version: version, notes: "", archiveSize: 1, signatureSize: 1)
-        }, prepare: { _, _, _ in await preparations.prepare() }, scheduleQuit: quits.schedule, requestQuit: quits.request)
+        let controller = UpdateController(
+            bundle: bundle,
+            latest: { _ in
+                UpdateOffer(version: version, notes: "", archiveSize: 1, signatureSize: 1)
+            }, prepare: { _, _, _ in await preparations.prepare() }, scheduleQuit: quits.schedule,
+            requestQuit: quits.request)
 
         controller.check(manual: true)
         try await waitFor { !controller.working }
@@ -330,7 +364,8 @@ struct UpdateControllerTests {
             let staged = try UpdateBundle.privateDirectory(in: directory, prefix: "candidate")
             controller.install()
             try await waitFor { preparations.count == 1 }
-            preparations.complete(PreparedUpdate(directory: staged, identity: .init(device: 0, inode: 0), version: version))
+            preparations.complete(
+                PreparedUpdate(directory: staged, identity: .init(device: 0, inode: 0), version: version))
             try await waitFor { controller.progress == "Waiting for supermega3000 to quit…" }
             controller.detailsDidDismiss()
             try #require(quits.pending.count == 1)
@@ -350,22 +385,26 @@ struct UpdateControllerTests {
     }
 
     @Test func successfulQuietChecksReplaceOldCheckMessagesAndKeepInstallErrors() async throws {
-        let directory = try UpdateBundle.privateDirectory(in: FileManager.default.temporaryDirectory, prefix: "update-test")
+        let directory = try UpdateBundle.privateDirectory(
+            in: FileManager.default.temporaryDirectory, prefix: "update-test")
         defer { try? FileManager.default.removeItem(at: directory) }
         let bundle = try fixture(in: directory)
         let version = try #require(ReleaseVersion("0.2.0"))
         let offer = UpdateOffer(version: version, notes: "New release", archiveSize: 1, signatureSize: 1)
         let calls = CheckCalls()
-        let controller = UpdateController(bundle: bundle, latest: { _ in
-            await calls.increment()
-            switch await calls.count {
-            case 1, 7: return nil
-            case 3: throw UpdateProblem.request
-            default: return offer
-            }
-        }, prepare: { _, _, _ in throw UpdateProblem.verification }, scheduleQuit: { _ in
-            Issue.record("Failed verification must not schedule a restart")
-        })
+        let controller = UpdateController(
+            bundle: bundle,
+            latest: { _ in
+                await calls.increment()
+                switch await calls.count {
+                case 1, 7: return nil
+                case 3: throw UpdateProblem.request
+                default: return offer
+                }
+            }, prepare: { _, _, _ in throw UpdateProblem.verification },
+            scheduleQuit: { _ in
+                Issue.record("Failed verification must not schedule a restart")
+            })
 
         controller.check(manual: true)
         try await waitFor { !controller.working }
@@ -397,15 +436,18 @@ struct UpdateControllerTests {
     }
 
     @Test func concurrentManualChecksCoalesceAndAQuietFailureStaysQuiet() async throws {
-        let directory = try UpdateBundle.privateDirectory(in: FileManager.default.temporaryDirectory, prefix: "update-test")
+        let directory = try UpdateBundle.privateDirectory(
+            in: FileManager.default.temporaryDirectory, prefix: "update-test")
         defer { try? FileManager.default.removeItem(at: directory) }
         let bundle = try fixture(in: directory)
         let calls = CheckCalls()
-        let controller = UpdateController(bundle: bundle, latest: { _ in
-            await calls.increment()
-            try await Task.sleep(for: .milliseconds(50))
-            throw UpdateProblem.request
-        })
+        let controller = UpdateController(
+            bundle: bundle,
+            latest: { _ in
+                await calls.increment()
+                try await Task.sleep(for: .milliseconds(50))
+                throw UpdateProblem.request
+            })
         controller.check(manual: false)
         try await waitFor { !controller.working }
         #expect(controller.message == nil)
@@ -421,13 +463,16 @@ struct UpdateControllerTests {
 
     @Test(arguments: ["0.1", "0.1.0"])
     func debugBundleMakesNoChecks(version: String) async throws {
-        let directory = try UpdateBundle.privateDirectory(in: FileManager.default.temporaryDirectory, prefix: "update-test")
+        let directory = try UpdateBundle.privateDirectory(
+            in: FileManager.default.temporaryDirectory, prefix: "update-test")
         defer { try? FileManager.default.removeItem(at: directory) }
         let bundle = try fixture(in: directory, release: false, version: version)
-        let controller = UpdateController(bundle: bundle, latest: { _ in
-            Issue.record("Debug builds must not check GitHub")
-            return nil
-        })
+        let controller = UpdateController(
+            bundle: bundle,
+            latest: { _ in
+                Issue.record("Debug builds must not check GitHub")
+                return nil
+            })
         controller.start(arguments: [])
         controller.check(manual: true)
         #expect(!controller.enabled)
@@ -439,7 +484,8 @@ struct UpdateControllerTests {
 
     @Test(arguments: [nil, "  \n"])
     func missingOrBlankVersionShowsDevelopmentBuild(version: String?) throws {
-        let directory = try UpdateBundle.privateDirectory(in: FileManager.default.temporaryDirectory, prefix: "update-test")
+        let directory = try UpdateBundle.privateDirectory(
+            in: FileManager.default.temporaryDirectory, prefix: "update-test")
         defer { try? FileManager.default.removeItem(at: directory) }
         let bundle = try fixture(in: directory, release: false, version: version)
         let controller = UpdateController(bundle: bundle)
@@ -476,7 +522,9 @@ struct UpdateControllerTests {
         private var pending: [Request] = []
         var count: Int { pending.count }
 
-        func prepare(progress: @escaping @Sendable (UpdatePreparationProgress) -> Void = { _ in }) async -> PreparedUpdate {
+        func prepare(progress: @escaping @Sendable (UpdatePreparationProgress) -> Void = { _ in }) async
+            -> PreparedUpdate
+        {
             await withCheckedContinuation { pending.append(Request(continuation: $0, progress: progress)) }
         }
 

@@ -53,10 +53,12 @@ struct ReviewSourceTests {
             let focus = after.focus(method)
             #expect(focus.lines.compactMap(\.new) == [3, 4, 5, 6])
             #expect(after.change(in: method) == 5)
-            #expect(focus.excerpt(IndexSet(integersIn: focus.lines.indices), file: file, includeCode: false)
-                == "Sample.java:3-6 (\(file.afterReference))")
-            #expect(before.display.excerpt(IndexSet(integer: 4), file: file, includeCode: false)
-                == "Sample.java:5 (\(file.beforeReference))")
+            #expect(
+                focus.excerpt(IndexSet(integersIn: focus.lines.indices), file: file, includeCode: false)
+                    == "Sample.java:3-6 (\(file.afterReference))")
+            #expect(
+                before.display.excerpt(IndexSet(integer: 4), file: file, includeCode: false)
+                    == "Sample.java:5 (\(file.beforeReference))")
         }
         try write("later")
         #expect(throws: WorkspaceError.changed) { try reader.source(unstaged, in: snapshot) }
@@ -65,15 +67,20 @@ struct ReviewSourceTests {
 
     @Test func kotlinAndCSharpSupportConstructorsAndNestedFunctions() throws {
         for (path, text, names) in [
-            ("Sample.kt", """
+            (
+                "Sample.kt",
+                """
                 class Sample(val title: String) {
                     constructor() : this("}") {}
                     fun outer() {
                         fun nested() { println("{") }
                     }
                 }
-                """, ["constructor", "constructor", "outer", "nested"]),
-            ("Sample.cs", """
+                """, ["constructor", "constructor", "outer", "nested"]
+            ),
+            (
+                "Sample.cs",
+                """
                 class Sample {
                     Sample() { System.Console.WriteLine("}"); }
                     public void Outer() {
@@ -81,9 +88,11 @@ struct ReviewSourceTests {
                         Nested();
                     }
                 }
-                """, ["Sample", "Outer", "Nested"]),
+                """, ["Sample", "Outer", "Nested"]
+            ),
         ] {
-            let file = ReviewFile(group: .untracked, change: "Added", name: path,
+            let file = ReviewFile(
+                group: .untracked, change: "Added", name: path,
                 after: ReviewBlob(mode: "100644", oid: "test"))
             let source = try ReviewSource(file: file, before: Data(), after: Data(text.utf8), disk: nil)
             #expect(source.before == nil)
@@ -95,7 +104,8 @@ struct ReviewSourceTests {
     }
 
     @Test func kotlinTrailingIncompleteAnnotationReturnsWithoutWaitingAtEOF() throws {
-        let file = ReviewFile(group: .untracked, change: "Added", name: "Broken.kt",
+        let file = ReviewFile(
+            group: .untracked, change: "Added", name: "Broken.kt",
             after: ReviewBlob(mode: "100644", oid: "test"))
         for text in ["class Example\n@Deprecated", "class Example\n@Deprecated(", "class Example\n@Deprecated(note("] {
             let source = try ReviewSource(file: file, before: Data(), after: Data(text.utf8), disk: nil)
@@ -120,7 +130,8 @@ struct ReviewSourceTests {
 
             record User(string Name);
             """
-        let file = ReviewFile(group: .untracked, change: "Added", name: "Sample.cs",
+        let file = ReviewFile(
+            group: .untracked, change: "Added", name: "Sample.cs",
             after: ReviewBlob(mode: "100644", oid: "test"))
         let source = try ReviewSource(file: file, before: Data(), after: Data(text.utf8), disk: nil)
         let after = try #require(source.after)
@@ -131,7 +142,8 @@ struct ReviewSourceTests {
     @Test func cSharpPrimaryConstructorHandlesManyCommentExtras() throws {
         let comments = String(repeating: "/* comment */\n", count: 8_000)
         let text = "class Sample(int value)\n" + comments + "{ int Get() => value; }\n"
-        let file = ReviewFile(group: .untracked, change: "Added", name: "Sample.cs",
+        let file = ReviewFile(
+            group: .untracked, change: "Added", name: "Sample.cs",
             after: ReviewBlob(mode: "100644", oid: "test"))
         let source = try ReviewSource(file: file, before: Data(), after: Data(text.utf8), disk: nil)
         let after = try #require(source.after)
@@ -197,21 +209,25 @@ struct ReviewSourceTests {
         #expect(changed.section(at: diffRow)?.line(at: diffRow)?.sign == "-")
         #expect(controller.browser.diff.id == changed.id && controller.browser.selection == file.id)
         let selection = IndexSet(integersIn: 1...3)
-        #expect(controller.selectionText(selection, in: focused, visit: visit, includeCode: false, source: request)
-            == "Sample.java:2-4 (index)")
+        #expect(
+            controller.selectionText(selection, in: focused, visit: visit, includeCode: false, source: request)
+                == "Sample.java:2-4 (index)")
         #expect(controller.copyLines(selection, in: focused, visit: visit, source: request))
-        #expect(board.string(forType: .string) ==
-            "Sample.java:2-4 (index)\n```\n  void example() {\n    before();\n  }\n```")
+        #expect(
+            board.string(forType: .string)
+                == "Sample.java:2-4 (index)\n```\n  void example() {\n    before();\n  }\n```")
 
         try Data("Unrelated edit\n".utf8).write(to: repository.url.appendingPathComponent("Unrelated.txt"))
         await controller.refresh(visit: visit)
         #expect(controller.sourceRequest == request)
-        #expect(controller.selectionText(selection, in: focused, visit: visit, includeCode: false, source: request)
-            == "Sample.java:2-4 (index)")
+        #expect(
+            controller.selectionText(selection, in: focused, visit: visit, includeCode: false, source: request)
+                == "Sample.java:2-4 (index)")
 
         try Data("class Sample {}\n".utf8).write(to: path)
         await controller.refresh(visit: visit)
-        #expect(controller.selectionText(selection, in: focused, visit: visit, includeCode: false, source: request) == nil)
+        #expect(
+            controller.selectionText(selection, in: focused, visit: visit, includeCode: false, source: request) == nil)
         #expect(!controller.copyLines(selection, in: focused, visit: visit, source: request))
     }
 
@@ -227,12 +243,14 @@ struct ReviewSourceTests {
         let position = ReviewPosition()
         let navigation = UUID()
         func document(mode: UUID? = nil) -> ReviewCodeTable {
-            ReviewCodeTable(controller: controller, diff: controller.browser.diff, navigation: navigation,
+            ReviewCodeTable(
+                controller: controller, diff: controller.browser.diff, navigation: navigation,
                 modeNavigation: mode, landing: mode != nil && controller.browser.selection == first.id ? 150 : nil,
                 position: position, width: 500, wrap: false, copy: { _ in }, ask: nil)
         }
         let host = NSHostingView(rootView: document())
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 400),
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 500, height: 400),
             styleMask: [.titled], backing: .buffered, defer: true)
         window.contentView = host
         defer { window.contentView = nil }
@@ -263,7 +281,8 @@ struct ReviewSourceTests {
 
     @Test func unsupportedOrIncompleteSyntaxPreservesSourceAndUnsafeContentIsRejected() throws {
         for (name, text) in [("sample.swift", "func a() {}"), ("Broken.java", "class Broken { void incomplete(")] {
-            let file = ReviewFile(group: .untracked, change: "Added", name: name,
+            let file = ReviewFile(
+                group: .untracked, change: "Added", name: name,
                 after: ReviewBlob(mode: "100644", oid: "test"))
             let source = try ReviewSource(file: file, before: Data(), after: Data(text.utf8), disk: nil)
             #expect(source.after?.methodProblem != nil)
@@ -273,7 +292,8 @@ struct ReviewSourceTests {
                 try ReviewSource(file: file, before: Data(), after: Data([0]), disk: nil)
             }
             #expect(throws: ReviewPatch.tooLarge) {
-                try ReviewSource(file: file, before: Data(), after: Data(repeating: 32, count: 16 * 1024 + 1), disk: nil)
+                try ReviewSource(
+                    file: file, before: Data(), after: Data(repeating: 32, count: 16 * 1024 + 1), disk: nil)
             }
         }
     }

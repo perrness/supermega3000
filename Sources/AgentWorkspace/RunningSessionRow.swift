@@ -15,7 +15,9 @@ struct RunningSessionRow<Actions: View>: View {
     let session: WorkspaceSession
     let reading: AgentReading
     let reportingTab: TerminalTab?
-    private var labels: RunningSessionLabel { RunningSessionLabel(session: session, reportingTab: reportingTab, issueKey: issueKey) }
+    private var labels: RunningSessionLabel {
+        RunningSessionLabel(session: session, reportingTab: reportingTab, issueKey: issueKey)
+    }
     private var program: Program { labels.program }
     let folder: String
     let issueKey: String?
@@ -154,8 +156,10 @@ struct RunningSessionRow<Actions: View>: View {
             }
             .accessibilityElement(children: .combine)
             .accessibilityValue(attachedHere ? "Attached here" : (connection == nil ? "Detached" : ""))
-            if let sessionActivity, !sessionActivity.specialists.isEmpty || !sessionActivity.apps.isEmpty
-                || !sessionActivity.reviewLocations.isEmpty {
+            if let sessionActivity,
+                !sessionActivity.specialists.isEmpty || !sessionActivity.apps.isEmpty
+                    || !sessionActivity.reviewLocations.isEmpty
+            {
                 SessionActivityButton(session: session, activity: sessionActivity)
             }
         }
@@ -167,8 +171,10 @@ struct RunningSessionRow<Actions: View>: View {
             if working {
                 card.fill(palette.spectrum.opacity(0.12))
             } else {
-                card.fill(LinearGradient(colors: [tint.opacity(0.10), .clear],
-                    startPoint: .leading, endPoint: .trailing))
+                card.fill(
+                    LinearGradient(
+                        colors: [tint.opacity(0.10), .clear],
+                        startPoint: .leading, endPoint: .trailing))
             }
         }
         .overlay {
@@ -197,7 +203,6 @@ struct RunningSessionRow<Actions: View>: View {
         .padding(.vertical, 2)
     }
 }
-
 
 struct SessionNameEditor: View {
     let session: WorkspaceSession

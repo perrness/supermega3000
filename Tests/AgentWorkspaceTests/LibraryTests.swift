@@ -26,9 +26,11 @@ private struct LibraryFixture {
 
     func recordedCheckout(_ url: URL? = nil) throws -> LibraryCheckout {
         let path = url ?? checkout
-        try FileManager.default.createDirectory(at: path.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: path.appendingPathComponent(".git"), withIntermediateDirectories: true)
         let repository = try LocalRepository(path: path.path)
-        return LibraryCheckout(ReviewCheckout(task: WorkspaceTask(repository: repository), repository: repository, managed: nil))
+        return LibraryCheckout(
+            ReviewCheckout(task: WorkspaceTask(repository: repository), repository: repository, managed: nil))
     }
 
     func cleanup() { try? FileManager.default.removeItem(at: root) }
@@ -51,9 +53,10 @@ struct LibraryTests {
         #expect(example.copy(to: pasteboard))
         let copied = try #require(pasteboard.string(forType: .string))
         #expect(copied == example.text)
-        #expect(try JSONDecoder().decode([String].self, from: Data(copied.utf8)) == [
-            "make", "test", "TEST_OPTIONS=--no-parallel --force-resolved-versions"
-        ])
+        #expect(
+            try JSONDecoder().decode([String].self, from: Data(copied.utf8)) == [
+                "make", "test", "TEST_OPTIONS=--no-parallel --force-resolved-versions",
+            ])
     }
 
     @Test @MainActor func cheatSheetCriteriaExampleParsesAsTwoRequirements() throws {
@@ -129,7 +132,8 @@ struct LibraryTests {
 
     @Test @MainActor func nativeLibraryTableKeepsSanitizedStylesAndRaggedCells() throws {
         _ = NSApplication.shared
-        let blocks = IssueBlock.markdown("""
+        let blocks = IssueBlock.markdown(
+            """
             | Heading | Column |
             | --- | --- |
             | \\*literal\\* *Italic* `code` ~~old~~ [Docs](https://example.com) [local](file:///tmp/example) | End |
@@ -187,10 +191,12 @@ struct LibraryTests {
         ] {
             _ = try fixture.write(path)
         }
-        let catalog = LibraryCatalog(home: fixture.home.path, environment: [
-            "CODEX_HOME": fixture.root.appendingPathComponent("alt-codex").path,
-            "COPILOT_HOME": fixture.root.appendingPathComponent("alt-copilot").path,
-        ])
+        let catalog = LibraryCatalog(
+            home: fixture.home.path,
+            environment: [
+                "CODEX_HOME": fixture.root.appendingPathComponent("alt-codex").path,
+                "COPILOT_HOME": fixture.root.appendingPathComponent("alt-copilot").path,
+            ])
         let checkout = try fixture.recordedCheckout()
         let result = catalog.scan(checkout: checkout)
         #expect(result.warnings.isEmpty)
@@ -205,8 +211,9 @@ struct LibraryTests {
         #expect(!process.matches("checkout"))
         #expect(result.entries.first { $0.title == "code" }?.isTOML == true)
         #expect(catalog.scan(checkout: nil).entries.allSatisfy { $0.id.scope == .personal })
-        #expect(LibraryCatalog(home: fixture.home.path, environment: ["CODEX_HOME": "alt-codex"])
-            .scan(checkout: nil).entries.contains { $0.title == "old" })
+        #expect(
+            LibraryCatalog(home: fixture.home.path, environment: ["CODEX_HOME": "alt-codex"])
+                .scan(checkout: nil).entries.contains { $0.title == "old" })
     }
 
     @Test func onlyFollowsPersonalInstallationLinksAndChecksTheirTargetsAgain() throws {
@@ -230,9 +237,11 @@ struct LibraryTests {
 
         let checkout = try fixture.recordedCheckout()
         let result = fixture.catalog.scan(checkout: checkout)
-        #expect(Set(result.entries.map(\.relativePath)) == [
-            ".agents/skills/build/SKILL.md", ".agents/skills/build/guide.md", "agents/reviewer.agent.md", "plans/local.md",
-        ])
+        #expect(
+            Set(result.entries.map(\.relativePath)) == [
+                ".agents/skills/build/SKILL.md", ".agents/skills/build/guide.md", "agents/reviewer.agent.md",
+                "plans/local.md",
+            ])
         let build = try #require(result.entries.first { $0.title == "build" })
         let reviewer = try #require(result.entries.first { $0.title == "reviewer" })
         #expect(build.sourcePath == skill.path)
@@ -255,53 +264,65 @@ struct LibraryTests {
     @Test func readsTopLevelSkillMetadataAndReportsClientOverlapAndMissingDefinitions() throws {
         let fixture = LibraryFixture()
         defer { fixture.cleanup() }
-        _ = try fixture.write("home/.agents/skills/install-name/SKILL.md", text: """
-            ---
-            name: 'shared-plan' # personal command
-            description: >- # summary
-              Prepare a plan with #evidence
-              from a review.
-            metadata:
-              name: ignored
-              description: ignored
-            ---
-            # Instructions
-            """)
-        _ = try fixture.write("project/.codex/skills/project-name/SKILL.md", text: #"""
-            ---
-            name: "shared-plan" # project command
-            description: "Plan changes with \"#context\"." # summary
-            ---
-            """#)
+        _ = try fixture.write(
+            "home/.agents/skills/install-name/SKILL.md",
+            text: """
+                ---
+                name: 'shared-plan' # personal command
+                description: >- # summary
+                  Prepare a plan with #evidence
+                  from a review.
+                metadata:
+                  name: ignored
+                  description: ignored
+                ---
+                # Instructions
+                """)
+        _ = try fixture.write(
+            "project/.codex/skills/project-name/SKILL.md",
+            text: #"""
+                ---
+                name: "shared-plan" # project command
+                description: "Plan changes with \"#context\"." # summary
+                ---
+                """#)
         _ = try fixture.write("project/.github/skills/codex-only/SKILL.md")
-        _ = try fixture.write("project/.codex/skills/codex-only/SKILL.md", text: """
-            ---
-            description: 'Keep ''#tracking'' references.' # summary
-            ---
-            """)
-        _ = try fixture.write("project/.codex/skills/plain-hash/SKILL.md", text: """
-            ---
-            description: Record issue#42 here. # summary
-            ---
-            """)
+        _ = try fixture.write(
+            "project/.codex/skills/codex-only/SKILL.md",
+            text: """
+                ---
+                description: 'Keep ''#tracking'' references.' # summary
+                ---
+                """)
+        _ = try fixture.write(
+            "project/.codex/skills/plain-hash/SKILL.md",
+            text: """
+                ---
+                description: Record issue#42 here. # summary
+                ---
+                """)
         _ = try fixture.write("project/.agents/skills/no-definition/references/example.md")
-        _ = try fixture.write("project/.agents/skills/nested-only/SKILL.md", text: """
-            ---
-            details:
-              name: nested
-              description: Hidden
-            ---
-            """)
+        _ = try fixture.write(
+            "project/.agents/skills/nested-only/SKILL.md",
+            text: """
+                ---
+                details:
+                  name: nested
+                  description: Hidden
+                ---
+                """)
         let checkout = try fixture.recordedCheckout()
         let snapshot = fixture.catalog.scan(checkout: checkout)
         let personal = try #require(snapshot.entries.first { $0.id.scope == .personal })
-        let project = try #require(snapshot.entries.first { $0.id.scope == .checkout(checkout) && $0.title == "shared-plan" })
+        let project = try #require(
+            snapshot.entries.first { $0.id.scope == .checkout(checkout) && $0.title == "shared-plan" })
         #expect(personal.title == "shared-plan")
         #expect(personal.skillDescription == "Prepare a plan with #evidence from a review.")
         #expect(personal.matches("prepare review"))
         #expect(project.skillDescription == "Plan changes with \"#context\".")
-        #expect(snapshot.entries.first { $0.provider == .codex && $0.title == "codex-only" }?.skillDescription
-            == "Keep '#tracking' references.")
+        #expect(
+            snapshot.entries.first { $0.provider == .codex && $0.title == "codex-only" }?.skillDescription
+                == "Keep '#tracking' references.")
         #expect(snapshot.entries.first { $0.title == "plain-hash" }?.skillDescription == "Record issue#42 here.")
         #expect(snapshot.collisions[personal.id] == [.codex])
         #expect(snapshot.collisions[project.id] == [.codex])
@@ -327,9 +348,12 @@ struct LibraryTests {
         let library = LibraryCatalog(home: git.root.path, environment: [:])
         let install = git.root.appendingPathComponent(".agents/skills/personal/SKILL.md")
         let relative = ".agents/skills/project/SKILL.md"
-        for url in [install, git.repository.appendingPathComponent(relative),
-            linked.appendingPathComponent(relative), clone.appendingPathComponent(relative)] {
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        for url in [
+            install, git.repository.appendingPathComponent(relative),
+            linked.appendingPathComponent(relative), clone.appendingPathComponent(relative),
+        ] {
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data("# Original".utf8).write(to: url)
         }
         let entries = library.scan(checkout: mainCheckout).entries
@@ -443,7 +467,8 @@ struct LibraryTests {
         let checkout = LibraryCheckout(try #require(context.checkout))
         let note = tree.url.appendingPathComponent(".agent/plan.md")
         let pointer = tree.url.appendingPathComponent(".git")
-        try FileManager.default.createDirectory(at: note.deletingLastPathComponent(), withIntermediateDirectories: false)
+        try FileManager.default.createDirectory(
+            at: note.deletingLastPathComponent(), withIntermediateDirectories: false)
         try Data("# Original".utf8).write(to: note)
         let catalog = LibraryCatalog(home: git.root.path, environment: [:])
         let entry = try #require(catalog.scan(checkout: checkout).entries.first)
@@ -568,16 +593,22 @@ struct LibraryTests {
         #expect(Set(entries.map(\.title)) == ["tools", "local", "shared"])
         #expect(entries.filter { $0.title == "local" }.count == 2)
         #expect(entries.filter { $0.id.scope == .personal }.map(\.title) == ["tools"])
-        #expect(LibraryCatalog(home: fixture.checkout.path, environment: environment).scan(checkout: checkout)
-            .entries.allSatisfy { $0.id.scope == .checkout(checkout) })
-        #expect(LibraryCatalog(home: fixture.home.path,
-            environment: ["CODEX_HOME": fixture.root.appendingPathComponent("project-other/.codex").path])
+        #expect(
+            LibraryCatalog(home: fixture.checkout.path, environment: environment).scan(checkout: checkout)
+                .entries.allSatisfy { $0.id.scope == .checkout(checkout) })
+        #expect(
+            LibraryCatalog(
+                home: fixture.home.path,
+                environment: ["CODEX_HOME": fixture.root.appendingPathComponent("project-other/.codex").path]
+            )
             .scan(checkout: checkout).entries.contains { $0.title == "personal" && $0.id.scope == .personal })
 
         let volumeAlias = "/System/Volumes/Data" + fixture.checkout.path
-        let aliasedCatalog = LibraryCatalog(home: fixture.home.path, environment: [
-            "CODEX_HOME": volumeAlias + "/.codex", "COPILOT_HOME": volumeAlias + "/.copilot",
-        ])
+        let aliasedCatalog = LibraryCatalog(
+            home: fixture.home.path,
+            environment: [
+                "CODEX_HOME": volumeAlias + "/.codex", "COPILOT_HOME": volumeAlias + "/.copilot",
+            ])
         if FileManager.default.fileExists(atPath: volumeAlias) {
             #expect(aliasedCatalog.scan(checkout: checkout).entries == entries)
         }
@@ -738,8 +769,10 @@ struct LibraryTests {
             #expect(browser.profile == profile)
         }
 
-        for url in [git.repository.appendingPathComponent(".git/HEAD"),
-            URL(fileURLWithPath: admin).appendingPathComponent("HEAD")] {
+        for url in [
+            git.repository.appendingPathComponent(".git/HEAD"),
+            URL(fileURLWithPath: admin).appendingPathComponent("HEAD"),
+        ] {
             let head = try Data(contentsOf: url)
             try FileManager.default.removeItem(at: url)
             #expect(throws: WorkflowError.self) { try LibraryCatalog.trustedSource(at: linked) }

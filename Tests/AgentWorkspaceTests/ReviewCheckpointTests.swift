@@ -99,7 +99,9 @@ struct ReviewCheckpointTests {
         try FileManager.default.copyItem(at: fixture.repository, to: clone)
         let duplicate = controller(fixture)
         try await openBranch(duplicate, context(clone))
-        #expect(duplicate.snapshot?.branch?.mergeBase == base && duplicate.snapshot?.target.head == reopened.snapshot?.target.head)
+        #expect(
+            duplicate.snapshot?.branch?.mergeBase == base
+                && duplicate.snapshot?.target.head == reopened.snapshot?.target.head)
         #expect(duplicate.browser.viewed.isEmpty && duplicate.browser.changedSinceViewed.isEmpty)
 
         try fixture.git("branch", "-f", "main", "HEAD~1")

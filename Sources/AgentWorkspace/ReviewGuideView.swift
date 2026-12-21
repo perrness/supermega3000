@@ -65,29 +65,38 @@ struct ReviewGuideView: View {
                     if let receipt { Text(receipt).foregroundStyle(.secondary) }
                     if let guide = controller.guide {
                         let fresh = guide.request.scope == current
-                        Label(fresh ? "Current for this task and comparison" : "Stale guide. Regenerate for the current task and comparison.",
-                            systemImage: fresh ? "checkmark.circle" : "exclamationmark.triangle")
-                            .foregroundStyle(fresh ? Color.secondary : Color.orange)
+                        Label(
+                            fresh
+                                ? "Current for this task and comparison"
+                                : "Stale guide. Regenerate for the current task and comparison.",
+                            systemImage: fresh ? "checkmark.circle" : "exclamationmark.triangle"
+                        )
+                        .foregroundStyle(fresh ? Color.secondary : Color.orange)
                         guideContent(guide, fresh: fresh)
                     } else {
-                        Text(request == nil
-                            ? "Request a human reading guide for the current task and changes. Import the agent’s JSON response here."
-                            : request.map(controller.isCurrentGuideRequest) == true
-                                ? "Waiting for a guide. Paste the agent’s JSON response using Import Guide."
-                                : "The task, issue criteria or comparison changed. Regenerate the guide.")
-                            .foregroundStyle(.secondary)
+                        Text(
+                            request == nil
+                                ? "Request a human reading guide for the current task and changes. Import the agent’s JSON response here."
+                                : request.map(controller.isCurrentGuideRequest) == true
+                                    ? "Waiting for a guide. Paste the agent’s JSON response using Import Guide."
+                                    : "The task, issue criteria or comparison changed. Regenerate the guide."
+                        )
+                        .foregroundStyle(.secondary)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(16)
             }
         }
-        .task(id: scenePhase == .active && controller.guide.map({ controller.isCurrentRequirementsMapping($0.request) }) == true
-            ? controller.guide?.request.id : nil)
-        {
+        .task(
+            id: scenePhase == .active
+                && controller.guide.map({ controller.isCurrentRequirementsMapping($0.request) }) == true
+                ? controller.guide?.request.id : nil
+        ) {
             requirementInputs = nil
             guard scenePhase == .active, let request = controller.guide?.request, request.requirements != nil,
-                controller.isCurrentRequirementsMapping(request) else { return }
+                controller.isCurrentRequirementsMapping(request)
+            else { return }
             while !Task.isCancelled {
                 let inputs = await controller.readRequirementInputs(request: request.id)
                 guard !Task.isCancelled else { return }
@@ -124,7 +133,8 @@ struct ReviewGuideView: View {
     }
 
     private func prompt(_ draft: ReviewGuideDraft) -> some View {
-        ReviewPromptEditor(title: "Request Guided Review", text: draft.request.prompt, chat: draft.chat,
+        ReviewPromptEditor(
+            title: "Request Guided Review", text: draft.request.prompt, chat: draft.chat,
             isCurrent: { draft.isCurrent(in: controller) }, contentError: draft.request.promptContentError
         ) { text in
             pending = Outgoing(text: text, draft: draft)
@@ -158,13 +168,17 @@ struct ReviewGuideView: View {
         passage("After", guide.result.after)
         items("Reported evidence", guide.result.evidence)
         items("AI hypotheses", guide.result.hypotheses)
-        ReviewGuideComplexityView(controller: controller, guide: guide, fresh: fresh,
-            showChange: showChange, showAnchor: { showAnchor($0, nil) })
-            .id(guide.request.id)
+        ReviewGuideComplexityView(
+            controller: controller, guide: guide, fresh: fresh,
+            showChange: showChange, showAnchor: { showAnchor($0, nil) }
+        )
+        .id(guide.request.id)
         if let flows = guide.result.flows, !flows.isEmpty {
             Text("Execution flows").font(.headline)
-            Text("The guide infers node classifications and edges from source. Dynamic and unknown edges need verification.")
-                .foregroundStyle(.secondary)
+            Text(
+                "The guide infers node classifications and edges from source. Dynamic and unknown edges need verification."
+            )
+            .foregroundStyle(.secondary)
             ForEach(Array(flows.enumerated()), id: \.offset) { _, flow in
                 flowContent(flow, guide: guide, fresh: fresh)
             }
@@ -172,8 +186,14 @@ struct ReviewGuideView: View {
         ForEach(Array(guide.groups.enumerated()), id: \.offset) { _, entry in
             VStack(alignment: .leading, spacing: 6) {
                 if let first = entry.changes.first, fresh {
-                    Button { showChange(first.id) } label: {
-                        Label { Text(verbatim: entry.group.title) } icon: { Image(systemName: "arrow.right") }
+                    Button {
+                        showChange(first.id)
+                    } label: {
+                        Label {
+                            Text(verbatim: entry.group.title)
+                        } icon: {
+                            Image(systemName: "arrow.right")
+                        }
                     }.buttonStyle(.link).font(.headline)
                 } else {
                     Text(verbatim: entry.group.title).font(.headline)
@@ -187,10 +207,17 @@ struct ReviewGuideView: View {
                     changeRow(change, fresh: fresh)
                 }
                 ForEach(Array(entry.anchors.enumerated()), id: \.offset) { _, anchor in
-                    let label = "\(anchor.label) · \(anchor.change) · \(anchor.side.rawValue) \(anchor.start)–\(anchor.end)"
+                    let label =
+                        "\(anchor.label) · \(anchor.change) · \(anchor.side.rawValue) \(anchor.start)–\(anchor.end)"
                     if fresh && guide.isNavigable(anchor, in: entry) {
-                        Button { showAnchor(anchor, nil) } label: {
-                            Label { Text(verbatim: label) } icon: { Image(systemName: "scope") }
+                        Button {
+                            showAnchor(anchor, nil)
+                        } label: {
+                            Label {
+                                Text(verbatim: label)
+                            } icon: {
+                                Image(systemName: "scope")
+                            }
                         }.buttonStyle(.link)
                     } else {
                         Text(verbatim: label + (fresh ? " · Anchor unavailable" : " · Stale anchor"))
@@ -224,7 +251,8 @@ struct ReviewGuideView: View {
         let current = controller.isCurrentRequirementsMapping(guide.request)
         Text("Requirements evidence").font(.headline)
         if !current {
-            let label = controller.hasCurrentRequirements(guide.request)
+            let label =
+                controller.hasCurrentRequirements(guide.request)
                 ? "Stale mapping. Regenerate for the current comparison."
                 : "Loaded issue criteria changed or are unavailable. Regenerate the mapping."
             Label(label, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
@@ -240,7 +268,8 @@ struct ReviewGuideView: View {
                 requirementLinks("Implementation", entry.implementation, entry: entry, guide: guide, current: current)
                 requirementLinks("Test source", entry.tests, entry: entry, guide: guide, current: current)
                 if let verification {
-                    ReviewRequirementEvidenceView(controller: controller, verification: verification, chat: evidenceChat,
+                    ReviewRequirementEvidenceView(
+                        controller: controller, verification: verification, chat: evidenceChat,
                         guide: guide, entry: entry, current: current && scenePhase == .active,
                         inputs: requirementInputs.flatMap { $0.0 == guide.request.id ? $0.1 : nil })
                 }
@@ -263,7 +292,9 @@ struct ReviewGuideView: View {
         }
     }
 
-    private func decide(_ decision: ReviewRequirements.Decision?, entry: ReviewGuide.RequirementEntry, guide: ReviewGuide) {
+    private func decide(
+        _ decision: ReviewRequirements.Decision?, entry: ReviewGuide.RequirementEntry, guide: ReviewGuide
+    ) {
         controller.decideRequirement(decision, criterion: entry.id, request: guide.request.id)
     }
 
@@ -281,11 +312,16 @@ struct ReviewGuideView: View {
                 Button {
                     switch anchor {
                     case .change(let location): showAnchor(location, entry.id)
-                    case .tracked(let location): sheet = .source(location, request: guide.request.id, criterion: entry.id)
+                    case .tracked(let location):
+                        sheet = .source(location, request: guide.request.id, criterion: entry.id)
                     }
                 } label: {
-                    Label { Text(verbatim: label) } icon: { Image(systemName: "scope") }
-                        .multilineTextAlignment(.leading)
+                    Label {
+                        Text(verbatim: label)
+                    } icon: {
+                        Image(systemName: "scope")
+                    }
+                    .multilineTextAlignment(.leading)
                 }.buttonStyle(.link)
             } else {
                 Text(verbatim: label + (current ? " · Source unavailable" : " · Stale source"))
@@ -304,11 +340,16 @@ struct ReviewGuideView: View {
                         Button {
                             switch anchor {
                             case .change(let location): showAnchor(location, nil)
-                            case .tracked(let location): sheet = .source(location, request: guide.request.id, criterion: nil)
+                            case .tracked(let location):
+                                sheet = .source(location, request: guide.request.id, criterion: nil)
                             }
                         } label: {
-                            Label { Text(verbatim: prefix) } icon: { Image(systemName: "scope") }
-                                .multilineTextAlignment(.leading)
+                            Label {
+                                Text(verbatim: prefix)
+                            } icon: {
+                                Image(systemName: "scope")
+                            }
+                            .multilineTextAlignment(.leading)
                         }.buttonStyle(.link)
                     } else {
                         Text(verbatim: prefix + (fresh ? " · Source unavailable" : " · Stale source"))
@@ -319,8 +360,10 @@ struct ReviewGuideView: View {
                     }
                     ForEach(Array(flow.edges.enumerated()), id: \.offset) { _, edge in
                         if edge.from == index + 1 {
-                            let destination = edge.to.map { "Step \($0)" } ?? (edge.kind == .external
-                                ? "External boundary" : "Unresolved destination")
+                            let destination =
+                                edge.to.map { "Step \($0)" }
+                                ?? (edge.kind == .external
+                                    ? "External boundary" : "Unresolved destination")
                             Text(verbatim: "\(edge.kind.rawValue.capitalized) → \(destination) · \(edge.label)")
                                 .font(.callout).padding(.leading, 12)
                         }
@@ -340,9 +383,11 @@ struct ReviewGuideView: View {
             let path = before ? change.oldName ?? change.name : change.name
             let blob = before ? change.before : change.after
             let reference = blob.map { " · Blob \($0.oid.prefix(12))" } ?? ""
-            return "\(ReviewFile.display(change.root)) · \(ReviewFile.display(path)) · \(change.key.group.rawValue) · \(location.side.rawValue) \(location.start)–\(location.end)\(reference)"
+            return
+                "\(ReviewFile.display(change.root)) · \(ReviewFile.display(path)) · \(change.key.group.rawValue) · \(location.side.rawValue) \(location.start)–\(location.end)\(reference)"
         case .tracked(let location):
-            return "\(ReviewFile.display(location.checkout)) · \(ReviewFile.display(location.path)) · Commit \(location.revision.prefix(12)) · \(location.start)–\(location.end)"
+            return
+                "\(ReviewFile.display(location.checkout)) · \(ReviewFile.display(location.path)) · Commit \(location.revision.prefix(12)) · \(location.start)–\(location.end)"
         }
     }
 
@@ -370,7 +415,11 @@ struct ReviewGuideView: View {
         let location = "\(ReviewFile.display(change.root)) · \(change.key.group.rawValue)"
         return VStack(alignment: .leading, spacing: 2) {
             if fresh {
-                Button { showChange(change.id) } label: { Text(verbatim: change.label) }.buttonStyle(.link)
+                Button {
+                    showChange(change.id)
+                } label: {
+                    Text(verbatim: change.label)
+                }.buttonStyle(.link)
             } else {
                 Text(verbatim: change.label)
             }
@@ -424,10 +473,17 @@ private struct ReviewGuideComplexityView: View {
                             Text(verbatim: item.observation).textSelection(.enabled)
                             Text(verbatim: item.impact).foregroundStyle(.secondary).textSelection(.enabled)
                             ForEach(Array(item.anchors.enumerated()), id: \.offset) { _, anchor in
-                                let label = "\(anchor.label) · \(anchor.change) · \(anchor.side.rawValue) \(anchor.start)–\(anchor.end)"
+                                let label =
+                                    "\(anchor.label) · \(anchor.change) · \(anchor.side.rawValue) \(anchor.start)–\(anchor.end)"
                                 if fresh && guide.complexitySources.contains(anchor) {
-                                    Button { showAnchor(anchor) } label: {
-                                        Label { Text(verbatim: label) } icon: { Image(systemName: "scope") }
+                                    Button {
+                                        showAnchor(anchor)
+                                    } label: {
+                                        Label {
+                                            Text(verbatim: label)
+                                        } icon: {
+                                            Image(systemName: "scope")
+                                        }
                                     }.buttonStyle(.link)
                                 } else {
                                     Text(verbatim: label + (fresh ? " · Source unavailable" : " · Stale source"))
@@ -462,7 +518,9 @@ private struct ReviewGuideComplexityView: View {
                 ForEach(checkout.groups) { group in
                     VStack(alignment: .leading, spacing: 4) {
                         Text(group.id.rawValue).font(.subheadline)
-                        if group.linesUnavailable > 0 && group.linesUnavailable == group.declarationsAnalyzed + group.declarationsUnavailable {
+                        if group.linesUnavailable > 0
+                            && group.linesUnavailable == group.declarationsAnalyzed + group.declarationsUnavailable
+                        {
                             Text("Line totals unavailable").foregroundStyle(.secondary)
                         } else {
                             HStack {
@@ -479,20 +537,26 @@ private struct ReviewGuideComplexityView: View {
                             ForEach(ReviewComplexity.Kind.allCases, id: \.self) { kind in
                                 HStack {
                                     Text(kind.rawValue)
-                                    ReviewLineCounts(stats: .init(added: group.added[kind, default: 0],
-                                        removed: group.removed[kind, default: 0]))
+                                    ReviewLineCounts(
+                                        stats: .init(
+                                            added: group.added[kind, default: 0],
+                                            removed: group.removed[kind, default: 0]))
                                 }
                             }
                         }
                         if group.declarationsUnavailable > 0 {
-                            Text("Syntax unavailable for \(group.declarationsUnavailable) files (unsupported, unverified or beyond analysis limits).")
-                                .foregroundStyle(.secondary)
+                            Text(
+                                "Syntax unavailable for \(group.declarationsUnavailable) files (unsupported, unverified or beyond analysis limits)."
+                            )
+                            .foregroundStyle(.secondary)
                         }
                         if !group.manifests.isEmpty {
                             Text("Dependency manifests").font(.subheadline)
                             ForEach(group.manifests, id: \.self) { key in
                                 if let change = changes[checkout.id]?[key] {
-                                    Button { showChange(change.id) } label: {
+                                    Button {
+                                        showChange(change.id)
+                                    } label: {
                                         Text(verbatim: change.label)
                                     }.buttonStyle(.link)
                                 }
@@ -520,7 +584,8 @@ private struct ReviewManualRequirements: View {
             TextEditor(text: $text)
                 .accessibilityLabel("Requirements")
                 .frame(minHeight: 180).border(.quaternary)
-            if input?.omitted == true || (input == nil && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+            if input?.omitted == true || (input == nil && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            {
                 Text("Use up to 24 shorter criteria to fit the guide prompt.").foregroundStyle(.orange)
             }
             HStack {
@@ -562,20 +627,26 @@ private struct ReviewGuideSourceView: View {
                 Text(verbatim: problem).foregroundStyle(.secondary)
             } else {
                 GeometryReader { space in
-                    ReviewCodeTable(controller: controller, diff: diff, navigation: request, landing: landing,
-                        position: position, width: space.size.width, wrap: true, copy: { rows in
-                            _ = controller.copyTrackedGuideLines(rows, in: diff, anchor: anchor, request: request, criterion: criterion)
-                        }, ask: nil)
-                        .overlay { if diff.sections.isEmpty { ProgressView("Verifying source…") } }
+                    ReviewCodeTable(
+                        controller: controller, diff: diff, navigation: request, landing: landing,
+                        position: position, width: space.size.width, wrap: true,
+                        copy: { rows in
+                            _ = controller.copyTrackedGuideLines(
+                                rows, in: diff, anchor: anchor, request: request, criterion: criterion)
+                        }, ask: nil
+                    )
+                    .overlay { if diff.sections.isEmpty { ProgressView("Verifying source…") } }
                 }
             }
         }
         .padding(16)
         .frame(minWidth: 500, idealWidth: 720, minHeight: 320, idealHeight: 480)
         .task {
-            do { diff = try await controller.trackedGuideSource(anchor, request: request, criterion: criterion) }
-            catch is CancellationError {}
-            catch { problem = (error as? WorkspaceError)?.message ?? "Source could not be verified." }
+            do {
+                diff = try await controller.trackedGuideSource(anchor, request: request, criterion: criterion)
+            } catch is CancellationError {} catch {
+                problem = (error as? WorkspaceError)?.message ?? "Source could not be verified."
+            }
         }
     }
 

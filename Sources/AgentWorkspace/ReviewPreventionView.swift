@@ -31,8 +31,10 @@ struct ReviewPreventionView: View {
                     Text(verbatim: "\(skill.entry.title) · \(skill.entry.source) · \(skill.provider?.title ?? "")")
                         .foregroundStyle(.secondary)
                 } else {
-                    Text("A unique correct skill is unavailable for this client. Check Library for a single compatible installation, or copy the plain-language request.")
-                        .foregroundStyle(.secondary)
+                    Text(
+                        "A unique correct skill is unavailable for this client. Check Library for a single compatible installation, or copy the plain-language request."
+                    )
+                    .foregroundStyle(.secondary)
                 }
                 if writes {
                     TextField("Selected safeguard (required)", text: $implementation.safeguard)
@@ -75,14 +77,16 @@ struct ReviewPreventionView: View {
                 return nil
             },
             compose: { additional in
-                draft.request.render(behavior: inputs, implementation: writes ? implementation : nil,
+                draft.request.render(
+                    behavior: inputs, implementation: writes ? implementation : nil,
                     additional: additional, skill: skill)
             },
             showsComposedPrompt: true,
             insert: { text in
                 guard let skill else { return }
                 insert(skill, inputs, writes ? implementation : nil, text)
-            }, copy: { text in
+            },
+            copy: { text in
                 copy(inputs, writes ? implementation : nil, text)
             })
     }
@@ -111,24 +115,31 @@ struct ReviewPreventionEvidenceView: View {
                     }
                     Text("Subsequent Verification").font(.subheadline.bold())
                     if let run {
-                        Text("Latest run in this task and checkout since the example was retained. Check its commands and cases against the example.")
-                            .foregroundStyle(.secondary)
+                        Text(
+                            "Latest run in this task and checkout since the example was retained. Check its commands and cases against the example."
+                        )
+                        .foregroundStyle(.secondary)
                         Text(verbatim: run.summary + " · " + run.attempts)
                         Text(verbatim: run.id.uuidString + " · " + (run.start.revision ?? "Unknown revision"))
                             .font(.caption.monospaced())
                         ForEach(run.invocations) { invocation in
                             DisclosureGroup {
-                                Text(verbatim: invocation.command.check.argv.map { ReviewPrompt.quote($0) }.joined(separator: " "))
+                                Text(
+                                    verbatim: invocation.command.check.argv.map { ReviewPrompt.quote($0) }.joined(
+                                        separator: " "))
                                 if let log = invocation.logPath { Text(verbatim: log) }
                                 if let reports = invocation.evidence { VerificationObservedReports(evidence: reports) }
                             } label: {
-                                Text(verbatim: invocation.command.name + " · "
-                                    + (invocation.exitCode.map { "exit \($0)" } ?? "exit unavailable"))
+                                Text(
+                                    verbatim: invocation.command.name + " · "
+                                        + (invocation.exitCode.map { "exit \($0)" } ?? "exit unavailable"))
                             }
                         }
                     } else {
-                        Text("No subsequent run retained for this task and checkout. Review the safeguard’s check in Verification when available.")
-                            .foregroundStyle(.secondary)
+                        Text(
+                            "No subsequent run retained for this task and checkout. Review the safeguard’s check in Verification when available."
+                        )
+                        .foregroundStyle(.secondary)
                     }
                 }.textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
             }

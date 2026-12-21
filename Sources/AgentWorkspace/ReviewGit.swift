@@ -89,7 +89,6 @@ struct ReviewSnapshot: Sendable {
     var diskFingerprint: [String]?
     var workingPaths: Set<Data>?
 
-
     var complete: Bool { !files.contains { $0.problem != nil } }
     var flowRevision: String { branch?.mergeBase ?? target.head }
 }
@@ -292,7 +291,10 @@ struct ReviewGit: Sendable {
             ["refs/heads/", "refs/remotes/", "refs/tags/"].contains(where: request.name.hasPrefix),
             let tip = try refs(in: target.checkout.path, matching: request.name)
                 .first(where: { $0.name == request.ref })?.tip
-        else { throw WorkspaceError("Base ref \(ReviewFile.display(request.name)) is unavailable locally. Choose another base.") }
+        else {
+            throw WorkspaceError(
+                "Base ref \(ReviewFile.display(request.name)) is unavailable locally. Choose another base.")
+        }
         let path = target.checkout.path
         let commit = try git.reviewData(["rev-parse", "--verify", "--end-of-options", tip + "^{commit}"], in: path)
         let baseTip = try objectID(commit.dropLast())
@@ -316,7 +318,8 @@ struct ReviewGit: Sendable {
             var files = try ReviewFile.changes(changes, group: .committed)
             for index in files.indices { files[index].branch = branch }
             try verify(current, branch: branch)
-            return try snapshot(current, branch: branch, files: files, parts: [WorkflowText.hash(changes)], previous: previous)
+            return try snapshot(
+                current, branch: branch, files: files, parts: [WorkflowText.hash(changes)], previous: previous)
         }
 
         let index = try git.reviewData(indexArgs, in: path)
@@ -330,7 +333,8 @@ struct ReviewGit: Sendable {
         var files = try ReviewFile.changes(staged, group: .staged)
         let capturing = branch == nil ? Set<Data>() : Set(files.map { Data($0.name.utf8) })
         let disk = try ReviewDisk.scan(
-            path: path, index: index, attributes: ReviewLineEndings.attributes(attributes), intent: intent, others: others,
+            path: path, index: index, attributes: ReviewLineEndings.attributes(attributes), intent: intent,
+            others: others,
             files: &files, capturing: capturing, includeWorkingPaths: includeWorkingPaths,
             hashLength: branch.map { $0.head.count },
             indexBytes: branch.map { _ in { blob in try self.blob(blob, at: path, limit: 16 * 1024 * 1024) } })
@@ -354,7 +358,9 @@ struct ReviewGit: Sendable {
 
     private func verify(_ expected: ReviewTarget, branch: ReviewBranch?) throws {
         let current = try inspect(expected.checkout)
-        guard current.head == expected.head, current.sameBranch(as: expected.branch) else { throw WorkspaceError.changed }
+        guard current.head == expected.head, current.sameBranch(as: expected.branch) else {
+            throw WorkspaceError.changed
+        }
         if let branch {
             guard try self.branch(branch.request, at: current) == branch else { throw WorkspaceError.changed }
         }
@@ -405,18 +411,23 @@ struct ReviewGit: Sendable {
             } else if file.after == nil {
                 change = "Deleted"
             } else {
-                change = before?.mode == file.after?.mode || (before?.isRegular == true && file.after?.isRegular == true)
+                change =
+                    before?.mode == file.after?.mode || (before?.isRegular == true && file.after?.isRegular == true)
                     ? "Modified" : "Type changed"
             }
-            let disk = file.disk ?? captured[key].map { onDisk in
-                ReviewFile.DiskSide(version: onDisk, normalizeCRLF: onDisk.oid != file.after?.oid)
-            }
+            let disk =
+                file.disk
+                ?? captured[key].map { onDisk in
+                    ReviewFile.DiskSide(version: onDisk, normalizeCRLF: onDisk.oid != file.after?.oid)
+                }
             net[key] = ReviewFile(
                 group: group, change: change, name: file.name, before: before, after: file.after, problem: file.problem,
                 stats: file.before == before ? file.stats : nil, branch: branch, disk: disk)
         }
         // Pair only unambiguous exact renames. Edited moves remain a deletion and an addition.
-        let deleted = Dictionary(grouping: net.values.filter { $0.problem == nil && $0.after == nil }) { $0.before?.oid }
+        let deleted = Dictionary(grouping: net.values.filter { $0.problem == nil && $0.after == nil }) {
+            $0.before?.oid
+        }
         let added = Dictionary(grouping: net.values.filter { $0.problem == nil && $0.before == nil }) { $0.after?.oid }
         for (oid, sources) in deleted where sources.count == 1 {
             guard let destinations = added[oid], destinations.count == 1 else { continue }
@@ -484,7 +495,8 @@ struct ReviewGit: Sendable {
         let after: Data
         var diskBytes: Data?
         if let expected = file.disk, let branch = file.branch {
-            let disk = try ReviewDisk.read(file.name, under: path, limit: ReviewPatch.limit, hashLength: branch.head.count)
+            let disk = try ReviewDisk.read(
+                file.name, under: path, limit: ReviewPatch.limit, hashLength: branch.head.count)
             guard disk.version == expected.version else { throw WorkspaceError.changed }
             if expected.verifyRenameSource, let old = file.oldName {
                 guard try ReviewDisk.read(old, under: path, limit: ReviewPatch.limit).version == nil else {
@@ -529,11 +541,14 @@ struct ReviewGit: Sendable {
                     group.manifests.append(file.key)
                 }
                 let text = file.problem == nil && file.special == nil
-                let supported = (file.before == nil || ReviewMethodParser.supports(old))
+                let supported =
+                    (file.before == nil || ReviewMethodParser.supports(old))
                     && (file.after == nil || ReviewMethodParser.supports(file.name))
                     && (file.before != nil || file.after != nil)
-                let sameMode = file.before == nil || file.after == nil
-                    || (old as NSString).pathExtension.lowercased() == (file.name as NSString).pathExtension.lowercased()
+                let sameMode =
+                    file.before == nil || file.after == nil
+                    || (old as NSString).pathExtension.lowercased()
+                        == (file.name as NSString).pathExtension.lowercased()
                 let inventory = text && supported && sameMode
                 var lineStats = file.problem == nil ? stats[file.id] ?? file.stats : nil
                 if file.problem == nil, lineStats == nil, let before = file.before, before.oid == file.after?.oid {
@@ -552,9 +567,15 @@ struct ReviewGit: Sendable {
                             }
                             if inventory {
                                 // Use comparison bytes, including the same CRLF normalization as the patch.
-                                let left = try file.before.map { _ in try ReviewMethodParser.inventory(bytes.before, path: old) } ?? []
-                                let right = bytes.before == bytes.after && file.before != nil && file.after != nil ? left
-                                    : try file.after.map { _ in try ReviewMethodParser.inventory(bytes.after, path: file.name) } ?? []
+                                let left =
+                                    try file.before.map { _ in try ReviewMethodParser.inventory(bytes.before, path: old)
+                                    } ?? []
+                                let right =
+                                    bytes.before == bytes.after && file.before != nil && file.after != nil
+                                    ? left
+                                    : try file.after.map { _ in
+                                        try ReviewMethodParser.inventory(bytes.after, path: file.name)
+                                    } ?? []
                                 declarations.append(.init(before: left, after: right))
                                 analyzed = true
                             }
@@ -569,7 +590,8 @@ struct ReviewGit: Sendable {
                     }
                 }
                 if let lineStats {
-                    group.lines = .init(added: group.lines.added + lineStats.added,
+                    group.lines = .init(
+                        added: group.lines.added + lineStats.added,
                         removed: group.lines.removed + lineStats.removed)
                 } else {
                     group.linesUnavailable += 1
@@ -596,10 +618,12 @@ struct ReviewGit: Sendable {
                 let before = try ReviewPatch.lines(bytes.before).count
                 let after = try ReviewPatch.lines(bytes.disk ?? bytes.after).count
                 try ReviewPatch.checkLineCount(before + after)
-                verified.formUnion(candidates.filter {
-                    $0.verified(before: file.before == nil ? nil : before,
-                        after: file.after == nil ? nil : after)
-                })
+                verified.formUnion(
+                    candidates.filter {
+                        $0.verified(
+                            before: file.before == nil ? nil : before,
+                            after: file.after == nil ? nil : after)
+                    })
             } catch let error as WorkspaceError where error == .changed || error == .stale {
                 throw WorkspaceError("Couldn’t verify the requested comparison. Refresh and regenerate the guide.")
             } catch {
@@ -620,12 +644,13 @@ struct ReviewGit: Sendable {
     {
         guard !anchors.isEmpty else { return [] }
         try verify(snapshot.target, branch: snapshot.branch)
-        return try Set(anchors.filter { anchor in
-            try Task.checkCancellation()
-            let source = try? trackedLines(anchor, in: snapshot)
-            try Task.checkCancellation()
-            return source != nil
-        })
+        return try Set(
+            anchors.filter { anchor in
+                try Task.checkCancellation()
+                let source = try? trackedLines(anchor, in: snapshot)
+                try Task.checkCancellation()
+                return source != nil
+            })
     }
 
     func guideTrackedSource(_ anchor: ReviewGuide.TrackedAnchor, in snapshot: ReviewSnapshot) throws -> ReviewDiff {
@@ -633,7 +658,8 @@ struct ReviewGit: Sendable {
         let lines = try trackedLines(anchor, in: snapshot)
         _ = try guideAnchors([:], in: snapshot)
         let file = ReviewFile(group: .committed, change: "Unchanged", name: anchor.path)
-        return ReviewDiff(root: anchor.checkout, file: file,
+        return ReviewDiff(
+            root: anchor.checkout, file: file,
             source: ReviewSource.unchangedDisplay(lines), reference: "Commit " + anchor.revision)
     }
 
@@ -646,17 +672,20 @@ struct ReviewGit: Sendable {
         let unavailable = WorkspaceError("Unchanged source could not be verified for this comparison.")
         guard snapshot.complete, root.utf8.elementsEqual(anchor.checkout.utf8), !snapshot.target.unborn,
             anchor.revision == snapshot.flowRevision, anchor.start > 0, anchor.end >= anchor.start,
-            !path.contains(0), anchor.path.split(separator: "/", omittingEmptySubsequences: false)
+            !path.contains(0),
+            anchor.path.split(separator: "/", omittingEmptySubsequences: false)
                 .allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
             !snapshot.files.contains(where: { $0.key.path == path || $0.oldName.map { Data($0.utf8) } == path })
         else { throw unavailable }
-        let listing = try git.reviewData(["ls-tree", "-z", "--full-tree", anchor.revision, "--", anchor.path], in: root)
+        let listing = try git.reviewData(
+            ["ls-tree", "-z", "--full-tree", anchor.revision, "--", anchor.path], in: root)
         let entries = try ReviewFile.records(listing)
         guard entries.count == 1, let entry = entries.first, let tab = entry.firstIndex(of: 9),
             entry[(tab + 1)...].elementsEqual(path)
         else { throw unavailable }
         let fields = String(decoding: entry[..<tab], as: UTF8.self).split(separator: " ")
-        guard fields.count == 3, fields[1] == "blob", let version = try ReviewBlob.parse(mode: fields[0], oid: fields[2]),
+        guard fields.count == 3, fields[1] == "blob",
+            let version = try ReviewBlob.parse(mode: fields[0], oid: fields[2]),
             version.isRegular
         else { throw unavailable }
         let bytes = try blob(version, at: root)
@@ -667,12 +696,15 @@ struct ReviewGit: Sendable {
         return lines
     }
 
-    func checkpoint(_ file: ReviewFile, in snapshot: ReviewSnapshot, scope: ReviewCheckpoint.Scope) throws -> ReviewCheckpoint {
+    func checkpoint(_ file: ReviewFile, in snapshot: ReviewSnapshot, scope: ReviewCheckpoint.Scope) throws
+        -> ReviewCheckpoint
+    {
         let bytes = try checkedBytes(file, in: snapshot)
         let savedDisk = bytes.disk.flatMap { data -> Data? in
             guard file.after != nil, data.count <= ReviewCheckpointStore.diskLimit,
                 let text = String(data: data, encoding: .utf8),
-                (try? WorkflowText.check(text, limit: ReviewCheckpointStore.diskLimit, field: "Working file", allowEmpty: true)) != nil
+                (try? WorkflowText.check(
+                    text, limit: ReviewCheckpointStore.diskLimit, field: "Working file", allowEmpty: true)) != nil
             else { return nil }
             return data
         }
@@ -703,7 +735,8 @@ struct ReviewGit: Sendable {
         let bytes = try checkedBytes(file, in: snapshot)
         let path = snapshot.target.checkout.path
         let revision = checkpoint.revision
-        let oldUsesDisk = revision.disk != nil || checkpoint.key.group == .unstaged || checkpoint.key.group == .untracked
+        let oldUsesDisk =
+            revision.disk != nil || checkpoint.key.group == .unstaged || checkpoint.key.group == .untracked
         let oldAfter = revision.disk?.version ?? revision.after
         let currentAfter = file.disk?.version ?? file.after
         let beforePatch = try? ReviewPatch(
@@ -746,15 +779,20 @@ struct ReviewGit: Sendable {
             case .automatic: return "Normalize CRLF to LF for text files"
             }
         }
-        return .init(viewedAt: checkpoint.viewedAt, sides: [
-            .init(title: "Before side · " + file.beforeReference,
-                previousPath: revision.oldPath ?? checkpoint.key.path,
-                currentPath: file.oldName.map { Data($0.utf8) } ?? file.key.path,
-                previous: revision.before, current: file.before, patch: beforePatch),
-            .init(title: "After side · " + file.afterReference,
-                previousPath: checkpoint.key.path, currentPath: file.key.path, previous: oldAfter, current: currentAfter,
-                viewedLineEndings: lineEndings(revision, usesDisk: oldUsesDisk),
-                currentLineEndings: lineEndings(.init(file), usesDisk: bytes.disk != nil), patch: afterPatch),
-        ])
+        return .init(
+            viewedAt: checkpoint.viewedAt,
+            sides: [
+                .init(
+                    title: "Before side · " + file.beforeReference,
+                    previousPath: revision.oldPath ?? checkpoint.key.path,
+                    currentPath: file.oldName.map { Data($0.utf8) } ?? file.key.path,
+                    previous: revision.before, current: file.before, patch: beforePatch),
+                .init(
+                    title: "After side · " + file.afterReference,
+                    previousPath: checkpoint.key.path, currentPath: file.key.path, previous: oldAfter,
+                    current: currentAfter,
+                    viewedLineEndings: lineEndings(revision, usesDisk: oldUsesDisk),
+                    currentLineEndings: lineEndings(.init(file), usesDisk: bytes.disk != nil), patch: afterPatch),
+            ])
     }
 }

@@ -59,7 +59,8 @@ struct ReviewGitTests {
         #expect(Set(nextHead.files.map(\.id)).isDisjoint(with: moved.files.map(\.id)))
 
         try fixture.git("update-ref", "-d", "refs/remotes/upstream/stable")
-        let missing = WorkspaceError("Base ref refs/remotes/upstream/stable is unavailable locally. Choose another base.")
+        let missing = WorkspaceError(
+            "Base ref refs/remotes/upstream/stable is unavailable locally. Choose another base.")
         #expect(throws: missing) { try reader.read(checkout, branch: request) }
         #expect(throws: missing) { try reader.patches(Set(nextHead.files.map(\.id)), in: nextHead) }
     }
@@ -109,7 +110,10 @@ struct ReviewGitTests {
         let indexBefore = try Data(contentsOf: index)
         let snapshot = try reader.read(checkout, branch: request)
         #expect(!snapshot.complete)
-        #expect(Set(snapshot.files.map(\.name)) == ["tracked", "legacy", "migrated", "renamed", "delete", "extra", "intent", "nested"])
+        #expect(
+            Set(snapshot.files.map(\.name)) == [
+                "tracked", "legacy", "migrated", "renamed", "delete", "extra", "intent", "nested",
+            ])
         let tracked = try #require(snapshot.files.first { $0.name == "tracked" })
         #expect(tracked.group == .workingTree && tracked.afterReference == "working tree")
         #expect(try reader.patch(tracked, in: snapshot).unified.hasSuffix("-base\n+final\n"))
@@ -164,8 +168,9 @@ struct ReviewGitTests {
         let reader = ReviewGit(store: WorkspaceStore(location: fixture.support))
         let repository = try LocalRepository(path: fixture.repository.path)
         let (identity, _) = try reader.linkedIdentity(at: sibling.path, repository: repository)
-        let checkout = ReviewCheckout(task: WorkspaceTask(repository: repository), repository: repository, managed: nil,
-                                      linked: identity)
+        let checkout = ReviewCheckout(
+            task: WorkspaceTask(repository: repository), repository: repository, managed: nil,
+            linked: identity)
         try Data("provider edit\n".utf8).write(to: sibling.appendingPathComponent("tracked"))
         let allowed = Data("[core]\n\tworktree = \"\(sibling.path)\"\n".utf8)
         try allowed.write(to: config)
@@ -191,7 +196,9 @@ struct ReviewGitTests {
             #expect(throws: WorkspaceError.self) { try reader.read(checkout) }
         }
         try FileManager.default.removeItem(at: config)
-        for file in [admin.appendingPathComponent("config"), common.appendingPathComponent("config.worktree"), commonConfig] {
+        for file in [
+            admin.appendingPathComponent("config"), common.appendingPathComponent("config.worktree"), commonConfig,
+        ] {
             let previous = try? Data(contentsOf: file)
             try ((previous ?? Data()) + allowed).write(to: file)
             #expect(throws: WorkspaceError.self) { try reader.read(checkout) }
@@ -314,7 +321,8 @@ struct ReviewGitTests {
         try write(legacy, "one\r\nchanged\r\nthree\r\n")
         try write("untracked.txt", "new\r\n")
         let changed = try reader.read(checkout, reusing: clean)
-        #expect(Set(changed.files.map(\.name)) == [script, raw, binary, automatic, autoBinary, legacy, "untracked.txt"])
+        #expect(
+            Set(changed.files.map(\.name)) == [script, raw, binary, automatic, autoBinary, legacy, "untracked.txt"])
         let untracked = try #require(changed.files.first { $0.group == .untracked && $0.name == "untracked.txt" })
         #expect(try reader.patch(untracked, in: changed).unified.contains("+new\r\n"))
         let file = try #require(changed.files.first { $0.name == script })

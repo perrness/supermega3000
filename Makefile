@@ -12,7 +12,10 @@ TEST_FLAGS += -Xswiftc -Xfrontend -Xswiftc -disable-cross-import-overlays
 endif
 endif
 
-.PHONY: app run test verify release
+SWIFT_FORMAT_FLAGS = --configuration .swift-format --parallel --recursive
+SWIFT_FORMAT_PATHS = Package.swift Sources Tests Support
+
+.PHONY: app run test lint format verify release
 app:
 	swift build --disable-keychain --product AgentWorkspace
 	mkdir -p "$(APP)/MacOS" "$(APP)/Resources"
@@ -32,7 +35,13 @@ run: app
 test:
 	swift test --disable-keychain --disable-xctest $(TEST_FLAGS) $(TEST_OPTIONS)
 
-verify:
+lint:
+	swift format lint --strict $(SWIFT_FORMAT_FLAGS) $(SWIFT_FORMAT_PATHS)
+
+format:
+	swift format format --in-place $(SWIFT_FORMAT_FLAGS) $(SWIFT_FORMAT_PATHS)
+
+verify: lint
 	$(MAKE) test TEST_OPTIONS='--no-parallel --force-resolved-versions'
 	python3 Support/test-release-plan.py
 

@@ -55,8 +55,10 @@ struct LibraryMaintenanceView: View {
                     installer(selection)
                     evaluation(selection)
                 } else {
-                    Text("Choose a trusted skills checkout in Project Profile to preview installation or run offline checks.")
-                        .foregroundStyle(.secondary)
+                    Text(
+                        "Choose a trusted skills checkout in Project Profile to preview installation or run offline checks."
+                    )
+                    .foregroundStyle(.secondary)
                 }
                 if running != nil {
                     HStack {
@@ -83,7 +85,11 @@ struct LibraryMaintenanceView: View {
         .task(id: Refresh(active: active && expanded, external: externalRefresh, local: localRefresh)) {
             guard active && expanded else { return }
             let read = Task.detached(priority: .utility) { service.inventory(source: source) }
-            let loaded = await withTaskCancellationHandler { await read.value } onCancel: { read.cancel() }
+            let loaded = await withTaskCancellationHandler {
+                await read.value
+            } onCancel: {
+                read.cancel()
+            }
             if !Task.isCancelled {
                 inventory = loaded
                 skipped = loaded.validSkips(skipped)
@@ -145,9 +151,13 @@ struct LibraryMaintenanceView: View {
             if let skills = inventory?.availableSkills, !skills.isEmpty {
                 DisclosureGroup("Skip skills (\(skipped.count))") {
                     ForEach(skills, id: \.self) { skill in
-                        Toggle(isOn: Binding(get: { skipped.contains(skill) }, set: { skip in
-                            if skip { skipped.insert(skill) } else { skipped.remove(skill) }
-                        })) { Text(verbatim: skill) }
+                        Toggle(
+                            isOn: Binding(
+                                get: { skipped.contains(skill) },
+                                set: { skip in
+                                    if skip { skipped.insert(skill) } else { skipped.remove(skill) }
+                                })
+                        ) { Text(verbatim: skill) }
                         .toggleStyle(.checkbox)
                     }
                 }
@@ -173,7 +183,7 @@ struct LibraryMaintenanceView: View {
                     .foregroundStyle(.secondary)
                 commandBlock(command)
                 Button("Apply Installation") { run(.apply, selection) }
-                .disabled(running != nil)
+                    .disabled(running != nil)
             }
             if let installMessage { Text(verbatim: installMessage) }
             outputBlock(output)
@@ -241,7 +251,8 @@ struct LibraryMaintenanceView: View {
             installMessage = nil
             output = []
         }
-        let worker = Task.detached(priority: .userInitiated) { () throws -> (LibraryMaintenance.Preview?, LibraryMaintenance.Result) in
+        let worker = Task.detached(priority: .userInitiated) {
+            () throws -> (LibraryMaintenance.Preview?, LibraryMaintenance.Result) in
             switch action {
             case .preview:
                 let preview = try service.preview(selection)
@@ -264,27 +275,35 @@ struct LibraryMaintenanceView: View {
             do {
                 let (nextPreview, result) = try await withTaskCancellationHandler {
                     try await worker.value
-                } onCancel: { worker.cancel() }
+                } onCancel: {
+                    worker.cancel()
+                }
                 if action != .apply { try Task.checkCancellation() }
                 switch action {
                 case .preview:
                     preview = nextPreview
                     output = result.lines
-                    installMessage = result.cleanPreview ? "Preview ready to apply."
+                    installMessage =
+                        result.cleanPreview
+                        ? "Preview ready to apply."
                         : "Preview blocked (exit \(result.status)). Inspect the reported entries or run the copied command in Terminal."
                 case .apply:
                     output = result.lines
-                    installMessage = result.status == 0 && result.recognized
+                    installMessage =
+                        result.status == 0 && result.recognized
                         ? "Installer completed. Start a fresh client session to pick up changes."
                         : "Installer stopped (exit \(result.status)). Some changes may have been made. Preview again to check the current installation."
                 case .evaluate:
                     evaluationOutput = result.lines
-                    evaluationMessage = result.status != 0 ? "Offline evaluation failed (exit \(result.status))."
+                    evaluationMessage =
+                        result.status != 0
+                        ? "Offline evaluation failed (exit \(result.status))."
                         : result.recognized
-                        ? "Offline evaluation completed (exit 0)." : "Unverified · No offline tests were reported."
+                            ? "Offline evaluation completed (exit 0)." : "Unverified · No offline tests were reported."
                 }
             } catch {
-                let reason = Task.isCancelled || error is CancellationError ? "Command cancelled." : error.localizedDescription
+                let reason =
+                    Task.isCancelled || error is CancellationError ? "Command cancelled." : error.localizedDescription
                 if action == .evaluate {
                     evaluationMessage = "Unverified · " + reason
                 } else if action == .apply {

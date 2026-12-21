@@ -70,7 +70,7 @@ struct ReviewFileBrowser {
                 added += stats.added
                 removed += stats.removed
             } else if let before = file.before, before.oid == file.after?.oid {
-                continue // Only the name or mode changed.
+                continue  // Only the name or mode changed.
             } else if file.special != nil || unavailableStats.contains(file.id) {
                 unavailable += 1
             } else {
@@ -189,7 +189,9 @@ struct ReviewFileBrowser {
     // Once a review fills the cache, keep every visible file and a small buffer around
     // the selection. Several short files can fit below a long file's last few lines.
     mutating func showSections(_ range: Range<Int>) {
-        guard viewport != nil, viewport != range, range.lowerBound >= 0, range.upperBound <= matches.count else { return }
+        guard viewport != nil, viewport != range, range.lowerBound >= 0, range.upperBound <= matches.count else {
+            return
+        }
         let idle = nextBatch == nil
         viewport = range
         if idle && nextBatch != nil { loadRequest = UUID() }
@@ -222,8 +224,7 @@ struct ReviewFileBrowser {
 
     mutating func apply(_ batch: [UUID: ReviewPatch], statsOnly: Bool = false) {
         for (id, patch) in batch {
-            if patch.hasStats { previewStats[id] = patch.stats }
-            else { unavailableStats.insert(id) }
+            if patch.hasStats { previewStats[id] = patch.stats } else { unavailableStats.insert(id) }
         }
         guard !statsOnly else { return }
         previews.merge(batch) { _, next in next }
@@ -245,7 +246,8 @@ struct ReviewFileBrowser {
     private mutating func rebuildDiff() {
         var next = ReviewDiff()
         for (root, file) in matches {
-            next.append(root: root, file: file, patch: previews[file.id],
+            next.append(
+                root: root, file: file, patch: previews[file.id],
                 collapsed: collapsed.contains(file.id), expanded: expanded.contains(file.id))
         }
         diff = next
@@ -351,8 +353,9 @@ struct ReviewFileSidebar: View {
                         }
                     }
                 } label: {
-                    Image(systemName: browser.group == nil
-                        ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+                    Image(
+                        systemName: browser.group == nil
+                            ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
                 }
                 .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize().help("Filter by Git status")
             }

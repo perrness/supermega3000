@@ -8,7 +8,8 @@ struct WorkspaceShortcut {
     init(_ key: KeyEquivalent, _ modifiers: EventModifiers = .command, label: String? = nil) {
         self.key = key
         self.modifiers = modifiers
-        self.label = (modifiers.contains(.control) ? "⌃" : "")
+        self.label =
+            (modifiers.contains(.control) ? "⌃" : "")
             + (modifiers.contains(.option) ? "⌥" : "")
             + (modifiers.contains(.shift) ? "⇧" : "")
             + (modifiers.contains(.command) ? "⌘" : "")
@@ -65,7 +66,8 @@ enum WorkspaceCommand: Hashable {
 
     case palette, guide, openRepository, newSession, launch, resume, refresh, detach, stop, restart
     case gitOptions, issueDetails, rename, copyAttach, ghostty
-    case focus, newTab, closeTab, split, closePane, paneCount(Int), review, reviewPanel, library, runSkill, analyzeProject, verification
+    case focus, newTab, closeTab, split, closePane, paneCount(Int), review, reviewPanel, library, runSkill,
+        analyzeProject, verification
     case keepAwake(KeepAwakeController.Choice)
     case numbered(Kind, Int), cycle(Kind, Direction)
 
@@ -120,15 +122,24 @@ enum WorkspaceCommand: Hashable {
         case .numbered(let kind, let number):
             [WorkspaceShortcut(KeyEquivalent(Character(String(number))), kind.modifiers)]
         case .cycle(.tab, let direction):
-            [WorkspaceShortcut(direction == .previous ? "[" : "]", [.shift, .command]),
-                WorkspaceShortcut(direction == .previous ? .leftArrow : .rightArrow, [.option, .command],
-                    label: direction == .previous ? "←" : "→")]
+            [
+                WorkspaceShortcut(direction == .previous ? "[" : "]", [.shift, .command]),
+                WorkspaceShortcut(
+                    direction == .previous ? .leftArrow : .rightArrow, [.option, .command],
+                    label: direction == .previous ? "←" : "→"),
+            ]
         case .cycle(.session, let direction):
-            [WorkspaceShortcut(direction == .previous ? .upArrow : .downArrow, [.control, .command],
-                label: direction == .previous ? "↑" : "↓")]
+            [
+                WorkspaceShortcut(
+                    direction == .previous ? .upArrow : .downArrow, [.control, .command],
+                    label: direction == .previous ? "↑" : "↓")
+            ]
         case .cycle(.pane, let direction):
-            [WorkspaceShortcut(direction == .previous ? .leftArrow : .rightArrow, [.control, .command],
-                label: direction == .previous ? "←" : "→")]
+            [
+                WorkspaceShortcut(
+                    direction == .previous ? .leftArrow : .rightArrow, [.control, .command],
+                    label: direction == .previous ? "←" : "→")
+            ]
         default: []
         }
     }
@@ -137,11 +148,13 @@ enum WorkspaceCommand: Hashable {
 
     var hint: String { shortcuts.map(\.label).joined(separator: " or ") }
 
-    static let actions: [Self] = [
-        .focus, .newTab, .closeTab, .openRepository, .newSession, .launch, .resume, .refresh, .detach, .stop,
-        .restart, .gitOptions, .issueDetails, .rename, .copyAttach, .ghostty, .split, .paneCount(2), .paneCount(3), .paneCount(4), .closePane, .review, .reviewPanel,
-        .library, .runSkill, .analyzeProject, .verification, .guide,
-    ] + KeepAwakeController.Choice.allCases.map { .keepAwake($0) }
+    static let actions: [Self] =
+        [
+            .focus, .newTab, .closeTab, .openRepository, .newSession, .launch, .resume, .refresh, .detach, .stop,
+            .restart, .gitOptions, .issueDetails, .rename, .copyAttach, .ghostty, .split, .paneCount(2), .paneCount(3),
+            .paneCount(4), .closePane, .review, .reviewPanel,
+            .library, .runSkill, .analyzeProject, .verification, .guide,
+        ] + KeepAwakeController.Choice.allCases.map { .keepAwake($0) }
 
     static func navigation(_ kind: Kind) -> [Self] {
         [.cycle(kind, .previous), .cycle(kind, .next)] + kind.numbers.map { .numbered(kind, $0) }
@@ -275,7 +288,8 @@ final class WorkspaceCommandRouter: NSObject, NSMenuItemValidation {
             for count in 2...4 { menu.addItem(makeItem(.paneCount(count))) }
             addNavigation(.pane, to: menu)
             menu.addItem(.separator())
-            let toggle = NSMenuItem(title: "Track Codex and Copilot in New Sessions",
+            let toggle = NSMenuItem(
+                title: "Track Codex and Copilot in New Sessions",
                 action: #selector(toggleTracking(_:)), keyEquivalent: "")
             toggle.target = self
             toggle.toolTip = AgentActivityView.privacy
@@ -306,7 +320,8 @@ final class WorkspaceCommandRouter: NSObject, NSMenuItemValidation {
     private func makeItem(_ command: WorkspaceCommand, shortcutIndex: Int = 0, title: String? = nil) -> NSMenuItem {
         let shortcuts = command.shortcuts
         let shortcut = shortcuts.indices.contains(shortcutIndex) ? shortcuts[shortcutIndex] : nil
-        let item = NSMenuItem(title: title ?? command.title, action: #selector(performCommand(_:)),
+        let item = NSMenuItem(
+            title: title ?? command.title, action: #selector(performCommand(_:)),
             keyEquivalent: shortcut?.appKitKey ?? "")
         item.target = self
         item.representedObject = MenuAction(command: command, fixedTitle: title)

@@ -52,12 +52,14 @@ struct SpecialistActivityView: View {
         let gaps = CGFloat(max(0, visible.count - 1)) * Self.cardSpacing
         // Keep the original single-card threshold and leave room below a taller stack.
         let availableHeight = max(Self.chevronSize, space.height - 16)
-        let expanded = !live.isEmpty && space.width >= liveWidth + 64
+        let expanded =
+            !live.isEmpty && space.width >= liveWidth + 64
             && space.height >= 2 * Self.liveCardSize.height + 8
             && CGFloat(visible.count) * Self.liveCardSize.height + gaps <= availableHeight
         let compactHeight = CGFloat(visible.count) * Self.chevronSize + gaps
-        let cards = cards(visible, expanded: expanded, historyCount: workers.count,
-                          notice: noticeTitle(reading), at: now)
+        let cards = cards(
+            visible, expanded: expanded, historyCount: workers.count,
+            notice: noticeTitle(reading), at: now)
         return Group {
             if !expanded && visible.count > 1 && compactHeight > availableHeight {
                 ScrollView {
@@ -193,8 +195,12 @@ struct SpecialistActivityView: View {
                 dates.insert(action.date.addingTimeInterval(SpecialistActivity.activityLife))
             }
         }
-        for launch in reading?.pending ?? [] { dates.insert(launch.date.addingTimeInterval(SpecialistActivity.launchLife)) }
-        for start in reading?.starts ?? [] { dates.insert(start.date.addingTimeInterval(SpecialistActivity.noticeLife)) }
+        for launch in reading?.pending ?? [] {
+            dates.insert(launch.date.addingTimeInterval(SpecialistActivity.launchLife))
+        }
+        for start in reading?.starts ?? [] {
+            dates.insert(start.date.addingTimeInterval(SpecialistActivity.noticeLife))
+        }
         if ticking, let latest = history.workers.filter({ $0.status(at: now).live }).map(\.row.observed).max() {
             let seconds = Int(ceil(latest.addingTimeInterval(SpecialistActivity.activityLife).timeIntervalSince(now)))
             for offset in 1...max(1, seconds) { dates.insert(now.addingTimeInterval(Double(offset))) }
@@ -253,9 +259,11 @@ struct SpecialistActivityView: View {
             Divider()
             if let selected {
                 if let worker = workers.first(where: { $0.id == selected }) {
-                    SpecialistOutputView(worker: worker, title: title(worker),
-                                         status: worker.status(at: now), now: now, tint: tint(worker.status(at: now)))
-                        .id(selected)
+                    SpecialistOutputView(
+                        worker: worker, title: title(worker),
+                        status: worker.status(at: now), now: now, tint: tint(worker.status(at: now))
+                    )
+                    .id(selected)
                 } else {
                     Text("This specialist is no longer in recent activity.")
                         .foregroundStyle(.secondary)
@@ -266,14 +274,18 @@ struct SpecialistActivityView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(workers) { worker in
                             let status = worker.status(at: now)
-                            Button { route = .output(worker.id) } label: {
+                            Button {
+                                route = .output(worker.id)
+                            } label: {
                                 HStack(spacing: 8) {
                                     avatar(worker, at: now, width: 35)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(verbatim: title(worker)).fontWeight(.semibold)
-                                        let action = status.live ? worker.row.currentAction(at: now) : worker.actions.first
+                                        let action =
+                                            status.live ? worker.row.currentAction(at: now) : worker.actions.first
                                         if let action {
-                                            let label = !status.live && action.phase == .started
+                                            let label =
+                                                !status.live && action.phase == .started
                                                 ? "Last · \(action.title)" : action.title
                                             Text(verbatim: label).font(.caption).foregroundStyle(.secondary)
                                         }
@@ -294,8 +306,11 @@ struct SpecialistActivityView: View {
                             .accessibilityHint("Show output")
                         }
                         ForEach(reading?.pending ?? []) { launch in
-                            Label("\(SpecialistActivity.roleTitle(launch.role)) · Launch pending", systemImage: "hourglass")
-                                .foregroundStyle(palette.attention)
+                            Label(
+                                "\(SpecialistActivity.roleTitle(launch.role)) · Launch pending",
+                                systemImage: "hourglass"
+                            )
+                            .foregroundStyle(palette.attention)
                         }
                         ForEach(Array((reading?.starts ?? []).enumerated()), id: \.offset) { _, start in
                             Label("\(SpecialistActivity.roleTitle(start.role)) · Started", systemImage: "person")
@@ -310,8 +325,10 @@ struct SpecialistActivityView: View {
                 .accessibilityLabel("Recent specialists")
             }
         }
-        .frame(width: selected == nil ? 340 : 400,
-               height: selected == nil ? listHeight(workers.count, reading: reading) : 365)
+        .frame(
+            width: selected == nil ? 340 : 400,
+            height: selected == nil ? listHeight(workers.count, reading: reading) : 365
+        )
         .background(palette.base)
         .onExitCommand { route = nil }
     }
@@ -370,15 +387,19 @@ private struct SpecialistOutputView: View {
                     Spacer()
                     Label(status.rawValue, systemImage: status.symbol).foregroundStyle(tint)
                     if let elapsed = worker.row.elapsed(at: status.live ? now : .distantFuture) {
-                        Text(Duration.seconds(elapsed.rounded(.down)).formatted(
-                            .time(pattern: elapsed >= 3600 ? .hourMinuteSecond : .minuteSecond)))
-                            .monospacedDigit().foregroundStyle(.secondary)
+                        Text(
+                            Duration.seconds(elapsed.rounded(.down)).formatted(
+                                .time(pattern: elapsed >= 3600 ? .hourMinuteSecond : .minuteSecond))
+                        )
+                        .monospacedDigit().foregroundStyle(.secondary)
                     }
                 }
                 if loading {
                     ProgressView("Loading output…").controlSize(.small)
                 } else if let output {
-                    if output.messages.isEmpty, !output.truncated { Text("No messages yet").foregroundStyle(.secondary) }
+                    if output.messages.isEmpty, !output.truncated {
+                        Text("No messages yet").foregroundStyle(.secondary)
+                    }
                     ForEach(Array(output.messages.enumerated()), id: \.offset) { index, message in
                         if index > 0 { Divider() }
                         Text(verbatim: message)
@@ -413,7 +434,11 @@ private struct SpecialistOutputView: View {
                 let read = Task.detached(priority: .utility) { [worker, previous] in
                     reader.refresh(worker, previous: previous)
                 }
-                let result = await withTaskCancellationHandler { await read.value } onCancel: { read.cancel() }
+                let result = await withTaskCancellationHandler {
+                    await read.value
+                } onCancel: {
+                    read.cancel()
+                }
                 guard !Task.isCancelled else { return }
                 previous = result
                 if output != result?.output { output = result?.output }

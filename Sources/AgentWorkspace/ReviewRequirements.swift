@@ -48,14 +48,18 @@ struct ReviewRequirements: Equatable {
         let field = criteria?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let body = description ?? ""
         let criteria = field.isEmpty ? section(in: body) : items(in: field)
-        guard let input = Self(origin: .issue(task.source), items: criteria,
-            digest: SHA256.hash(data: Data((field.isEmpty ? "description\n" + body : "criteria\n" + field).utf8)))
+        guard
+            let input = Self(
+                origin: .issue(task.source), items: criteria,
+                digest: SHA256.hash(data: Data((field.isEmpty ? "description\n" + body : "criteria\n" + field).utf8)))
         else { return .noCriteria }
         return .ready(input)
     }
 
     static func manual(_ content: String) -> Self? {
-        Self(origin: .manual, items: items(in: content, preserveLines: true), digest: SHA256.hash(data: Data(content.utf8)))
+        Self(
+            origin: .manual, items: items(in: content, preserveLines: true),
+            digest: SHA256.hash(data: Data(content.utf8)))
     }
 
     private init?(origin: Origin, items sourceItems: [String], digest: SHA256.Digest) {
@@ -65,7 +69,10 @@ struct ReviewRequirements: Equatable {
         var omitted = false
         for item in sourceItems {
             let size = ReviewPrompt.quote(item, limit: remaining).utf8.count + 12
-            guard items.count < 24, size <= remaining else { omitted = true; continue }
+            guard items.count < 24, size <= remaining else {
+                omitted = true
+                continue
+            }
             items.append(Criterion(id: "R\(items.count + 1)", text: item))
             remaining -= size
         }
@@ -84,8 +91,7 @@ struct ReviewRequirements: Equatable {
         for line in body.split(whereSeparator: \.isNewline) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
-                if fence == nil { fence = trimmed.first }
-                else if fence == trimmed.first { fence = nil }
+                if fence == nil { fence = trimmed.first } else if fence == trimmed.first { fence = nil }
                 continue
             }
             if fence != nil { continue }

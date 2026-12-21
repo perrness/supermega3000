@@ -39,18 +39,22 @@ struct ProjectHealthCheckEvidence: Codable, Equatable, Identifiable, Sendable {
             && outcome == .passed && earlier.outcome == .failed && date > earlier.date
     }
 
-    static func reference(journey: ProjectHealthJourney, candidate: ReviewRequirementEvidence.Case, run: VerificationRun,
-        checkout: ReviewCheckout, snapshot: VerificationRun.Snapshot) -> Self?
-    {
+    static func reference(
+        journey: ProjectHealthJourney, candidate: ReviewRequirementEvidence.Case, run: VerificationRun,
+        checkout: ReviewCheckout, snapshot: VerificationRun.Snapshot
+    ) -> Self? {
         guard let source = run.plan.source, let revision = snapshot.revision,
             run.plan.checkout == checkout,
-            let selected = run.plan.journeys.first(where: { ProjectHealthJourney(source: source, journey: $0) == journey }),
+            let selected = run.plan.journeys.first(where: {
+                ProjectHealthJourney(source: source, journey: $0) == journey
+            }),
             selected.checkNames.contains(candidate.command.name), candidate.id.run == run.id,
             candidate.command.name.wholeMatch(of: /[a-z0-9]+(?:-[a-z0-9]+)*/) != nil,
             candidate.command.name.utf8.count <= 160,
             let link = ReviewRequirementEvidence.link(candidate, in: run)
         else { return nil }
-        let result = ReviewRequirementEvidence.resolve(link, run: run, checkout: checkout, current: snapshot,
+        let result = ReviewRequirementEvidence.resolve(
+            link, run: run, checkout: checkout, current: snapshot,
             revision: revision, headOnly: false)
         let outcome: Outcome
         switch result.status {
@@ -64,11 +68,12 @@ struct ProjectHealthCheckEvidence: Codable, Equatable, Identifiable, Sendable {
         guard let origin = try? encoder.encode(CommandOrigin(candidate.command)) else { return nil }
         let identity = candidate.test.identity
         // Hash the exact parameterized identity. Test names can contain arbitrary fixture data.
-        let test = WorkflowText.hash(Data((identity.suite + [identity.className, identity.name]).joined(separator: "\u{0}").utf8))
+        let test = WorkflowText.hash(
+            Data((identity.suite + [identity.className, identity.name]).joined(separator: "\u{0}").utf8))
         let matchesAcrossRuns: Bool
-        if case .test(_, _, let exact) = link.target { matchesAcrossRuns = exact == nil }
-        else { return nil }
-        return Self(journey: journey, check: candidate.command.name, commandFingerprint: WorkflowText.hash(origin),
+        if case .test(_, _, let exact) = link.target { matchesAcrossRuns = exact == nil } else { return nil }
+        return Self(
+            journey: journey, check: candidate.command.name, commandFingerprint: WorkflowText.hash(origin),
             test: test, run: run.id,
             invocation: candidate.id.invocation, reportIndex: candidate.id.reportIndex, caseIndex: candidate.id.test,
             revision: revision, date: run.endedAt, outcome: outcome, matchesAcrossRuns: matchesAcrossRuns)
@@ -107,7 +112,8 @@ struct ProjectHealthHandoff: Equatable, Sendable {
 
     var instruction: String {
         let item = ReviewPrompt.quote(finding.id, limit: 160)
-        let citations = finding.latest.citations.map { ReviewPrompt.quote($0.label, limit: 300) }.joined(separator: ", ")
+        let citations = finding.latest.citations.map { ReviewPrompt.quote($0.label, limit: 300) }.joined(
+            separator: ", ")
         let checks = finding.checks.suffix(4).map {
             "Journey \(ReviewPrompt.quote($0.journey.id, limit: 160)), check \(ReviewPrompt.quote($0.check, limit: 160)), "
                 + "local run \($0.run), observed test \($0.outcome.rawValue)."

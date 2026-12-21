@@ -128,7 +128,8 @@ final class KeepAwakeController {
         var assertion: IOPMAssertionID = 0
         let status = IOPMAssertionCreateWithDescription(
             kIOPMAssertPreventUserIdleSystemSleep as CFString, "supermega3000 Keep Awake" as CFString,
-            nil, nil, nil, Double(seconds), seconds > 0 ? kIOPMAssertionTimeoutActionTurnOff as CFString : nil, &assertion)
+            nil, nil, nil, Double(seconds), seconds > 0 ? kIOPMAssertionTimeoutActionTurnOff as CFString : nil,
+            &assertion)
         return status == kIOReturnSuccess ? assertion : nil
     }
 
