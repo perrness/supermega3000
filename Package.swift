@@ -5,7 +5,7 @@ let package = Package(
     name: "AgentWorkspace",
     platforms: [.macOS(.v14)],
     dependencies: [
-        .package(url: "https://github.com/jpsim/Yams.git", exact: "6.3.0"),
+        .package(url: "https://github.com/jpsim/Yams.git", exact: "6.4.1"),
         .package(url: "https://github.com/Lakr233/libghostty-spm.git", exact: "2.2.2026121401"),
         .package(url: "https://github.com/tree-sitter/tree-sitter.git", exact: "0.25.10"),
         .package(url: "https://github.com/tree-sitter/tree-sitter-java.git", exact: "0.23.5"),
