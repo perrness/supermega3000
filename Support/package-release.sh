@@ -41,7 +41,50 @@ rsync -a Sources/AgentWorkspace/Resources/ "$bin/GhosttyKit_GhosttyTerminal.bund
 /usr/bin/codesign --force --sign - "$contents/MacOS/AgentWorkspaceUpdateInstaller"
 /usr/bin/codesign --force --sign - "$bundle"
 /usr/bin/codesign --verify --deep --strict "$bundle"
-/usr/bin/ditto -c -k --keepParent "$bundle" "$dist/supermega3000-$version-macOS.zip"
+zip="$dist/supermega3000-$version-macOS.zip"
+/usr/bin/ditto -c -k --keepParent "$bundle" "$zip"
+
+(
+    extracted=$(mktemp -d "${TMPDIR:-/tmp}/supermega3000-release.XXXXXX")
+    # SwiftPM resources can include read-only directories.
+    trap 'chmod -R -P u+rwX "$extracted" || true; rm -rf "$extracted"' EXIT
+    /usr/bin/ditto -x -k "$zip" "$extracted"
+
+    shopt -s dotglob nullglob
+    set -- "$extracted"/*
+    app="$extracted/supermega3000.app"
+    if [[ $# -ne 1 || ${1-} != "$app" || ! -d "$app" || -L "$app" ]]; then
+        echo "Release ZIP must contain only supermega3000.app at its top level" >&2
+        exit 1
+    fi
+
+    for name in AgentWorkspace AgentWorkspaceUpdateInstaller; do
+        executable="$app/Contents/MacOS/$name"
+        if [[ ! -f "$executable" || ! -x "$executable" || -L "$executable" ]]; then
+            echo "Release ZIP must contain a regular executable at Contents/MacOS/$name" >&2
+            exit 1
+        fi
+        /usr/bin/lipo "$executable" -verify_arch arm64 x86_64
+    done
+
+    for code in "$app" "$app/Contents/MacOS/AgentWorkspaceUpdateInstaller"; do
+        /usr/bin/codesign --verify --deep --strict "$code"
+    done
+
+    plist="$app/Contents/Info.plist"
+    for key in CFBundleVersion CFBundleShortVersionString; do
+        # Keep trailing newlines in the plist value so the comparison is exact.
+        if ! value=$(/usr/bin/plutil -extract "$key" raw -expect string -n "$plist" && printf '.') ||
+            [[ "$value" != "$version." ]]; then
+            echo "Release ZIP must have $key set to $version" >&2
+            exit 1
+        fi
+    done
+    if [[ $(/usr/bin/plutil -extract AgentWorkspaceReleaseBuild raw -expect bool "$plist") != true ]]; then
+        echo "Release ZIP must have AgentWorkspaceReleaseBuild set to true" >&2
+        exit 1
+    fi
+)
 
 swiftc -O -package-name AgentWorkspace Support/sign-update.swift Sources/AgentWorkspaceUpdate/*.swift \
     -o "$root/sign-update"
