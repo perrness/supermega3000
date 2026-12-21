@@ -113,6 +113,40 @@ workspace tab. Your login shell sets up the path for agent commands.
 For tmux, the app searches its inherited PATH, `~/.local/bin`,
 `/opt/homebrew/bin` and `/usr/local/bin`.
 
+### Verify the Swift toolchain
+
+CI runs `make verify` in separate macOS jobs with standalone Command Line
+Tools and Xcode 26.6. Use a fresh shell and a separate clean checkout for
+each toolchain. Choose one `DEVELOPER_DIR` line and keep the same shell for
+diagnostics and retries.
+
+```sh
+export DEVELOPER_DIR=/Library/Developer/CommandLineTools
+# export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
+unset SDKROOT
+compiler=$(xcrun --find swift) &&
+  SDKROOT=$(xcrun --sdk macosx --show-sdk-path) &&
+  export SDKROOT PATH="$(dirname "$compiler"):$PATH" &&
+  make verify
+```
+
+If a previously working checkout reports an SDK import error such as
+`failed to build module 'AVFoundation'`, check `xcode-select -p`,
+`swift --version` and `xcrun --show-sdk-path` in the same environment.
+A stale debug module cache can produce this error even with a compatible SDK.
+Stop any builds in this checkout, then move just that cache aside and retry
+with the same toolchain.
+
+```sh
+debug=$(swift build --show-bin-path) &&
+  backup=$(mktemp -d .build/sdk-backup.XXXXXXXX) &&
+  mv "$debug/ModuleCache" "$backup/" &&
+  make verify
+```
+
+If the error persists with a fresh cache, check that the compiler and SDK
+belong to the selected developer tools. Avoid reusing a release build's cache.
+
 ### Publish a release
 
 From the repository’s **Actions** tab, run **Release supermega3000** on

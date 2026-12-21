@@ -28,3 +28,33 @@ jobs:
       - name: Validate universal release package
         if: github.event_name == 'pull_request'
         run: make release VERSION=0.1.0
+
+  verify-clt:
+    name: macOS Command Line Tools verification
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install tmux
+        run: command -v tmux >/dev/null || brew install tmux
+      - name: Verify with Command Line Tools
+        shell: bash
+        env:
+          DEVELOPER_DIR: /Library/Developer/CommandLineTools
+        run: |
+          export PATH="$DEVELOPER_DIR/usr/bin:$PATH"
+          if [[ "$(command -v swift)" != "$DEVELOPER_DIR/usr/bin/swift" ]]; then
+            printf 'Swift was not found in %s/usr/bin\n' "$DEVELOPER_DIR" >&2
+            exit 1
+          fi
+          SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+          if [[ "$SDKROOT" != "$DEVELOPER_DIR"/SDKs/* || ! -d "$SDKROOT" ]]; then
+            printf 'Unexpected macOS SDK path: %s\n' "$SDKROOT" >&2
+            exit 1
+          fi
+          export SDKROOT
+          swift --version
+          printf 'macOS SDK %s (%s)\n' "$(xcrun --sdk macosx --show-sdk-version)" "$SDKROOT"
+          make verify
