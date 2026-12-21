@@ -44,7 +44,9 @@ struct LibraryUpstreamView: View {
     }
 
     private var request: Request {
-        Request(report: reportURL, preview: previewURL, available: sourceAvailable, external: externalRefresh, refresh: refresh)
+        Request(
+            report: reportURL, preview: previewURL, available: sourceAvailable, external: externalRefresh,
+            refresh: refresh)
     }
 
     private var canExport: Bool { status == .current && previewMatchesCheckout && preview?.isFresh == true }
@@ -85,7 +87,9 @@ struct LibraryUpstreamView: View {
                 comparison(mapping, mine: mine)
             case .decision(let mapping, let choice, let reviewedRequest):
                 LibraryUpstreamDecisionView(mapping: mapping, choice: choice) { decision, rationale, edits in
-                    try await export(mapping.id, decision: decision, rationale: rationale, edits: edits, reviewedRequest: reviewedRequest)
+                    try await export(
+                        mapping.id, decision: decision, rationale: rationale, edits: edits,
+                        reviewedRequest: reviewedRequest)
                 }
             case .adapt(let prompt):
                 LibraryUpstreamAdaptView(prompt: prompt)
@@ -120,10 +124,12 @@ struct LibraryUpstreamView: View {
             Button("Import Review Preview…") { choosePreview() }
             if let previewProblem { Text(verbatim: previewProblem).foregroundStyle(.red) }
             if let preview, !canExport {
-                Text(preview.isFresh
-                    ? "Preview is read-only. Decisions require a current report and matching proposal branch pins."
-                    : "Preview already contains decisions. Import a fresh producer preview to export a decision.")
-                    .foregroundStyle(.orange)
+                Text(
+                    preview.isFresh
+                        ? "Preview is read-only. Decisions require a current report and matching proposal branch pins."
+                        : "Preview already contains decisions. Import a fresh producer preview to export a decision."
+                )
+                .foregroundStyle(.orange)
             }
             mappingGroup("Changed Mappings", report.mappings.filter { !$0.reviewed && $0.identity.mode != "personal" })
             discoveries(report)
@@ -146,7 +152,8 @@ struct LibraryUpstreamView: View {
                     Text(verbatim: "Deleted · \(path)").textSelection(.enabled)
                 }
             }
-            if report.sources.allSatisfy({ $0.newSkills.isEmpty && $0.movedSkills.isEmpty && $0.deletedSkills.isEmpty }) {
+            if report.sources.allSatisfy({ $0.newSkills.isEmpty && $0.movedSkills.isEmpty && $0.deletedSkills.isEmpty })
+            {
                 Text("No discoveries reported.").foregroundStyle(.secondary)
             }
         }
@@ -163,7 +170,8 @@ struct LibraryUpstreamView: View {
                     }
                     Menu("Review \(mapping.id)") {
                         if mapping.identity.source != nil {
-                            Button(mapping.comparison == .previewable ? "View Upstream Diff" : "View Upstream Summary") {
+                            Button(mapping.comparison == .previewable ? "View Upstream Diff" : "View Upstream Summary")
+                            {
                                 sheet = .comparison(mapping, false)
                             }
                         }
@@ -177,7 +185,9 @@ struct LibraryUpstreamView: View {
                             Button("Skip This Revision…") { sheet = .decision(row, .skip, request) }
                         }
                         if source != nil, status == .current || status == .unavailable,
-                           let report, let prompt = LibraryUpstream.adaptationPrompt(mapping: mapping, report: report.report) {
+                            let report,
+                            let prompt = LibraryUpstream.adaptationPrompt(mapping: mapping, report: report.report)
+                        {
                             Button("Adapt with Agent…") { sheet = .adapt(prompt) }
                         }
                     }
@@ -192,19 +202,23 @@ struct LibraryUpstreamView: View {
 
     private func comparison(_ mapping: LibraryUpstream.Mapping, mine: Bool) -> some View {
         let row = preview?.preview.mappings.first { $0.id == mapping.id }
-        let title = switch (mapping.comparison, mine) {
-        case (.personal, _): "Local Changes"
-        case (_, true): "Compare with Mine"
-        case (.previewable, false): "View Upstream Diff"
-        default: "Upstream Summary"
-        }
+        let title =
+            switch (mapping.comparison, mine) {
+            case (.personal, _): "Local Changes"
+            case (_, true): "Compare with Mine"
+            case (.previewable, false): "View Upstream Diff"
+            default: "Upstream Summary"
+            }
         return VStack(alignment: .leading, spacing: 12) {
             Text(title).font(.title2)
             Text(verbatim: mapping.id).font(.headline)
             if row != nil && !canExport { Text("Unverified comparison preview").foregroundStyle(.orange) }
             VStack(alignment: .leading) {
                 if mapping.identity.source != nil {
-                    Text(verbatim: "Old upstream \(mapping.oldSha ?? "unavailable")\nNew upstream \(mapping.newSha ?? "unavailable")")
+                    Text(
+                        verbatim:
+                            "Old upstream \(mapping.oldSha ?? "unavailable")\nNew upstream \(mapping.newSha ?? "unavailable")"
+                    )
                 } else if let destination = mapping.identity.localDestination {
                     Text(verbatim: destination)
                 }
@@ -215,17 +229,25 @@ struct LibraryUpstreamView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     if let row {
-                        ForEach(row.reasons, id: \.self) { reason in Text(verbatim: reason).foregroundStyle(.secondary) }
+                        ForEach(row.reasons, id: \.self) { reason in Text(verbatim: reason).foregroundStyle(.secondary)
+                        }
                         ForEach(row.directories) { directory in
                             Text(verbatim: directory.directory).font(.headline)
                             ForEach(directory.files) { file in
                                 Text(verbatim: file.path).font(.subheadline.bold())
-                                if file.conflict { Label("Both upstream and local changed", systemImage: "exclamationmark.triangle") }
-                                ForEach(file.warnings, id: \.self) { warning in Text(verbatim: warning).foregroundStyle(.orange) }
-                                diffBody("Old upstream → New upstream", lines: file.upstreamDiff,
+                                if file.conflict {
+                                    Label("Both upstream and local changed", systemImage: "exclamationmark.triangle")
+                                }
+                                ForEach(file.warnings, id: \.self) { warning in
+                                    Text(verbatim: warning).foregroundStyle(.orange)
+                                }
+                                diffBody(
+                                    "Old upstream → New upstream", lines: file.upstreamDiff,
                                     old: file.base, new: file.upstream)
                                 if mine {
-                                    diffBody("Old upstream → Local variant", lines: file.localDiff, old: file.base, new: file.local)
+                                    diffBody(
+                                        "Old upstream → Local variant", lines: file.localDiff, old: file.base,
+                                        new: file.local)
                                 }
                             }
                         }
@@ -346,15 +368,19 @@ struct LibraryUpstreamView: View {
         panel.nameFieldStringValue = "handoff.json"
         panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser
         guard panel.runModal() == .OK, let url = panel.url else { return false }
-        guard request == reviewedRequest else { throw WorkflowError("Review the refreshed report and preview before exporting.") }
+        guard request == reviewedRequest else {
+            throw WorkflowError("Review the refreshed report and preview before exporting.")
+        }
         try await Task.detached(priority: .utility) {
             guard try profiles.profile(for: project)?.trustedSource == source else {
                 throw WorkflowError("The trusted skills checkout has changed.")
             }
             let pins = try LibraryUpstream.CheckoutPins(source)
-            let handoff = try preview.handoff(selecting: id, decision: decision, rationale: rationale, edits: edits,
+            let handoff = try preview.handoff(
+                selecting: id, decision: decision, rationale: rationale, edits: edits,
                 report: report, pins: pins)
-            try LibraryUpstream.export(handoff, to: url, outside: [source.repository.path, source.path, project.repository.path, project.path])
+            try LibraryUpstream.export(
+                handoff, to: url, outside: [source.repository.path, source.path, project.repository.path, project.path])
         }.value
         if reviewedRequest == request {
             message = "Handoff exported. Continue with the skills checkout’s candidate, verify and apply workflow."
@@ -375,8 +401,10 @@ private struct LibraryUpstreamDecisionView: View {
     @State private var problem: String?
     @State private var exporting = false
 
-    init(mapping: LibraryUpstream.Preview.Mapping, choice: LibraryUpstream.Decision,
-         export: @escaping (LibraryUpstream.Decision, String, [String: LibraryUpstream.Edit]) async throws -> Bool) {
+    init(
+        mapping: LibraryUpstream.Preview.Mapping, choice: LibraryUpstream.Decision,
+        export: @escaping (LibraryUpstream.Decision, String, [String: LibraryUpstream.Edit]) async throws -> Bool
+    ) {
         self.mapping = mapping
         self.export = export
         _choice = State(initialValue: choice)
@@ -420,8 +448,10 @@ private struct LibraryUpstreamDecisionView: View {
                             HStack {
                                 Text(verbatim: "\(edits[path]?.rawValue ?? "") · \(path)")
                                 Spacer()
-                                Button("Remove \(path)", systemImage: "minus.circle") { edits.removeValue(forKey: path) }
-                                    .labelStyle(.iconOnly).buttonStyle(.borderless)
+                                Button("Remove \(path)", systemImage: "minus.circle") {
+                                    edits.removeValue(forKey: path)
+                                }
+                                .labelStyle(.iconOnly).buttonStyle(.borderless)
                             }
                         }
                     }

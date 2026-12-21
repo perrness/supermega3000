@@ -25,7 +25,8 @@ private extension WorkspaceTheme.TerminalColors {
 
 extension WorkspaceTheme {
     var terminalTheme: TerminalTheme {
-        TerminalTheme(light: palette(for: .light).terminal.configuration,
+        TerminalTheme(
+            light: palette(for: .light).terminal.configuration,
             dark: palette(for: .dark).terminal.configuration)
     }
 }
@@ -43,7 +44,8 @@ final class TerminalDisplay: AppTerminalView, TerminalSurfaceLifecycleDelegate {
 
         func adjustedEvent(_ event: NSEvent) -> NSEvent? {
             guard event.modifierFlags != modifiers else { return event }
-            return NSEvent.mouseEvent(with: event.type, location: event.locationInWindow, modifierFlags: modifiers,
+            return NSEvent.mouseEvent(
+                with: event.type, location: event.locationInWindow, modifierFlags: modifiers,
                 timestamp: event.timestamp, windowNumber: event.windowNumber, context: nil,
                 eventNumber: event.eventNumber, clickCount: event.clickCount, pressure: event.pressure)
         }
@@ -184,7 +186,8 @@ final class TerminalDisplay: AppTerminalView, TerminalSurfaceLifecycleDelegate {
         guard terminal.activePane === pane else { return }
         let flags = event.modifierFlags
         let modifiers = flags.intersection([.shift, .command, .control, .option])
-        var gesture = LeftGesture(sessionID: sessionID, tabID: tabID(in: pane), selectsLocally: modifiers.isEmpty,
+        var gesture = LeftGesture(
+            sessionID: sessionID, tabID: tabID(in: pane), selectsLocally: modifiers.isEmpty,
             modifiers: modifiers == .option ? flags.subtracting(.option) : flags, lastEvent: event)
         guard let adjusted = gesture.adjustedEvent(event) else { return }
         gesture.lastEvent = adjusted
@@ -329,7 +332,9 @@ struct ReviewChat {
         self.paste = paste
     }
 
-    func insert(_ text: String, asPrompt: Bool = false, isCurrent: @MainActor () -> Bool = { true }) async throws -> Bool {
+    func insert(_ text: String, asPrompt: Bool = false, isCurrent: @MainActor () -> Bool = { true }) async throws
+        -> Bool
+    {
         guard asPrompt ? ReviewPrompt.accepts(text) : ReviewPrompt.isPrintable(text) else { return false }
         return try await paste(asPrompt ? text : "[\(text)] ", isCurrent)
     }
@@ -360,7 +365,8 @@ extension TerminalController {
             _ controller: TerminalController, connection: UUID, context: ReviewContext
         ) -> TerminalDisplay? {
             guard !Task.isCancelled, controller.connectionID == connection, controller.reviewContext == context,
-                controller.selected?.matches(session) == true, controller.phase == .attached, controller.operation == nil,
+                controller.selected?.matches(session) == true, controller.phase == .attached,
+                controller.operation == nil,
                 controller.activeTab(in: session) == tab, let display = controller.display, !display.isHidden
             else { return nil }
             if verifyCheckout {
@@ -382,18 +388,21 @@ extension TerminalController {
             return directAgent.sameProcess(as: live) && live?.foreground == true
         }
 
-        return ReviewChat(sessionID: session.id, provider: provider, isAvailable: { [weak self, connectionID, reviewContext] in
-            guard let self, destination(self, connection: connectionID, context: reviewContext) != nil,
-                try await foreground(in: self)
-            else { return false }
-            return destination(self, connection: connectionID, context: reviewContext) != nil
-        }, paste: { [weak self, connectionID, reviewContext] text, isCurrent in
-            guard let self, destination(self, connection: connectionID, context: reviewContext) != nil,
-                try await foreground(in: self),
-                let display = destination(self, connection: connectionID, context: reviewContext), isCurrent()
-            else { return false }
-            return display.insertReviewReference(text)
-        })
+        return ReviewChat(
+            sessionID: session.id, provider: provider,
+            isAvailable: { [weak self, connectionID, reviewContext] in
+                guard let self, destination(self, connection: connectionID, context: reviewContext) != nil,
+                    try await foreground(in: self)
+                else { return false }
+                return destination(self, connection: connectionID, context: reviewContext) != nil
+            },
+            paste: { [weak self, connectionID, reviewContext] text, isCurrent in
+                guard let self, destination(self, connection: connectionID, context: reviewContext) != nil,
+                    try await foreground(in: self),
+                    let display = destination(self, connection: connectionID, context: reviewContext), isCurrent()
+                else { return false }
+                return display.insertReviewReference(text)
+            })
     }
 }
 

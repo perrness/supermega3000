@@ -24,8 +24,10 @@ struct WorkspaceSplitView<Selection, Terminal: View, Inspector: View>: View {
                     // Keep the Library in place while Review borrows the inspector's space.
                     VStack(spacing: 0) { inspector(selection) }
                         .frame(minWidth: 360)
-                        .frame(minWidth: inspectorMinimum, idealWidth: hideInspector ? 0 : 380,
-                            maxWidth: hideInspector ? 0 : 520)
+                        .frame(
+                            minWidth: inspectorMinimum, idealWidth: hideInspector ? 0 : 380,
+                            maxWidth: hideInspector ? 0 : 520
+                        )
                         .clipped().disabled(hideInspector).accessibilityHidden(hideInspector)
                         .background(.bar)
                 }
@@ -72,12 +74,14 @@ struct ReviewSplitView<Terminal: View, Review: View>: View {
                                     if over { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
                                 }
                                 .onTapGesture(count: 2) { preferredWidth = nil }
-                                .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                                    .onChanged { drag in
-                                        if dragStart == nil { dragStart = right }
-                                        preferredWidth = min(maximum, max(280, (dragStart ?? right) - drag.translation.width))
-                                    }
-                                    .onEnded { _ in dragStart = nil })
+                                .gesture(
+                                    DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                                        .onChanged { drag in
+                                            if dragStart == nil { dragStart = right }
+                                            preferredWidth = min(
+                                                maximum, max(280, (dragStart ?? right) - drag.translation.width))
+                                        }
+                                        .onEnded { _ in dragStart = nil })
                         }
                         .padding(.trailing, right)
                 }

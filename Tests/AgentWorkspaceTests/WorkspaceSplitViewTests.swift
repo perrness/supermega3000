@@ -1,5 +1,6 @@
 import SwiftUI
 import Testing
+
 import struct GhosttyTerminal.TerminalColor
 
 @testable import AgentWorkspace
@@ -24,7 +25,8 @@ struct WorkspaceSplitViewTests {
         let task = WorkspaceTask(github: repository, number: 42)
         let text = "Check that the account stays selected when opening another workspace. "
         let steps = [4, 5, 5, 5, 4, 6].map { "- [ ] " + String(repeating: text, count: $0) }
-        let blocks = IssueBlock.markdown("""
+        let blocks = IssueBlock.markdown(
+            """
             ## Overview
 
             \(String(repeating: text, count: 7))

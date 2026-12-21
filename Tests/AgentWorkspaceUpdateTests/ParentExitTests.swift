@@ -8,7 +8,8 @@ struct ParentExitTests {
         var sleeps: [Duration] = []
         let instant = ContinuousClock().now
 
-        let exited = await ParentExit.wait(for: 42, currentParent: { samples.next() ?? 99 },
+        let exited = await ParentExit.wait(
+            for: 42, currentParent: { samples.next() ?? 99 },
             now: { instant }, sleep: { sleeps.append($0) })
 
         #expect(exited)
@@ -22,7 +23,8 @@ struct ParentExitTests {
         var sleeps: [Duration] = []
         let instant = ContinuousClock().now
 
-        let exited = await ParentExit.wait(for: 42, currentParent: { samples.next() ?? 99 },
+        let exited = await ParentExit.wait(
+            for: 42, currentParent: { samples.next() ?? 99 },
             now: { instant }, sleep: { sleeps.append($0) })
 
         #expect(!exited)
@@ -32,10 +34,12 @@ struct ParentExitTests {
 
     @Test(arguments: [-1, 0, 1] as [Int32])
     func rejectsInvalidExpectedParents(expected: Int32) async {
-        let exited = await ParentExit.wait(for: expected, currentParent: {
-            Issue.record("An invalid expected PID should be rejected before sampling")
-            return 1
-        })
+        let exited = await ParentExit.wait(
+            for: expected,
+            currentParent: {
+                Issue.record("An invalid expected PID should be rejected before sampling")
+                return 1
+            })
         #expect(!exited)
     }
 
@@ -46,7 +50,8 @@ struct ParentExitTests {
         var samples = [42, 42, 1].makeIterator()
         var sleeps: [Duration] = []
 
-        let exited = await ParentExit.wait(for: 42, currentParent: { Int32(samples.next() ?? 99) },
+        let exited = await ParentExit.wait(
+            for: 42, currentParent: { Int32(samples.next() ?? 99) },
             now: { instants.next() ?? deadline }, sleep: { sleeps.append($0) })
 
         #expect(!exited)
@@ -57,10 +62,12 @@ struct ParentExitTests {
     @Test func cancellationBeforeSamplingStopsTheWait() async {
         let exited = await Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            return await ParentExit.wait(for: 42, currentParent: {
-                Issue.record("A canceled wait should not sample the parent")
-                return 1
-            })
+            return await ParentExit.wait(
+                for: 42,
+                currentParent: {
+                    Issue.record("A canceled wait should not sample the parent")
+                    return 1
+                })
         }.value
         #expect(!exited)
     }
@@ -68,7 +75,8 @@ struct ParentExitTests {
     @Test func cancellationDuringSleepStopsTheWait() async {
         let exited = await Task {
             var samples = [42, 1].makeIterator()
-            let result = await ParentExit.wait(for: 42, currentParent: { Int32(samples.next() ?? 99) },
+            let result = await ParentExit.wait(
+                for: 42, currentParent: { Int32(samples.next() ?? 99) },
                 sleep: { _ in withUnsafeCurrentTask { $0?.cancel() } })
             #expect(samples.next() == 1)
             return result
@@ -78,7 +86,8 @@ struct ParentExitTests {
 
     @Test func sleepFailureStopsTheWait() async {
         var samples = [42, 1].makeIterator()
-        let exited = await ParentExit.wait(for: 42, currentParent: { Int32(samples.next() ?? 99) },
+        let exited = await ParentExit.wait(
+            for: 42, currentParent: { Int32(samples.next() ?? 99) },
             sleep: { _ in throw CancellationError() })
         #expect(!exited)
         #expect(samples.next() == 1)

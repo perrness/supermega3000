@@ -256,8 +256,10 @@ struct GitWorkspaceBar: View {
                 Toggle(width < 580 ? "Latest" : "Latest from origin", isOn: $terminal.latestFromOrigin)
                     .toggleStyle(.checkbox).fixedSize()
                     .accessibilityLabel("Latest from origin")
-                    .help(switching ? "Fetch origin/\(base.name) and fast-forward only"
-                        : "Fetch origin/\(base.name) when opening the terminal without moving the local branch")
+                    .help(
+                        switching
+                            ? "Fetch origin/\(base.name) and fast-forward only"
+                            : "Fetch origin/\(base.name) when opening the terminal without moving the local branch")
             }
             if switching, case .success(.branch(let change)) = plan {
                 Button("Switch now") { Task { await terminal.switchNow(change) } }
@@ -293,7 +295,8 @@ struct GitWorkspaceBar: View {
         } else {
             action = "Open Terminal will switch to \(change.branch) at \(change.base.tip.prefix(8))"
         }
-        let impact = change.base == change.current && change.fetchOrigin == nil
+        let impact =
+            change.base == change.current && change.fetchOrigin == nil
             ? "All sessions in this checkout switch branches. Local edits stay here."
             : "Requires a clean checkout. All sessions in it switch branches."
         return details("→ \(change.branch)", "\(action).\n\n\(impact)", warning: shared)
@@ -317,7 +320,8 @@ struct GitWorkspaceBar: View {
     }
 
     private func preview(_ action: String, from base: LocalBranch, fetch: Bool) -> String {
-        fetch ? "Open Terminal will fetch origin/\(base.name), then \(action)"
+        fetch
+            ? "Open Terminal will fetch origin/\(base.name), then \(action)"
             : "Open Terminal will \(action) from \(base.name) at \(base.tip.prefix(8))"
     }
 }
@@ -367,7 +371,9 @@ private struct BranchPicker: View {
                 ScrollView {
                     LazyVStack(spacing: 2) {
                         ForEach(branches, id: \.self) { branch in
-                            Button { choose(branch) } label: {
+                            Button {
+                                choose(branch)
+                            } label: {
                                 HStack {
                                     Image(systemName: "checkmark").opacity(branch == selected ? 1 : 0)
                                     Text(verbatim: branch.label).lineLimit(1).truncationMode(.middle)

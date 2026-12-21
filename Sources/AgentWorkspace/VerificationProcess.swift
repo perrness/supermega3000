@@ -4,8 +4,10 @@ import Foundation
 enum VerificationProcess {
     private static let logLimit = 256 * 1024
 
-    static func run(_ command: VerificationPlan.Command, environment: [String: String],
-        cancellation: VerificationCancellation, in folder: WorkflowDirectory, filename: String)
+    static func run(
+        _ command: VerificationPlan.Command, environment: [String: String],
+        cancellation: VerificationCancellation, in folder: WorkflowDirectory, filename: String
+    )
         -> VerificationRun.Invocation
     {
         let start = Date()
@@ -13,7 +15,8 @@ enum VerificationProcess {
         var exit: Int32?
         var problems: [String] = []
         do {
-            try execute(command, environment: environment, cancellation: cancellation, log: &log, exit: &exit,
+            try execute(
+                command, environment: environment, cancellation: cancellation, log: &log, exit: &exit,
                 problems: &problems)
         } catch {
             problems.append(error.localizedDescription)
@@ -27,14 +30,16 @@ enum VerificationProcess {
             problems.append("Could not save the private log. " + error.localizedDescription)
         }
         let excerpt = log.prefix(4096)
-        return .init(command: command, startedAt: start, endedAt: end, exitCode: exit, logPath: path,
+        return .init(
+            command: command, startedAt: start, endedAt: end, exitCode: exit, logPath: path,
             log: String(decoding: excerpt, as: UTF8.self) + (excerpt.count < log.count ? "\n… More in saved log." : ""),
             problem: problems.isEmpty ? nil : problems.joined(separator: " "))
     }
 
-    private static func execute(_ command: VerificationPlan.Command, environment: [String: String],
-        cancellation: VerificationCancellation, log: inout Data, exit: inout Int32?, problems: inout [String]) throws
-    {
+    private static func execute(
+        _ command: VerificationPlan.Command, environment: [String: String],
+        cancellation: VerificationCancellation, log: inout Data, exit: inout Int32?, problems: inout [String]
+    ) throws {
         guard let executable = command.executable else {
             throw WorkflowError("Executable unavailable at the reviewed path or on the app’s PATH.")
         }
@@ -45,7 +50,10 @@ enum VerificationProcess {
 
         var fds: [Int32] = [-1, -1]
         guard pipe(&fds) == 0 else { throw failure("Open output pipe", errno) }
-        defer { close(fds[0]); if fds[1] >= 0 { close(fds[1]) } }
+        defer {
+            close(fds[0])
+            if fds[1] >= 0 { close(fds[1]) }
+        }
         guard fcntl(fds[0], F_SETFD, FD_CLOEXEC) == 0, fcntl(fds[1], F_SETFD, FD_CLOEXEC) == 0,
             fcntl(fds[0], F_SETFL, O_NONBLOCK) == 0
         else { throw failure("Configure output pipe", errno) }
@@ -78,7 +86,10 @@ enum VerificationProcess {
 
         var argv = command.check.argv.map { strdup($0) }
         var env = environment.map { strdup("\($0.key)=\($0.value)") }
-        defer { argv.forEach { free($0) }; env.forEach { free($0) } }
+        defer {
+            argv.forEach { free($0) }
+            env.forEach { free($0) }
+        }
         guard !argv.contains(nil), !env.contains(nil) else { throw failure("Allocate arguments", ENOMEM) }
         argv.append(nil)
         env.append(nil)
@@ -123,8 +134,11 @@ enum VerificationProcess {
                 repeat { reaped = waitpid(pid, &status, 0) } while reaped < 0 && errno == EINTR
                 if reaped == pid {
                     let signal = status & 0x7f
-                    if signal == 0 { exit = (status >> 8) & 0xff }
-                    else { problems.append("Terminated by signal \(signal).") }
+                    if signal == 0 {
+                        exit = (status >> 8) & 0xff
+                    } else {
+                        problems.append("Terminated by signal \(signal).")
+                    }
                 } else {
                     problems.append(failure("Collect exit status", errno).localizedDescription)
                 }

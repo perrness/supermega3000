@@ -8,7 +8,9 @@ import Testing
     let later = try #require(ReleaseVersion(tag: "v0.10.0"))
     #expect(early < later)
     #expect(later.archiveName == "supermega3000-0.10.0-macOS.zip")
-    for tag in ["0.1.0", "v0.1", "v00.1.0", "v0.1.0-beta", "v0.1.0\n", "v0.+1.0", "v0.١.0", "v18446744073709551616.1.0"] {
+    for tag in [
+        "0.1.0", "v0.1", "v00.1.0", "v0.1.0-beta", "v0.1.0\n", "v0.+1.0", "v0.١.0", "v18446744073709551616.1.0",
+    ] {
         #expect(ReleaseVersion(tag: tag) == nil)
     }
 }
@@ -36,13 +38,15 @@ import Testing
     let signature = try key.signature(for: bytes).base64EncodedData()
     try UpdateRelease.verify(archive: bytes, signature: signature, publicKey: key.publicKey.rawRepresentation)
     #expect(throws: UpdateVerificationError.self) {
-        try UpdateRelease.verify(archive: bytes + Data([0]), signature: signature, publicKey: key.publicKey.rawRepresentation)
+        try UpdateRelease.verify(
+            archive: bytes + Data([0]), signature: signature, publicKey: key.publicKey.rawRepresentation)
     }
     #expect(throws: UpdateVerificationError.self) {
         try UpdateRelease.verify(archive: bytes, signature: signature)
     }
     #expect(throws: UpdateVerificationError.self) {
-        try UpdateRelease.verify(archive: bytes, signature: Data("broken".utf8), publicKey: key.publicKey.rawRepresentation)
+        try UpdateRelease.verify(
+            archive: bytes, signature: Data("broken".utf8), publicKey: key.publicKey.rawRepresentation)
     }
 }
 
@@ -100,7 +104,8 @@ private func makeSignedUpdateFixture(in directory: URL, version: String) throws 
     ]
     let info = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
     try info.write(to: bundle.appending(path: "Contents/Info.plist"))
-    try fixtureCommand("/usr/bin/codesign",
+    try fixtureCommand(
+        "/usr/bin/codesign",
         ["--force", "--sign", "-", macOS.appending(path: UpdateRelease.installerName).path])
     try fixtureCommand("/usr/bin/codesign", ["--force", "--sign", "-", bundle.path])
     return bundle

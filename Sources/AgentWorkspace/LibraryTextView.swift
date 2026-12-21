@@ -81,7 +81,8 @@ struct LibraryTextView: NSViewRepresentable {
             case .code(let text):
                 container.widthTracksTextView = false
                 // Leave room for wide glyphs and tab stops even if the whole file is one line.
-                container.containerSize = NSSize(width: max(1, CGFloat(text.utf16.count) * 128),
+                container.containerSize = NSSize(
+                    width: max(1, CGFloat(text.utf16.count) * 128),
                     height: .greatestFiniteMagnitude)
                 setMonospace(text, size: 13)
             case .table(let rows, let header):
@@ -116,7 +117,8 @@ struct LibraryTextView: NSViewRepresentable {
             layout.ensureLayout(for: container)
             switch shown {
             case .code:
-                return CGSize(width: ceil(layout.usedRect(for: container).maxX), height: textHeight(layout, in: container))
+                return CGSize(
+                    width: ceil(layout.usedRect(for: container).maxX), height: textHeight(layout, in: container))
             case .table:
                 return CGSize(width: container.containerSize.width, height: ceil(layout.usedRect(for: container).maxY))
             case .wrapped:
@@ -152,7 +154,8 @@ struct LibraryTextView: NSViewRepresentable {
             let text = NSMutableAttributedString()
             for (row, cells) in cells.enumerated() {
                 for (column, cell) in cells.enumerated() {
-                    let block = NSTextTableBlock(table: table, startingRow: row, rowSpan: 1,
+                    let block = NSTextTableBlock(
+                        table: table, startingRow: row, rowSpan: 1,
                         startingColumn: column, columnSpan: 1)
                     if row.isMultiple(of: 2) { block.backgroundColor = .secondaryLabelColor.withAlphaComponent(0.09) }
                     block.setWidth(7, type: .absoluteValueType, for: .padding)
@@ -174,7 +177,8 @@ struct LibraryTextView: NSViewRepresentable {
             for run in cell.runs {
                 let intent = run.inlinePresentationIntent ?? []
                 let weight: NSFont.Weight = header || intent.contains(.stronglyEmphasized) ? .semibold : .regular
-                var font = intent.contains(.code)
+                var font =
+                    intent.contains(.code)
                     ? NSFont.monospacedSystemFont(ofSize: 14, weight: weight)
                     : NSFont.systemFont(ofSize: 14, weight: weight)
                 if intent.contains(.emphasized) {
@@ -182,7 +186,9 @@ struct LibraryTextView: NSViewRepresentable {
                 }
                 var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor]
                 if let link = IssueBlock.webLink(run.link) { attributes[.link] = link }
-                if intent.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+                if intent.contains(.strikethrough) {
+                    attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+                }
                 text.append(NSAttributedString(string: String(cell[run.range].characters), attributes: attributes))
             }
             return text

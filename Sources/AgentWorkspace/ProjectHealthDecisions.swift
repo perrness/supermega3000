@@ -16,7 +16,8 @@ struct ProjectHealthDecisions: Sendable {
     }
 
     private func filename(_ request: ProjectAuditRequest, _ finding: ProjectAudit.Finding) throws -> String {
-        let key = Key(repository: request.checkout.checkout.repository, scope: Data(request.scope.utf8), finding: finding.id)
+        let key = Key(
+            repository: request.checkout.checkout.repository, scope: Data(request.scope.utf8), finding: finding.id)
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         return WorkflowText.hash(try encoder.encode(key)) + ".json"
@@ -43,9 +44,10 @@ struct ProjectHealthDecisions: Sendable {
         return reasons
     }
 
-    func save(_ reason: String?, finding: ProjectAudit.Finding, request: ProjectAuditRequest,
-        result: ProjectAuditResult) throws
-    {
+    func save(
+        _ reason: String?, finding: ProjectAudit.Finding, request: ProjectAuditRequest,
+        result: ProjectAuditResult
+    ) throws {
         guard result.freshness == .verified, result.report.findings.contains(where: { $0.id == finding.id }) else {
             throw WorkspaceError.stale
         }

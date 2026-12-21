@@ -15,9 +15,12 @@ struct ProjectAuditCheckout: Sendable {
     let complete: Bool
     let workingPaths: Set<Data>
 
-    static func read(_ checkout: ReviewCheckout, scope: String, git: ReviewGit, includeWorkingPaths: Bool = false) throws -> Self {
+    static func read(_ checkout: ReviewCheckout, scope: String, git: ReviewGit, includeWorkingPaths: Bool = false)
+        throws -> Self
+    {
         let snapshot = try git.read(checkout, includeWorkingPaths: includeWorkingPaths)
-        return Self(checkout: checkout, scope: try checkedScope(scope, in: checkout.path),
+        return Self(
+            checkout: checkout, scope: try checkedScope(scope, in: checkout.path),
             revision: snapshot.target.unborn ? nil : snapshot.target.head,
             branch: snapshot.target.branch.map { Data($0.utf8) }, digest: snapshot.digest, complete: snapshot.complete,
             workingPaths: snapshot.workingPaths ?? [])
@@ -52,14 +55,16 @@ struct ProjectAuditRequest: Identifiable, Sendable {
     let checkout: ProjectAuditCheckout
     let reportURL: URL?
 
-    init(id: String = UUID().uuidString, scope: String, checkout: ProjectAuditCheckout,
-        temporaryDirectory: URL = FileManager.default.temporaryDirectory)
-    {
+    init(
+        id: String = UUID().uuidString, scope: String, checkout: ProjectAuditCheckout,
+        temporaryDirectory: URL = FileManager.default.temporaryDirectory
+    ) {
         self.id = id
         self.scope = scope
         self.checkout = checkout
         if temporaryDirectory.isFileURL, let directory = try? physicalPath(temporaryDirectory.path),
-            !containsPath(checkout.checkout.path, directory) {
+            !containsPath(checkout.checkout.path, directory)
+        {
             reportURL = URL(fileURLWithPath: directory, isDirectory: true)
                 .appendingPathComponent("project-audit-\(UUID().uuidString).json")
         } else {
@@ -71,14 +76,16 @@ struct ProjectAuditRequest: Identifiable, Sendable {
         let revision = checkout.revision.map { ReviewPrompt.quote($0) } ?? "null"
         let delivery: String
         if let reportURL {
-            delivery = "Write the report as the sole JSON object in \(ReviewPrompt.quote(reportURL.path)). "
+            delivery =
+                "Write the report as the sole JSON object in \(ReviewPrompt.quote(reportURL.path)). "
                 + "This is the only permitted write. Verify the parent is the existing private temporary directory outside "
                 + "the checkout. Create the file exclusively with mode 0600. Do not overwrite any file or follow or create links. "
                 + "On success, confirm briefly in the terminal. If the path is unsafe or saving fails, return only the JSON object in the terminal."
         } else {
             delivery = "Do not write any files. Return only the JSON object in the terminal."
         }
-        return "Audit the selected working tree at \(ReviewPrompt.quote(checkout.checkout.path)) with repository-relative scope "
+        return
+            "Audit the selected working tree at \(ReviewPrompt.quote(checkout.checkout.path)) with repository-relative scope "
             + "\(ReviewPrompt.quote(scope)). Keep the checkout read-only. Do not edit the checkout, change Git state, run checks, or upload anything. "
             + "Produce a project-audit version 1 JSON object for requestId \(ReviewPrompt.quote(id)). "
             + "The requested HEAD is \(revision). Verify the actual checkout revision before reporting. " + delivery
@@ -98,7 +105,8 @@ struct ProjectAuditRequest: Identifiable, Sendable {
 
     func freshness(in observed: ProjectAuditCheckout) -> Freshness {
         guard checkout.checkout == observed.checkout, checkout.scope == observed.scope,
-            checkout.revision == observed.revision, checkout.branch == observed.branch, checkout.digest == observed.digest
+            checkout.revision == observed.revision, checkout.branch == observed.branch,
+            checkout.digest == observed.digest
         else { return .stale }
         return checkout.complete && observed.complete && observed.revision != nil ? .verified : .unverified
     }
@@ -119,7 +127,8 @@ struct ProjectAuditRequest: Identifiable, Sendable {
         let covered = evidence.allSatisfy { path, file in
             path == file.resolved && checkout.workingPaths.contains(path)
         }
-        return ProjectAuditResult(report: report, evidence: evidence, evidenceCovered: covered,
+        return ProjectAuditResult(
+            report: report, evidence: evidence, evidenceCovered: covered,
             freshness: freshness == .verified && (report.revision == nil || !covered) ? .unverified : freshness)
     }
 }
@@ -133,7 +142,8 @@ enum ProjectAuditReportFile {
             return try WorkflowDirectory.readFile(url.path, name: "the audit JSON file", limit: ProjectAudit.limit)
         } catch {
             if saved, (try? fileInfo(url.path) == nil) == true {
-                throw WorkspaceError("No saved report yet. Wait for the agent to finish, then try again, or choose a file.")
+                throw WorkspaceError(
+                    "No saved report yet. Wait for the agent to finish, then try again, or choose a file.")
             }
             throw error
         }
@@ -166,7 +176,9 @@ struct ProjectAuditResult: Sendable {
         return WorkflowText.hash(content + Data(hashes.joined().utf8))
     }
 
-    static func verify(_ citations: Set<ProjectAudit.Evidence>, in checkout: ReviewCheckout) throws -> [Data: VerifiedFile] {
+    static func verify(_ citations: Set<ProjectAudit.Evidence>, in checkout: ReviewCheckout) throws -> [Data:
+        VerifiedFile]
+    {
         let root = try verifiedRoot(checkout)
         defer { close(root) }
         var result: [Data: VerifiedFile] = [:]
@@ -174,7 +186,8 @@ struct ProjectAuditResult: Sendable {
         for (key, references) in Dictionary(grouping: citations, by: { Data($0.path.utf8) }) {
             try Task.checkCancellation()
             let file = String(decoding: key, as: UTF8.self)
-            let content = try read(file, under: root, checkoutPath: checkout.path, limit: min(remaining, ReviewPatch.limit))
+            let content = try read(
+                file, under: root, checkoutPath: checkout.path, limit: min(remaining, ReviewPatch.limit))
             remaining -= content.bytes.count
             guard references.allSatisfy({ $0.line <= content.lines.count }) else { throw invalid(file) }
             result[key] = VerifiedFile(resolved: content.resolved, hash: WorkflowText.hash(content.bytes))
@@ -187,13 +200,17 @@ struct ProjectAuditResult: Sendable {
         let root = try Self.verifiedRoot(checkout)
         defer { close(root) }
         let content = try Self.read(citation.path, under: root, checkoutPath: checkout.path, limit: ReviewPatch.limit)
-        guard evidence[Data(citation.path.utf8)] == VerifiedFile(resolved: content.resolved, hash: WorkflowText.hash(content.bytes)),
-            citation.line <= content.lines.count else {
+        guard
+            evidence[Data(citation.path.utf8)]
+                == VerifiedFile(resolved: content.resolved, hash: WorkflowText.hash(content.bytes)),
+            citation.line <= content.lines.count
+        else {
             throw WorkspaceError.changed
         }
         let first = max(1, citation.line - 8)
         let last = min(content.lines.count, citation.line + 8)
-        return ProjectAuditSource(citation: citation, firstLine: first,
+        return ProjectAuditSource(
+            citation: citation, firstLine: first,
             lines: content.lines[(first - 1)..<last].map {
                 String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .newlines)
             })
@@ -210,9 +227,10 @@ struct ProjectAuditResult: Sendable {
         return root
     }
 
-    private static func read(_ file: String, under root: Int32, checkoutPath: String,
-        limit: Int) throws -> (resolved: Data, bytes: Data, lines: [Data])
-    {
+    private static func read(
+        _ file: String, under root: Int32, checkoutPath: String,
+        limit: Int
+    ) throws -> (resolved: Data, bytes: Data, lines: [Data]) {
         guard ProjectAudit.validPath(file) else { throw invalid(file) }
         do {
             let path = try ProjectAuditCheckout.resolved(file, in: checkoutPath)
@@ -227,6 +245,7 @@ struct ProjectAuditResult: Sendable {
     }
 
     private static func invalid(_ file: String) -> WorkspaceError {
-        WorkspaceError("Could not verify a bounded source location inside the checkout for \(ReviewFile.display(file)).")
+        WorkspaceError(
+            "Could not verify a bounded source location inside the checkout for \(ReviewFile.display(file)).")
     }
 }

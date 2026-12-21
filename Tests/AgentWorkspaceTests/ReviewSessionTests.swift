@@ -12,7 +12,9 @@ struct ReviewSessionTests {
         defer { tmux.cleanup() }
         let fixture = try GitFixture()
         let executable = fixture.root.appendingPathComponent(try #require(program.executable))
-        try fixture.script(executable, """
+        try fixture.script(
+            executable,
+            """
             set -eu
             [ "$1" = "--worktree" ]
             while [ ! -f "$HOME/create-worktree" ]; do /bin/sleep 0.02; done
@@ -127,7 +129,9 @@ struct ReviewSessionTests {
         }
         try #require(Set(live()) == Set([first.path, second.path]))
         try tmux.command(session.socket, ["set-option", "-t", "=workspace:", "@aw-task", "unknown"])
-        defer { _ = try? tmux.command(session.socket, ["set-option", "-t", "=workspace:", "@aw-task", session.task.id]) }
+        defer {
+            _ = try? tmux.command(session.socket, ["set-option", "-t", "=workspace:", "@aw-task", session.task.id])
+        }
         try #require(try await terminal.manager.terminalSnapshot(session) == nil)
         let review = ReviewController(git: ReviewGit(store: WorkspaceStore(location: fixture.support)))
         await review.open(context) { isCurrent in
@@ -145,7 +149,9 @@ struct ReviewSessionTests {
         let fixture = try GitFixture()
         let executable = fixture.root.appendingPathComponent(try #require(program.executable))
         // Capture every byte in a private tmux pane. No provider or interactive account is used.
-        try fixture.script(executable, """
+        try fixture.script(
+            executable,
+            """
             stty raw -echo
             exec /bin/cat > "$HOME/input"
             """)
@@ -169,7 +175,8 @@ struct ReviewSessionTests {
             }
         }
         let host = NSHostingView(rootView: detail(reviewing: false))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 640),
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1100, height: 640),
             styleMask: [.titled, .resizable], backing: .buffered, defer: true)
         window.contentView = host
         defer { window.contentView = nil }
@@ -183,7 +190,9 @@ struct ReviewSessionTests {
                 try await Task.sleep(for: .milliseconds(10))
             }
             let bytes = (try? Data(contentsOf: input))?.count ?? 0
-            try #require(check(), """
+            try #require(
+                check(),
+                """
                 Step \(line) · \(terminal.phase) · \(terminal.errorMessage ?? terminal.checkoutError ?? "No error") · \(bytes) bytes
                 Display \(String(describing: terminal.display?.frame)) · \(String(describing: terminal.size))
                 """)
@@ -220,10 +229,11 @@ struct ReviewSessionTests {
         let prompt = "Explain the selection. Respond with analysis only. Source data: [1,2,4,\"let x = 1\"]"
         #expect(try await chat.isAvailable())
         var checked = false
-        #expect(try await !chat.insert(prompt, asPrompt: true) {
-            checked = true
-            return false
-        })
+        #expect(
+            try await !chat.insert(prompt, asPrompt: true) {
+                checked = true
+                return false
+            })
         #expect(checked)
         #expect(try Data(contentsOf: input) == referenced)
         #expect(try await chat.insert(prompt, asPrompt: true))
@@ -245,7 +255,8 @@ struct ReviewSessionTests {
         #expect(try await !chat.insert(reference))
         if program == .copilot {
             // An existing session without a launch pin can still verify its original CLI startup.
-            try tmux.command(session.socket, ["set-option", "-u", "-t", "=workspace:", TerminalLaunch.directAgentPIDOption])
+            try tmux.command(
+                session.socket, ["set-option", "-u", "-t", "=workspace:", TerminalLaunch.directAgentPIDOption])
         }
         terminal.resume(session)
         try await wait { terminal.phase == .attached }
@@ -272,8 +283,12 @@ struct ReviewSessionTests {
 
         // Respawning the original pane preserves its IDs, but a new shell must not receive a draft.
         let replacement = tmux.folder.appendingPathComponent("replacement-input")
-        try tmux.command(session.socket, ["respawn-pane", "-k", "-t", "%0",
-            "/bin/sh", "-c", #"stty raw -echo; exec /bin/cat > "$HOME/replacement-input""#])
+        try tmux.command(
+            session.socket,
+            [
+                "respawn-pane", "-k", "-t", "%0",
+                "/bin/sh", "-c", #"stty raw -echo; exec /bin/cat > "$HOME/replacement-input""#,
+            ])
         try await wait { FileManager.default.fileExists(atPath: replacement.path) }
         #expect(try await !reconnected.isAvailable())
         #expect(try await !reconnected.insert(prompt, asPrompt: true))

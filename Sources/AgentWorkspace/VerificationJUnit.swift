@@ -78,37 +78,51 @@ private final class JUnitReader: NSObject, XMLParserDelegate {
     private(set) var incomplete = false
     private(set) var invalid = false
 
-    func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?,
-        qualifiedName: String?, attributes: [String: String])
-    {
+    func parser(
+        _ parser: XMLParser, didStartElement name: String, namespaceURI: String?,
+        qualifiedName: String?, attributes: [String: String]
+    ) {
         let parent = elements.last
         elements.append(name)
         elementCount += 1
         guard elements.count <= 32, elementCount <= 12_000,
             parent != nil || ["testsuite", "testsuites"].contains(name)
-        else { reject(parser); return }
+        else {
+            reject(parser)
+            return
+        }
 
         switch (name, parent) {
         case ("testsuites", nil):
             aggregate = counts(attributes)
         case ("testsuite", nil), ("testsuite", "testsuites"), ("testsuite", "testsuite"):
             guard nextSuite < 200, test == nil, let title = identifier(attributes["name"]) else {
-                reject(parser); return
+                reject(parser)
+                return
             }
-            openSuites.append(OpenSuite(id: nextSuite, names: (openSuites.last?.names ?? []) + [title],
-                duration: duration(attributes["time"]), counts: counts(attributes)))
+            openSuites.append(
+                OpenSuite(
+                    id: nextSuite, names: (openSuites.last?.names ?? []) + [title],
+                    duration: duration(attributes["time"]), counts: counts(attributes)))
             nextSuite += 1
         case ("testcase", "testsuite"):
             guard test == nil, let suite = openSuites.last, seenCases < 1_000,
                 let name = identifier(attributes["name"]),
                 let className = identifier(attributes["classname"] ?? suite.names.last)
-            else { reject(parser); return }
+            else {
+                reject(parser)
+                return
+            }
             unsupportedStatus = attributes["status"].map { !["run", "passed"].contains($0.lowercased()) } ?? false
-            test = .init(id: seenCases, identity: .init(suite: suite.names, className: className, name: name),
+            test = .init(
+                id: seenCases, identity: .init(suite: suite.names, className: className, name: name),
                 duration: duration(attributes["time"]))
             seenCases += 1
         case ("failure", "testcase"), ("error", "testcase"), ("skipped", "testcase"):
-            guard test?.outcome == .passed else { reject(parser); return }
+            guard test?.outcome == .passed else {
+                reject(parser)
+                return
+            }
             test?.outcome = name == "failure" ? .failed : name == "error" ? .error : .skipped
             detailDepth = elements.count
             let metadata = [attributes["type"], attributes["message"]].compactMap { $0 }.joined(separator: " · ")
@@ -131,20 +145,24 @@ private final class JUnitReader: NSObject, XMLParserDelegate {
         if detailDepth == elements.count { detailDepth = nil }
         switch name {
         case "testcase":
-            guard var test, !openSuites.isEmpty else { reject(parser); return }
+            guard var test, !openSuites.isEmpty else {
+                reject(parser)
+                return
+            }
             self.test = nil
             if unsupportedStatus {
                 incomplete = true
                 if test.outcome == .passed { test.outcome = .unknown }
             }
             openSuites[openSuites.count - 1].tests.append(test)
-            let key = switch test.outcome {
-            case .failed: "failures"
-            case .error: "errors"
-            case .skipped: "skipped"
-            case .passed: "passed"
-            case .unknown: "unknown"
-            }
+            let key =
+                switch test.outcome {
+                case .failed: "failures"
+                case .error: "errors"
+                case .skipped: "skipped"
+                case .passed: "passed"
+                case .unknown: "unknown"
+                }
             totals["tests", default: 0] += 1
             totals[key, default: 0] += 1
             for index in openSuites.indices {
@@ -152,7 +170,10 @@ private final class JUnitReader: NSObject, XMLParserDelegate {
                 openSuites[index].totals[key, default: 0] += 1
             }
         case "testsuite":
-            guard let suite = openSuites.popLast() else { reject(parser); return }
+            guard let suite = openSuites.popLast() else {
+                reject(parser)
+                return
+            }
             checkCounts(suite.counts, against: suite.totals)
             suites.append(.init(id: suite.id, names: suite.names, duration: suite.duration, tests: suite.tests))
         case "testsuites":
@@ -186,7 +207,10 @@ private final class JUnitReader: NSObject, XMLParserDelegate {
 
     private func duration(_ value: String?) -> Double? {
         guard let value else { return nil }
-        guard let seconds = Double(value), seconds.isFinite, seconds >= 0 else { incomplete = true; return nil }
+        guard let seconds = Double(value), seconds.isFinite, seconds >= 0 else {
+            incomplete = true
+            return nil
+        }
         return seconds
     }
 
@@ -194,7 +218,10 @@ private final class JUnitReader: NSObject, XMLParserDelegate {
         var counts: [String: Int] = [:]
         for key in ["tests", "failures", "errors", "skipped", "disabled"] {
             guard let value = attributes[key] else { continue }
-            guard let count = Int(value), count >= 0 else { incomplete = true; continue }
+            guard let count = Int(value), count >= 0 else {
+                incomplete = true
+                continue
+            }
             counts[key] = count
         }
         return counts

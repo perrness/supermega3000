@@ -27,11 +27,13 @@ struct WorkingOutline: View {
             GeometryReader { proxy in
                 let size = proxy.size
                 let diameter = hypot(size.width, size.height) + 2
-                AngularGradient(colors: [.clear, .white, .clear, .clear, .clear, .clear, .clear],
-                    center: .center)
-                    .frame(width: diameter, height: diameter)
-                    .rotationEffect(.degrees(spinning ? 360 : 0))
-                    .position(x: size.width / 2, y: size.height / 2)
+                AngularGradient(
+                    colors: [.clear, .white, .clear, .clear, .clear, .clear, .clear],
+                    center: .center
+                )
+                .frame(width: diameter, height: diameter)
+                .rotationEffect(.degrees(spinning ? 360 : 0))
+                .position(x: size.width / 2, y: size.height / 2)
             }
             .onAppear {
                 withAnimation(.linear(duration: 3.5).repeatForever(autoreverses: false)) { spinning = true }
@@ -51,14 +53,16 @@ struct WorkingBar: View {
                     GeometryReader { proxy in
                         let width = proxy.size.width
                         let length = min(230, width * 0.45)
-                        LinearGradient(colors: [.clear, .white.opacity(0.65), .white, .clear],
-                            startPoint: .leading, endPoint: .trailing)
-                            .frame(width: length)
-                            .phaseAnimator([false, true]) { light, right in
-                                light.offset(x: right ? width - length : 0)
-                            } animation: { _ in
-                                .easeInOut(duration: 1.8)
-                            }
+                        LinearGradient(
+                            colors: [.clear, .white.opacity(0.65), .white, .clear],
+                            startPoint: .leading, endPoint: .trailing
+                        )
+                        .frame(width: length)
+                        .phaseAnimator([false, true]) { light, right in
+                            light.offset(x: right ? width - length : 0)
+                        } animation: { _ in
+                            .easeInOut(duration: 1.8)
+                        }
                     }
                 }
             }
@@ -80,9 +84,11 @@ struct TerminalFrame: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             if theme == .gta6 {
-                EllipticalGradient(colors: [palette.edge.opacity(0.15), .clear],
+                EllipticalGradient(
+                    colors: [palette.edge.opacity(0.15), .clear],
                     center: UnitPoint(x: 0.9, y: -0.08), endRadiusFraction: 0.45)
-                EllipticalGradient(colors: [palette.working.opacity(0.12), .clear],
+                EllipticalGradient(
+                    colors: [palette.working.opacity(0.12), .clear],
                     center: UnitPoint(x: 0.08, y: 1.1), endRadiusFraction: 0.42)
             }
             if theme == .gta6 || working {

@@ -58,77 +58,141 @@ struct WorkspaceShortcutGuide: View {
     @ViewState private var scrollIndex = 0
 
     private let groups: [(String, [Row])] = [
-        ("Workspace", [
-            Row(.palette, "Find actions and jump to any running session, available terminal tab, task or loaded issue. Use ↑ and ↓ to select, Return to run, or Escape to cancel."),
-            Row(.guide, "Open this guide from the Help menu."),
-            Row(.openRepository, "Search by name or path. Press Return to resume the latest repository terminal or start a shell."),
-            Row(.newSession), Row(.launch, "When a task is ready to launch."),
-            Row(.resume, "When the selected session is detached outside Review."),
-            Row(.refresh, "Outside Review."), Row(.review, "Open Review or go back to the terminal."),
-            Row(.library, "Open Library and focus its search, or hide Library and return focus to the active terminal. From Review, open Library alongside the terminal."),
-            Row("Run Skill", WorkspaceCommand.palette.hint,
-                "Search for Run Skill, then search by skill name and preview the prompt."),
-            Row("Analyze Project", WorkspaceCommand.palette.hint,
-                "Open Project Health. Use ⇧⌘Return to prepare an audit and ⌃⌘I to import the JSON report."),
-            Row("Show or Hide Sidebar", "⌃⌘S", "Use the macOS View menu to toggle the sidebar."),
-        ]),
-        ("Terminal tabs", [
-            Row(.focus, "Send keyboard input to the active terminal. In Review this reveals the session panel."),
-            Row(.newTab),
-            Row.numbers(.tab, "Tabs are numbered from left to right in the active shell session."),
-            Row(.cycle(.tab, .previous), "Use the arrow shortcut on any keyboard layout. The bracket shortcut is shown for a US keyboard."),
-            Row(.cycle(.tab, .next), "Use the arrow shortcut on any keyboard layout. The bracket shortcut is shown for a US keyboard."),
-        ]),
-        ("Running sessions", [
-            Row.numbers(.session, "Running sessions are numbered in sidebar order. A session already on screen keeps its pane."),
-            Row(.cycle(.session, .previous)), Row(.cycle(.session, .next)),
-        ]),
-        ("Split panes", [
-            Row(.split), Row.numbers(.pane, "Use the numbers in the split pane headers. Empty panes can be selected."),
-            Row(.cycle(.pane, .previous)), Row(.cycle(.pane, .next)),
-            Row("Change pane count or close the active pane", WorkspaceCommand.palette.hint,
-                "Search for Show 2 Panes, Show 3 Panes, Show 4 Panes or Close Active Pane. Closing a pane leaves its session running."),
-        ]),
-        ("Manage sessions and tabs", [
-            Row("Close Tab, Stop Session, Restart Session", WorkspaceCommand.palette.hint,
-                "Find the action in the command menu. Each asks for confirmation."),
-            Row("Refresh, resume or detach a session", WorkspaceCommand.palette.hint,
-                "Search for the action. Detaching leaves the session running."),
-            Row("Rename Session and Copy Attach Command", WorkspaceCommand.palette.hint,
-                "Search by action name when a session is selected."),
-            Row("Keep Awake", WorkspaceCommand.palette.hint, "Search for Keep Awake and choose a duration, Until Quit, or Off."),
-        ]),
-        ("Review", [
-            Row("Refresh uncommitted changes", ContextShortcut.refreshReview, "Uses ⌘R while Review is open."),
-            Row("Previous file", ContextShortcut.previousFile), Row("Next file", ContextShortcut.nextFile),
-            Row("Mark viewed and advance", ContextShortcut.markViewed, "Advance to the next unviewed change."),
-            Row("Toggle line wrapping", ContextShortcut.wrap), Row("Find in displayed lines", ContextShortcut.find),
-            Row("Next match", ContextShortcut.nextMatch), Row("Previous match", ContextShortcut.previousMatch),
-            Row("Open Review Actions", ContextShortcut.reviewActions, "Focus the review code table and select lines."),
-            Row("Add selected references to Chat", ContextShortcut.insertReference, "Insert paths and line numbers without submitting."),
-        ]),
-        ("Git", [
-            Row("Show or Hide Git Options", WorkspaceCommand.palette.hint, "Available when preparing to launch a terminal."),
-            Row("Use Latest Main", ContextShortcut.latestMain, "Available in the Git launch options when the checkout has a main branch and origin."),
-        ]),
-        ("Editing and terminal input", [
-            Row("Cut", ContextShortcut.cut, "When editing text."),
-            Row("Copy", ContextShortcut.copy, "In the terminal, drag to select text, then press ⌘C."),
-            Row("Paste Text", ContextShortcut.paste), Row("Select All", ContextShortcut.selectAll),
-            Row("Paste an image in Codex or Copilot", "⌃V", "With an image copied, use the agent’s paste shortcut."),
-            Row("Click or drag in a terminal app", "⌥ + Click or Drag"),
-            Row("Insert a newline in agent chat", ContextShortcut.terminalNewline, "When Codex or Copilot has the terminal foreground."),
-            Row("Close Window", ContextShortcut.closeWindow, "Detaches this window’s terminals so the sessions can be resumed."),
-        ]),
+        (
+            "Workspace",
+            [
+                Row(
+                    .palette,
+                    "Find actions and jump to any running session, available terminal tab, task or loaded issue. Use ↑ and ↓ to select, Return to run, or Escape to cancel."
+                ),
+                Row(.guide, "Open this guide from the Help menu."),
+                Row(
+                    .openRepository,
+                    "Search by name or path. Press Return to resume the latest repository terminal or start a shell."),
+                Row(.newSession), Row(.launch, "When a task is ready to launch."),
+                Row(.resume, "When the selected session is detached outside Review."),
+                Row(.refresh, "Outside Review."), Row(.review, "Open Review or go back to the terminal."),
+                Row(
+                    .library,
+                    "Open Library and focus its search, or hide Library and return focus to the active terminal. From Review, open Library alongside the terminal."
+                ),
+                Row(
+                    "Run Skill", WorkspaceCommand.palette.hint,
+                    "Search for Run Skill, then search by skill name and preview the prompt."),
+                Row(
+                    "Analyze Project", WorkspaceCommand.palette.hint,
+                    "Open Project Health. Use ⇧⌘Return to prepare an audit and ⌃⌘I to import the JSON report."),
+                Row("Show or Hide Sidebar", "⌃⌘S", "Use the macOS View menu to toggle the sidebar."),
+            ]
+        ),
+        (
+            "Terminal tabs",
+            [
+                Row(.focus, "Send keyboard input to the active terminal. In Review this reveals the session panel."),
+                Row(.newTab),
+                Row.numbers(.tab, "Tabs are numbered from left to right in the active shell session."),
+                Row(
+                    .cycle(.tab, .previous),
+                    "Use the arrow shortcut on any keyboard layout. The bracket shortcut is shown for a US keyboard."),
+                Row(
+                    .cycle(.tab, .next),
+                    "Use the arrow shortcut on any keyboard layout. The bracket shortcut is shown for a US keyboard."),
+            ]
+        ),
+        (
+            "Running sessions",
+            [
+                Row.numbers(
+                    .session,
+                    "Running sessions are numbered in sidebar order. A session already on screen keeps its pane."),
+                Row(.cycle(.session, .previous)), Row(.cycle(.session, .next)),
+            ]
+        ),
+        (
+            "Split panes",
+            [
+                Row(.split),
+                Row.numbers(.pane, "Use the numbers in the split pane headers. Empty panes can be selected."),
+                Row(.cycle(.pane, .previous)), Row(.cycle(.pane, .next)),
+                Row(
+                    "Change pane count or close the active pane", WorkspaceCommand.palette.hint,
+                    "Search for Show 2 Panes, Show 3 Panes, Show 4 Panes or Close Active Pane. Closing a pane leaves its session running."
+                ),
+            ]
+        ),
+        (
+            "Manage sessions and tabs",
+            [
+                Row(
+                    "Close Tab, Stop Session, Restart Session", WorkspaceCommand.palette.hint,
+                    "Find the action in the command menu. Each asks for confirmation."),
+                Row(
+                    "Refresh, resume or detach a session", WorkspaceCommand.palette.hint,
+                    "Search for the action. Detaching leaves the session running."),
+                Row(
+                    "Rename Session and Copy Attach Command", WorkspaceCommand.palette.hint,
+                    "Search by action name when a session is selected."),
+                Row(
+                    "Keep Awake", WorkspaceCommand.palette.hint,
+                    "Search for Keep Awake and choose a duration, Until Quit, or Off."),
+            ]
+        ),
+        (
+            "Review",
+            [
+                Row("Refresh uncommitted changes", ContextShortcut.refreshReview, "Uses ⌘R while Review is open."),
+                Row("Previous file", ContextShortcut.previousFile), Row("Next file", ContextShortcut.nextFile),
+                Row("Mark viewed and advance", ContextShortcut.markViewed, "Advance to the next unviewed change."),
+                Row("Toggle line wrapping", ContextShortcut.wrap), Row("Find in displayed lines", ContextShortcut.find),
+                Row("Next match", ContextShortcut.nextMatch), Row("Previous match", ContextShortcut.previousMatch),
+                Row(
+                    "Open Review Actions", ContextShortcut.reviewActions,
+                    "Focus the review code table and select lines."),
+                Row(
+                    "Add selected references to Chat", ContextShortcut.insertReference,
+                    "Insert paths and line numbers without submitting."),
+            ]
+        ),
+        (
+            "Git",
+            [
+                Row(
+                    "Show or Hide Git Options", WorkspaceCommand.palette.hint,
+                    "Available when preparing to launch a terminal."),
+                Row(
+                    "Use Latest Main", ContextShortcut.latestMain,
+                    "Available in the Git launch options when the checkout has a main branch and origin."),
+            ]
+        ),
+        (
+            "Editing and terminal input",
+            [
+                Row("Cut", ContextShortcut.cut, "When editing text."),
+                Row("Copy", ContextShortcut.copy, "In the terminal, drag to select text, then press ⌘C."),
+                Row("Paste Text", ContextShortcut.paste), Row("Select All", ContextShortcut.selectAll),
+                Row(
+                    "Paste an image in Codex or Copilot", "⌃V", "With an image copied, use the agent’s paste shortcut."),
+                Row("Click or drag in a terminal app", "⌥ + Click or Drag"),
+                Row(
+                    "Insert a newline in agent chat", ContextShortcut.terminalNewline,
+                    "When Codex or Copilot has the terminal foreground."),
+                Row(
+                    "Close Window", ContextShortcut.closeWindow,
+                    "Detaches this window’s terminals so the sessions can be resumed."),
+            ]
+        ),
     ]
 
     var body: some View {
         let words = query.split(whereSeparator: \.isWhitespace)
         let matches = groups.map { group, rows in
-            (group, rows.filter { row in
-                let text = "\(group) \(row.title) \(row.detail) \(row.keys)"
-                return words.allSatisfy { text.localizedStandardContains(String($0)) }
-            })
+            (
+                group,
+                rows.filter { row in
+                    let text = "\(group) \(row.title) \(row.detail) \(row.keys)"
+                    return words.allSatisfy { text.localizedStandardContains(String($0)) }
+                }
+            )
         }.filter { !$0.1.isEmpty }
         let rows = matches.flatMap(\.1)
         return VStack(alignment: .leading, spacing: 12) {

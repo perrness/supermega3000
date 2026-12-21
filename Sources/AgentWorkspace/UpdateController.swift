@@ -1,6 +1,6 @@
 import AgentWorkspaceUpdate
-import Observation
 import AppKit
+import Observation
 
 @MainActor
 @Observable
@@ -12,7 +12,9 @@ final class UpdateController {
     private let bundle: URL
     private let installed: ReleaseVersion?
     private let latest: @Sendable (ReleaseVersion) async throws -> UpdateOffer?
-    private let prepare: @Sendable (UpdateOffer, URL, @escaping @Sendable (UpdatePreparationProgress) -> Void) async throws -> PreparedUpdate
+    private let prepare:
+        @Sendable (UpdateOffer, URL, @escaping @Sendable (UpdatePreparationProgress) -> Void) async throws ->
+            PreparedUpdate
     private let scheduleQuit: (@escaping @MainActor @Sendable () -> Void) -> Void
     private let requestQuit: () -> Void
     private var periodic: Task<Void, Never>?
@@ -32,7 +34,9 @@ final class UpdateController {
     init(
         bundle: Bundle = .main,
         latest: @escaping @Sendable (ReleaseVersion) async throws -> UpdateOffer? = UpdateClient().latest,
-        prepare: @escaping @Sendable (UpdateOffer, URL, @escaping @Sendable (UpdatePreparationProgress) -> Void) async throws -> PreparedUpdate = UpdateClient().prepare,
+        prepare:
+            @escaping @Sendable (UpdateOffer, URL, @escaping @Sendable (UpdatePreparationProgress) -> Void) async throws
+            -> PreparedUpdate = UpdateClient().prepare,
         scheduleQuit: @escaping (@escaping @MainActor @Sendable () -> Void) -> Void = { action in
             // AppKit's termination loop can service the asynchronous workflow save from here.
             RunLoop.main.perform { MainActor.assumeIsolated { action() } }
@@ -46,7 +50,8 @@ final class UpdateController {
         if let installed {
             versionLabel = "Version \(installed)"
         } else if let version = (info["CFBundleShortVersionString"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines), !version.isEmpty {
+            .trimmingCharacters(in: .whitespacesAndNewlines), !version.isEmpty
+        {
             versionLabel = "Version \(version) (development)"
         } else {
             versionLabel = "Development build"
@@ -92,8 +97,7 @@ final class UpdateController {
         periodic = Task { [weak self] in
             while self != nil && !Task.isCancelled {
                 self?.check(manual: false)
-                do { try await Task.sleep(for: .seconds(6 * 60 * 60)) }
-                catch { return }
+                do { try await Task.sleep(for: .seconds(6 * 60 * 60)) } catch { return }
             }
         }
     }

@@ -12,7 +12,8 @@ extension LibraryUpstream {
         let temporary = FileManager.default.temporaryDirectory.appending(path: "upstream-report.XXXXXX")
         var template = Array(temporary.path.utf8CString)
         guard template.withUnsafeMutableBufferPointer({ mkdtemp($0.baseAddress!) }) != nil,
-              let directory = String(bytes: template.dropLast().map { UInt8(bitPattern: $0) }, encoding: .utf8) else {
+            let directory = String(bytes: template.dropLast().map { UInt8(bitPattern: $0) }, encoding: .utf8)
+        else {
             throw WorkflowError("Cannot create private scratch space for the report archive.")
         }
         defer { try? FileManager.default.removeItem(atPath: directory) }
@@ -26,7 +27,8 @@ extension LibraryUpstream {
             process.environment = ["PATH": "/usr/bin:/bin", "LC_ALL": "C"]
             process.arguments = arguments
             do {
-                let result = try CommandOutput(process, timeout: 5, limit: limit,
+                let result = try CommandOutput(
+                    process, timeout: 5, limit: limit,
                     cancellation: { try Task.checkCancellation() })
                 try require(result.status == 0 && result.stderr.isEmpty, "Cannot read the upstream report archive.")
                 return result.stdout
@@ -39,13 +41,15 @@ extension LibraryUpstream {
 
         let listing = try unzip(["-Z", "-1", copy.path], limit: 1024)
         let names = String(decoding: listing, as: UTF8.self).split(separator: "\n").map(String.init)
-        try require(names.sorted() == ["report.json"] || names.sorted() == ["report.json", "summary.md"],
+        try require(
+            names.sorted() == ["report.json"] || names.sorted() == ["report.json", "summary.md"],
             "Expected report.json and optional summary.md at the archive root.")
         let details = try unzip(["-Z", "-l", copy.path], limit: 4096)
         let rows = String(decoding: details, as: UTF8.self).split(separator: "\n")
-        try require(names.allSatisfy { name in
-            rows.contains { $0.hasPrefix("-") && $0.hasSuffix(" " + name) }
-        }, "Archive entries must be regular files.")
+        try require(
+            names.allSatisfy { name in
+                rows.contains { $0.hasPrefix("-") && $0.hasSuffix(" " + name) }
+            }, "Archive entries must be regular files.")
         return try unzip(["-p", copy.path, "report.json"], limit: reportLimit)
     }
 }

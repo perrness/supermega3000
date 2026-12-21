@@ -139,7 +139,8 @@ struct JiraTests {
         func panePicker(in view: NSView) -> NSSegmentedControl? {
             if view.isHidden { return nil }
             if let control = view as? NSSegmentedControl, control.segmentCount > 0,
-               control.label(forSegment: 0) == "Single" {
+                control.label(forSegment: 0) == "Single"
+            {
                 return control
             }
             return view.subviews.lazy.compactMap { panePicker(in: $0) }.first
@@ -154,7 +155,8 @@ struct JiraTests {
         }
         func checkToolbar(width: CGFloat, split: Bool, extra: [String] = []) async throws {
             window.setContentSize(NSSize(width: width, height: 620))
-            let expected = ["Issue Details", "Manage Worktree…", "Library", "PRs", "Health", "Review", "Keep Awake"]
+            let expected =
+                ["Issue Details", "Manage Worktree…", "Library", "PRs", "Health", "Review", "Keep Awake"]
                 + (split ? [] : ["Split"]) + extra
             let absent = ["Restart", "Detach", "Stop", "Themes", "Single"] + (split ? ["Split"] : [])
             func visibleLabels() -> [String] {
@@ -168,7 +170,8 @@ struct JiraTests {
                 labels = visibleLabels()
             }
             let missing = expected.filter { !labels.contains($0) }
-            #expect(missing.isEmpty, "\(Int(width)) pt with split \(split) \(extra): missing \(missing); visible \(labels)")
+            #expect(
+                missing.isEmpty, "\(Int(width)) pt with split \(split) \(extra): missing \(missing); visible \(labels)")
             let allLabels = try #require(window.toolbar?.items.map(\.label))
             #expect(absent.allSatisfy { !allLabels.contains($0) })
             if split {
@@ -193,9 +196,10 @@ struct JiraTests {
         for width: CGFloat in [1120, 918] {
             try await checkToolbar(width: width, split: true, extra: ["Resume"])
         }
-        let menu = try #require(window.toolbar?.items.first(where: {
-            $0.label == "Keep Awake"
-        })?.menuFormRepresentation?.submenu)
+        let menu = try #require(
+            window.toolbar?.items.first(where: {
+                $0.label == "Keep Awake"
+            })?.menuFormRepresentation?.submenu)
         let off = try #require(menu.items.firstIndex(where: { $0.title == "Off" }))
         menu.performActionForItem(at: off)
         try await waitUntil { keepAwake.choice == .off }
@@ -242,7 +246,8 @@ struct JiraTests {
                 terminal: terminal, jira: jira, github: github, savedTasks: flows.savedTasks, hiddenTasks: hidden)
         }
         func commands() -> [SidebarTasks.Row] {
-            SidebarTasks.commandRows(terminal: terminal, jira: jira, github: github, savedTasks: flows.savedTasks,
+            SidebarTasks.commandRows(
+                terminal: terminal, jira: jira, github: github, savedTasks: flows.savedTasks,
                 hiddenTasks: hidden)
         }
         hidden.hide(task)
@@ -627,7 +632,8 @@ struct JiraTests {
         let terminal = TerminalController()
         let github = GitHubIssues()
         func commandTasks() -> [SidebarTasks.Row] {
-            SidebarTasks.commandRows(terminal: terminal, jira: jira, github: github, savedTasks: [],
+            SidebarTasks.commandRows(
+                terminal: terminal, jira: jira, github: github, savedTasks: [],
                 hiddenTasks: hidden)
         }
         #expect(commandTasks().map(\.key) == ["DEV-8", "NEW-2"])

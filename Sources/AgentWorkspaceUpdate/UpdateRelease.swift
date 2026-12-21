@@ -9,10 +9,12 @@ package struct ReleaseVersion: Comparable, CustomStringConvertible, Sendable {
 
     package init?(_ string: String) {
         let parts = string.split(separator: ".", omittingEmptySubsequences: false)
-        guard parts.count == 3, parts.allSatisfy({
-            !$0.isEmpty && ($0.count == 1 || $0.first != "0")
-                && $0.utf8.allSatisfy { (48...57).contains($0) }
-        }), let major = UInt64(parts[0]), let minor = UInt64(parts[1]), let patch = UInt64(parts[2]) else { return nil }
+        guard parts.count == 3,
+            parts.allSatisfy({
+                !$0.isEmpty && ($0.count == 1 || $0.first != "0")
+                    && $0.utf8.allSatisfy { (48...57).contains($0) }
+            }), let major = UInt64(parts[0]), let minor = UInt64(parts[1]), let patch = UInt64(parts[2])
+        else { return nil }
         self.major = major
         self.minor = minor
         self.patch = patch

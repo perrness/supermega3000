@@ -30,8 +30,7 @@ struct PullRequestViewer: Decodable, Equatable, Sendable {
     let login: String
 
     var valid: Bool {
-        GitHubPullRequestClient.validID(id) &&
-            login.wholeMatch(of: /[a-zA-Z0-9][a-zA-Z0-9_\-]{0,38}/) != nil
+        GitHubPullRequestClient.validID(id) && login.wholeMatch(of: /[a-zA-Z0-9][a-zA-Z0-9_\-]{0,38}/) != nil
     }
 }
 
@@ -158,17 +157,22 @@ struct GitHubPullRequestClient: Sendable {
             let commit = commits?.nodes.flatMap { nodes in nodes.count == 1 ? nodes[0]?.commit : nil }
             return GitHubPullRequest(
                 id: id, number: number, title: title, state: state, isDraft: isDraft,
-                repository: slug, headRepository: signals.contains(.head) ? nil
+                repository: slug,
+                headRepository: signals.contains(.head)
+                    ? nil
                     : headRepository.flatMap { GitHubRepository(slug: $0.nameWithOwner) },
                 headRef: headRefName, updatedAt: updatedAt,
                 comments: signals.contains(.comments) ? nil : totalCommentsCount.flatMap { $0 >= 0 ? $0 : nil },
                 reviewDecision: signals.contains(.review) ? nil : reviewDecision,
-                checkState: signals.contains(.checks) ? nil
+                checkState: signals.contains(.checks)
+                    ? nil
                     : commit?.statusCheckRollup?.state,
                 unavailableSignals: signals,
-                checkCommit: signals.contains(.checks) ? nil : commit?.oid.flatMap {
-                    $0.wholeMatch(of: /[a-fA-F0-9]{40}/) != nil ? $0.lowercased() : nil
-                })
+                checkCommit: signals.contains(.checks)
+                    ? nil
+                    : commit?.oid.flatMap {
+                        $0.wholeMatch(of: /[a-fA-F0-9]{40}/) != nil ? $0.lowercased() : nil
+                    })
         }
     }
 
@@ -199,8 +203,11 @@ struct GitHubPullRequestClient: Sendable {
 
                 init(from decoder: any Decoder) throws {
                     let value = try decoder.singleValueContainer()
-                    if let key = try? value.decode(String.self) { self = .key(key) }
-                    else { self = .index(try value.decode(Int.self)) }
+                    if let key = try? value.decode(String.self) {
+                        self = .key(key)
+                    } else {
+                        self = .index(try value.decode(Int.self))
+                    }
                 }
             }
             let path: [Segment]?
@@ -216,7 +223,10 @@ struct GitHubPullRequestClient: Sendable {
                     return (index, .suppress(.head))
                 case [.key("commits"), .key("nodes"), .index(0), .key("commit"), .key("oid")],
                     [.key("commits"), .key("nodes"), .index(0), .key("commit"), .key("statusCheckRollup")],
-                    [.key("commits"), .key("nodes"), .index(0), .key("commit"), .key("statusCheckRollup"), .key("state")]:
+                    [
+                        .key("commits"), .key("nodes"), .index(0), .key("commit"), .key("statusCheckRollup"),
+                        .key("state"),
+                    ]:
                     return (index, .suppress(.checks))
                 case [], [.key("id")], [.key("number")], [.key("title")], [.key("state")], [.key("isDraft")],
                     [.key("headRefName")], [.key("updatedAt")], [.key("author")], [.key("author"), .key("id")],
@@ -280,7 +290,7 @@ struct GitHubPullRequestClient: Sendable {
         let rows = search.nodes.enumerated().compactMap { index, row in
             row?.verified(for: data.viewer, in: scope, suppressing: suppressed[index] ?? [])
         }
-            .filter { ($0.state == .open) == (filter == .open) }
+        .filter { ($0.state == .open) == (filter == .open) }
         return PullRequestPage(
             viewer: data.viewer, rows: rows, nextCursor: nextCursor,
             exceedsSearchLimit: search.issueCount > Self.pageSize * Self.maxPages)
@@ -340,7 +350,8 @@ struct GitHubPullRequestClient: Sendable {
         env["GH_NO_UPDATE_NOTIFIER"] = "1"
         env["GH_NO_EXTENSION_UPDATE_NOTIFIER"] = "1"
         process.environment = env
-        process.arguments = ["api", "graphql", "--hostname", "github.com", "-f", "query=\(query)"]
+        process.arguments =
+            ["api", "graphql", "--hostname", "github.com", "-f", "query=\(query)"]
             + fields.flatMap { ["-f", $0] }
 
         guard let output = try? CommandOutput(process, timeout: 20, limit: 1024 * 1024) else {

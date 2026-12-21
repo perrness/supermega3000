@@ -92,7 +92,8 @@ struct ProjectAudit: Codable, Sendable {
             report.revision.map({ $0.wholeMatch(of: /[0-9a-f]{40}(?:[0-9a-f]{24})?/) != nil }) ?? true,
             report.areas.map(\.area) == Area.allCases, report.areas.allSatisfy({ nonempty($0.summary) }),
             report.gaps.allSatisfy({ nonempty($0.reason) }),
-            Set(report.areas.filter { $0.status == .unknown }.map(\.area)).isSubset(of: Set(report.gaps.compactMap(\.area))),
+            Set(report.areas.filter { $0.status == .unknown }.map(\.area)).isSubset(
+                of: Set(report.gaps.compactMap(\.area))),
             report.findings.count <= 20, Set(report.findings.map(\.id)).count == report.findings.count,
             report.findings.elementsEqual(report.findings.sorted(by: findingOrder), by: { $0.id == $1.id }),
             report.findings.allSatisfy({ finding in
@@ -110,7 +111,8 @@ struct ProjectAudit: Codable, Sendable {
     static func validPath(_ path: String, scope: Bool = false) -> Bool {
         if scope && path == "." { return true }
         let bytes = path.utf8
-        let drivePrefix = bytes.count >= 2 && bytes.dropFirst().first == 58
+        let drivePrefix =
+            bytes.count >= 2 && bytes.dropFirst().first == 58
             && bytes.prefix(1).contains { (65...90).contains($0) || (97...122).contains($0) }
         return ReviewPrompt.isPrintable(path) && !bytes.contains(92) && !drivePrefix
             && bytes.split(separator: 47, omittingEmptySubsequences: false).allSatisfy {

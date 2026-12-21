@@ -35,8 +35,10 @@ observation.
 
 **Cancel Run** stops the check’s process group. You can cancel from another
 session in the same checkout. Results stay with the session that started the
-run. The app waits for active verifications to stop when quitting. A run reserves
-its checkout against concurrent Verification runs and managed worktree removal.
+run. The app waits for active verifications to stop when quitting. Verification
+runs, branch switches and updates, new branches created in place at launch, and
+managed worktree removal share a reservation for the checkout they use. If that
+checkout is already reserved, wait for the active operation to finish and retry.
 
 **Review Retry** opens a fresh command preview and produces a new run ID when
 executed. **Investigate Run** opens an editable prompt for the selected checkout

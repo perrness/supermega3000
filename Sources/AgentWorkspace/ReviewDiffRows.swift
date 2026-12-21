@@ -17,7 +17,10 @@ struct ReviewDiffRows {
     private(set) var count = 0
 
     init(_ diff: ReviewDiff, sideBySide: Bool) {
-        guard sideBySide else { count = diff.count; return }
+        guard sideBySide else {
+            count = diff.count
+            return
+        }
         visualByRaw = Array(repeating: 0, count: diff.count)
         for section in diff.sections {
             append(section.header)
@@ -28,8 +31,10 @@ struct ReviewDiffRows {
             var precedingSign: String?
             func flush() {
                 for index in 0..<max(before.count, after.count) {
-                    append(Pair(before: before.indices.contains(index) ? before[index] : nil,
-                        after: after.indices.contains(index) ? after[index] : nil))
+                    append(
+                        Pair(
+                            before: before.indices.contains(index) ? before[index] : nil,
+                            after: after.indices.contains(index) ? after[index] : nil))
                     let oldMarker = index + 1 == before.count ? beforeMarker : nil
                     let newMarker = index + 1 == after.count ? afterMarker : nil
                     if oldMarker != nil || newMarker != nil {
@@ -52,8 +57,7 @@ struct ReviewDiffRows {
                     afterMarker = raw
                 default:
                     flush()
-                    if line.isCode { append(Pair(before: raw, after: raw)) }
-                    else { append(raw) }
+                    if line.isCode { append(Pair(before: raw, after: raw)) } else { append(raw) }
                 }
                 precedingSign = line.sign
             }

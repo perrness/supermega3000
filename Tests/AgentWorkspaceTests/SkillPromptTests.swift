@@ -32,8 +32,9 @@ struct SkillPromptTests {
         for provider in [Program.codex, .copilot] {
             let prompt = SkillPrompt(entry: entry, checkout: checkout, issue: nil, provider: provider, conflicts: [])
             #expect(prompt.command == nil && prompt.fallback != nil)
-            #expect(prompt.render(request: "Review").hasPrefix(
-                "Use the skill \"orchestrate\" from \(ReviewPrompt.quote(file.path))."))
+            #expect(
+                prompt.render(request: "Review").hasPrefix(
+                    "Use the skill \"orchestrate\" from \(ReviewPrompt.quote(file.path))."))
         }
     }
 
@@ -45,9 +46,11 @@ struct SkillPromptTests {
         let checkout = LibraryCheckout(ReviewCheckout(task: .explore, repository: repo, managed: nil))
         let snapshot = LibraryCatalog(home: fixture.root.path, environment: [:]).scan(checkout: checkout)
         let entry = try #require(snapshot.entries.first { $0.title == "plan" && $0.provider == .shared })
-        let issue = ReviewPrompt.TaskContext(task: .explore, reference: "FIX-4", title: "Private title",
+        let issue = ReviewPrompt.TaskContext(
+            task: .explore, reference: "FIX-4", title: "Private title",
             description: "first\r\n\tescaped \"issue\"")
-        let copilot = SkillPrompt(entry: entry, checkout: checkout, issue: issue, provider: .copilot,
+        let copilot = SkillPrompt(
+            entry: entry, checkout: checkout, issue: issue, provider: .copilot,
             conflicts: snapshot.collisions[entry.id] ?? [])
         #expect(copilot.command == nil)
         #expect(copilot.fallback?.contains("reserves /plan") == true)
@@ -55,12 +58,14 @@ struct SkillPromptTests {
         #expect(plain.hasPrefix("Use the skill "))
         #expect(!plain.contains("FIX-4") && !plain.contains("Private title") && !plain.contains("first"))
         #expect(!plain.contains("private definition contents"))
-        let quoted = copilot.render(request: "Scope the change", fields: [.description], readOnly: true, stopAfterPlan: true)
+        let quoted = copilot.render(
+            request: "Scope the change", fields: [.description], readOnly: true, stopAfterPlan: true)
         #expect(ReviewPrompt.accepts(quoted))
         #expect(quoted.contains(ReviewPrompt.quote(try #require(issue.description))))
         #expect(quoted.contains("read-only") && quoted.contains("Stop after delivering the plan"))
         #expect(!quoted.contains("FIX-4") && !quoted.contains("Private title"))
-        let codex = SkillPrompt(entry: entry, checkout: checkout, issue: nil, provider: .codex,
+        let codex = SkillPrompt(
+            entry: entry, checkout: checkout, issue: nil, provider: .codex,
             conflicts: snapshot.collisions[entry.id] ?? [])
         #expect(codex.command == nil && codex.fallback?.contains("Multiple definitions") == true)
         let other = try #require(snapshot.entries.first { $0.title == "plan" && $0.provider == .codex })
@@ -94,15 +99,18 @@ struct SkillPromptTests {
         let fixture = try GitFixture()
         let checkout = try LibraryCatalog.trustedSource(at: fixture.repository)
         let installed = fixture.root.appendingPathComponent(".agents/skills/orchestrate")
-        let alternate = change == .relink
+        let alternate =
+            change == .relink
             ? try writeSkill("orchestrate", to: fixture.root, location: "alternate")
             : nil
         let file: URL
         if change == .relink {
             file = try writeSkill("orchestrate", to: fixture.root, location: "source")
-            try FileManager.default.createDirectory(at: installed.deletingLastPathComponent(),
+            try FileManager.default.createDirectory(
+                at: installed.deletingLastPathComponent(),
                 withIntermediateDirectories: true)
-            try FileManager.default.createSymbolicLink(at: installed, withDestinationURL: file.deletingLastPathComponent())
+            try FileManager.default.createSymbolicLink(
+                at: installed, withDestinationURL: file.deletingLastPathComponent())
         } else {
             file = try writeSkill("orchestrate", to: fixture.repository)
         }
@@ -124,7 +132,8 @@ struct SkillPromptTests {
             }
             return isCurrent()
         }
-        let launch = SkillLaunch(checkout: checkout, issue: nil, taskTitle: "Local task",
+        let launch = SkillLaunch(
+            checkout: checkout, issue: nil, taskTitle: "Local task",
             handoff: GuardedPromptHandoff(chat: chat) { true }, reader: reader)
         let prompt = launch.prompt(for: entry, in: snapshot)
         #expect(await !launch.insert(prompt.render(request: "Review"), prompt: prompt) { true })

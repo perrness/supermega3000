@@ -226,7 +226,8 @@ final class PullRequestsController {
             rows.append(contentsOf: page.rows.filter { known.insert($0.id).inserted })
             rows.sort { $0.updatedAt > $1.updatedAt }
             pageCount += 1
-            capped = (pageCount >= GitHubPullRequestClient.maxPages && page.nextCursor != nil)
+            capped =
+                (pageCount >= GitHubPullRequestClient.maxPages && page.nextCursor != nil)
                 || (page.nextCursor == nil && page.exceedsSearchLimit)
             self.cursor = capped ? nil : page.nextCursor
             if let cursor = page.nextCursor { cursors.insert(cursor) }
@@ -313,9 +314,11 @@ final class PullRequestsController {
                 ["EXPECTED", "ERROR", "FAILURE", "PENDING", "SUCCESS"].contains(status),
                 let headRepository = request.headRepository
             else { continue }
-            checkCache.append(.init(id: request.id, number: request.number, account: viewer, scope: scope,
-                session: sessionID, baseRepository: request.repository, headRepository: headRepository,
-                commit: commit, status: status, observed: observed))
+            checkCache.append(
+                .init(
+                    id: request.id, number: request.number, account: viewer, scope: scope,
+                    session: sessionID, baseRepository: request.repository, headRepository: headRepository,
+                    commit: commit, status: status, observed: observed))
         }
         if checkCache.count > 64 { checkCache.removeFirst(checkCache.count - 64) }
     }

@@ -71,7 +71,8 @@ enum ReviewStructure: Sendable {
             }
             // Kotlin parsing can see one synthetic newline beyond the available bytes.
             guard span.lowerBound <= data.count else { return nil }
-            let atomic = leaf || kind.contains("comment") || kind.contains("string_literal")
+            let atomic =
+                leaf || kind.contains("comment") || kind.contains("string_literal")
                 || kind == "interpolated_string_expression" || kind == "character_literal"
             let end = min(span.upperBound, data.count)
             guard span.lowerBound >= consumed else {
@@ -161,8 +162,10 @@ enum ReviewStructure: Sendable {
         func finishRange() {
             guard old != nil || new != nil else { return }
             if ranges.count < rangeLimit {
-                ranges.append(Change(before: old.map { Location(lines: $0, landing: $0.lowerBound) },
-                    after: new.map { Location(lines: $0, landing: $0.lowerBound) }))
+                ranges.append(
+                    Change(
+                        before: old.map { Location(lines: $0, landing: $0.lowerBound) },
+                        after: new.map { Location(lines: $0, landing: $0.lowerBound) }))
             } else {
                 omittedChanges += 1
             }
@@ -181,11 +184,14 @@ enum ReviewStructure: Sendable {
         guard hunks <= rangeLimit, moves.count <= rangeLimit else {
             return .unavailable("The structural range limit was exceeded.")
         }
-        return .summary(Summary(kind: kind, renamed: file.oldName != nil,
-            changes: ranges, omittedChanges: omittedChanges, moves: moves))
+        return .summary(
+            Summary(
+                kind: kind, renamed: file.oldName != nil,
+                changes: ranges, omittedChanges: omittedChanges, moves: moves))
     }
 
-    private static func moved(_ before: ReviewMethodParser.Parsed, _ after: ReviewMethodParser.Parsed,
+    private static func moved(
+        _ before: ReviewMethodParser.Parsed, _ after: ReviewMethodParser.Parsed,
         removed: IndexSet, added: IndexSet
     ) throws -> [Change]? {
         typealias Key = ArraySlice<Syntax.Atom>
@@ -220,7 +226,8 @@ enum ReviewStructure: Sendable {
         }
         func location(_ method: ReviewSource.Method, changes: IndexSet) -> Location? {
             guard let line = changes.integerGreaterThanOrEqualTo(method.lines.lowerBound),
-                method.lines.contains(line) else { return nil }
+                method.lines.contains(line)
+            else { return nil }
             return Location(lines: method.lines, landing: line, preview: method.preview)
         }
         return pairs.compactMap { pair in

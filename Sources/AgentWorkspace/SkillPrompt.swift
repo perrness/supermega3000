@@ -52,7 +52,8 @@ struct SkillPrompt {
     func render(
         request: String, fields: Set<IssueField> = [], readOnly: Bool = false, stopAfterPlan: Bool = false
     ) -> String {
-        let invocation = command ?? "Use the skill \(ReviewPrompt.quote(entry.title)) from "
+        let invocation =
+            command ?? "Use the skill \(ReviewPrompt.quote(entry.title)) from "
             + "\(ReviewPrompt.quote(entry.sourcePath)). If it is unavailable, report that and ask before using another definition."
         var parts = [invocation]
         if let checkout {
@@ -124,13 +125,15 @@ struct SkillLaunch: Identifiable {
     var recovery: String?
 
     func prompt(for entry: LibraryEntry, in snapshot: LibrarySnapshot) -> SkillPrompt {
-        SkillPrompt(entry: entry, checkout: checkout, issue: issue, provider: handoff.chat?.provider,
+        SkillPrompt(
+            entry: entry, checkout: checkout, issue: issue, provider: handoff.chat?.provider,
             conflicts: snapshot.collisions[entry.id] ?? [])
     }
 
-    func insert(_ text: String, prompt: SkillPrompt, revalidate: () async -> Bool = { true },
-        isLatest: @escaping @MainActor () -> Bool) async -> Bool
-    {
+    func insert(
+        _ text: String, prompt: SkillPrompt, revalidate: () async -> Bool = { true },
+        isLatest: @escaping @MainActor () -> Bool
+    ) async -> Bool {
         guard prompt.isCompatible, prompt.provider == handoff.chat?.provider, prompt.checkout == checkout
         else { return false }
         let handoff = GuardedPromptHandoff(chat: handoff.chat) {

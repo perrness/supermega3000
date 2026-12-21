@@ -15,10 +15,12 @@ struct SessionActivityTests {
         try Data("sibling edit\n".utf8).write(to: sibling.appendingPathComponent("tracked"))
         let manager = fixture.manager()
         let catalog = try await manager.catalog()
-        let session = WorkspaceSession(id: UUID(), task: issue, program: .shell, directory: tree.url, worktreeID: tree.id)
+        let session = WorkspaceSession(
+            id: UUID(), task: issue, program: .shell, directory: tree.url, worktreeID: tree.id)
         let otherRepository = try LocalRepository(path: other.repository.path)
         let foreignTask = issue.scoped(to: WorkspaceTask(repository: otherRepository))
-        let foreign = WorkspaceSession(id: UUID(), task: foreignTask, program: .shell, directory: tree.url, worktreeID: tree.id)
+        let foreign = WorkspaceSession(
+            id: UUID(), task: foreignTask, program: .shell, directory: tree.url, worktreeID: tree.id)
         let result = await manager.sessionBranches([session, foreign], in: catalog)
         let inventory = try #require(result.locations[session.id])
         let legacy = ReviewContext(task: issue, repository: tree.repository, managed: tree, session: session)
@@ -46,14 +48,16 @@ struct SessionActivityTests {
         let catalog = try await manager.selectRepository(at: fixture.repository)
         let repository = try #require(catalog.activeRepository)
         let task = WorkspaceTask(repository: repository)
-        let session = WorkspaceSession(id: UUID(), task: task, program: .shell, directory: repository.url, worktreeID: nil)
+        let session = WorkspaceSession(
+            id: UUID(), task: task, program: .shell, directory: repository.url, worktreeID: nil)
         let context = ReviewContext(task: task, repository: repository, session: session)
         let result = await manager.sessionBranches([session], in: catalog)
         let inventory = try #require(result.locations[session.id])
         let live = try #require(inventory.checkouts.first { $0.id == primary.path })
         let last = try #require(inventory.checkouts.first { $0.id == recent.path })
 
-        let one = SessionReviewChoices(context: context, inventory: inventory, live: [inventory.launch, live, live], last: last)
+        let one = SessionReviewChoices(
+            context: context, inventory: inventory, live: [inventory.launch, live, live], last: last)
         #expect(one.suggestion == live)
         #expect(one.alternatives.prefix(2).map(\.evidence) == [.live, .last])
         #expect(one.alternatives.dropFirst(2).allSatisfy { $0.evidence == nil })
@@ -71,11 +75,13 @@ struct SessionActivityTests {
         let multi = SessionReviewChoices(context: context, inventory: inventory, live: [live, last], last: last)
         #expect(multi.suggestion == nil)
         #expect(multi.alternatives.prefix(2).map(\.evidence) == [.live, .live])
-        #expect(SessionReviewChoices(context: context, inventory: inventory, live: [inventory.launch], last: last)
-            .suggestion == last)
+        #expect(
+            SessionReviewChoices(context: context, inventory: inventory, live: [inventory.launch], last: last)
+                .suggestion == last)
         #expect(SessionReviewChoices(context: context, inventory: inventory).suggestion == nil)
-        #expect(SessionReviewChoices(context: ReviewContext(task: task, repository: repository), inventory: inventory)
-            .alternatives.isEmpty)
+        #expect(
+            SessionReviewChoices(context: ReviewContext(task: task, repository: repository), inventory: inventory)
+                .alternatives.isEmpty)
         let wrongLaunch = SessionCheckoutInventory(launch: live, checkouts: inventory.checkouts)
         #expect(SessionReviewChoices(context: context, inventory: wrongLaunch, live: [last]).alternatives.isEmpty)
 
@@ -105,8 +111,9 @@ struct SessionActivityTests {
         try fixture.git("worktree", "remove", recent.path)
         try fixture.git("worktree", "add", recent.path, "feature/recent")
         let refreshed = await manager.sessionBranches([session], in: catalog)
-        let obsolete = SessionReviewChoices(context: context, inventory: refreshed.locations[session.id],
-                                           live: [live], last: last)
+        let obsolete = SessionReviewChoices(
+            context: context, inventory: refreshed.locations[session.id],
+            live: [live], last: last)
         #expect(obsolete.suggestion == nil)
         #expect(obsolete.alternatives.count == 4)
         #expect(obsolete.alternatives.allSatisfy { $0.evidence == nil })
@@ -117,19 +124,21 @@ struct SessionActivityTests {
         let project = try #require(LocationPrefixes("/project/subdir"))
         let other = try #require(LocationPrefixes("/project-old"))
         let target = TerminalProcessTarget(pane: 10, server: 2, agent: 15)
-        let reading = TerminalProcessActivity(processes: [
-            .init(pid: 10, parent: 2, name: "zsh", location: root, foreground: false, ports: []),
-            .init(pid: 11, parent: 10, name: "dotnet", location: project, foreground: true, ports: []),
-            .init(pid: 12, parent: 11, name: "MyApp", location: project, foreground: true, ports: [3000, 3000]),
-            .init(pid: 13, parent: 10, name: "bun", location: project, foreground: true, ports: []),
-            .init(pid: 14, parent: 10, name: "node", location: other, foreground: true, ports: []),
-            .init(pid: 15, parent: 10, name: "AgentWorkspace", location: root, foreground: true, ports: []),
-            .init(pid: 16, parent: 15, name: "node", location: project, foreground: true, ports: []),
-            .init(pid: 17, parent: 15, name: "node", location: other, foreground: true, ports: [9999]),
-        ], complete: true)
-        #expect(reading.apps(target: target, roots: [root]) == [
-            TerminalApp(id: 11, name: "dotnet", ports: [3000]), TerminalApp(id: 13, name: "bun", ports: []),
-        ])
+        let reading = TerminalProcessActivity(
+            processes: [
+                .init(pid: 10, parent: 2, name: "zsh", location: root, foreground: false, ports: []),
+                .init(pid: 11, parent: 10, name: "dotnet", location: project, foreground: true, ports: []),
+                .init(pid: 12, parent: 11, name: "MyApp", location: project, foreground: true, ports: [3000, 3000]),
+                .init(pid: 13, parent: 10, name: "bun", location: project, foreground: true, ports: []),
+                .init(pid: 14, parent: 10, name: "node", location: other, foreground: true, ports: []),
+                .init(pid: 15, parent: 10, name: "AgentWorkspace", location: root, foreground: true, ports: []),
+                .init(pid: 16, parent: 15, name: "node", location: project, foreground: true, ports: []),
+                .init(pid: 17, parent: 15, name: "node", location: other, foreground: true, ports: [9999]),
+            ], complete: true)
+        #expect(
+            reading.apps(target: target, roots: [root]) == [
+                TerminalApp(id: 11, name: "dotnet", ports: [3000]), TerminalApp(id: 13, name: "bun", ports: []),
+            ])
     }
 
     @Test @MainActor func changesOnlyReviewAndRejectsAReplacedWorktree() async throws {
@@ -204,10 +213,12 @@ struct SessionActivityTests {
         var history = SessionLocationHistory()
         let source = Date()
         let short = history.report(try #require(LocationPrefixes(first.path + "/sub")), at: source, in: inventory)
-        let live = history.report(try #require(LocationPrefixes(second.path)), at: source.addingTimeInterval(1), in: inventory)
+        let live = history.report(
+            try #require(LocationPrefixes(second.path)), at: source.addingTimeInterval(1), in: inventory)
         #expect(short?.branch == "feature/short" && live?.branch == "feature/live")
         #expect(history.lastUsed(in: inventory, excluding: [inventory.launch, try #require(live)]) == short)
-        #expect(history.report(try #require(LocationPrefixes(first.path + "-unrelated")), at: source, in: inventory) == nil)
+        #expect(
+            history.report(try #require(LocationPrefixes(first.path + "-unrelated")), at: source, in: inventory) == nil)
         try fixture.git("switch", "-c", "feature/unseen", at: first)
         let changed = await manager.sessionBranches([session], in: catalog)
         let updated = try #require(changed.locations[session.id])
@@ -240,9 +251,11 @@ struct TerminalProcessTests {
         let snapshot = try await manager.changeTab(.create, in: session)
         let background = try #require(snapshot.tabs.first { $0.id != first.id })
         let port = try loopbackPort()
-        try tmux.command(session.socket, [
-            "send-keys", "-t", "%\(background.pane)", "-l", "/usr/bin/nc -lk 127.0.0.1 \(port)",
-        ])
+        try tmux.command(
+            session.socket,
+            [
+                "send-keys", "-t", "%\(background.pane)", "-l", "/usr/bin/nc -lk 127.0.0.1 \(port)",
+            ])
         try tmux.command(session.socket, ["send-keys", "-t", "%\(background.pane)", "Enter"])
         _ = try await manager.changeTab(.select(first.id), in: session)
         let terminal = TerminalController(manager: manager)
@@ -302,8 +315,9 @@ extension SessionActivityTests {
         await review.open(context)
         await review.addRepositories([additional.repository], visit: review.visit)
         func addedFile() throws -> UUID {
-            try #require(review.comparisons.first { $0.id == additional.repository.path }?
-                .snapshot?.files.first { $0.name == "tracked" }?.id)
+            try #require(
+                review.comparisons.first { $0.id == additional.repository.path }?
+                    .snapshot?.files.first { $0.name == "tracked" }?.id)
         }
         await review.setViewed(true, for: try addedFile(), visit: review.visit)
         #expect(review.browser.viewed.contains(try addedFile()))

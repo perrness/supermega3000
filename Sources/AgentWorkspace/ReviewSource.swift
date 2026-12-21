@@ -33,7 +33,8 @@ struct ReviewSource: Sendable {
             guard let method else { return display }
             let offset = method.lines.lowerBound - 1
             let range = offset..<method.lines.upperBound
-            return ReviewPatch.Display(sourceSide: display.sourceSide, lines: Array(display.lines[range]),
+            return ReviewPatch.Display(
+                sourceSide: display.sourceSide, lines: Array(display.lines[range]),
                 hunks: display.hunks.filter { range.contains($0) }.map { $0 - offset })
         }
 
@@ -69,9 +70,11 @@ struct ReviewSource: Sendable {
     subscript(side: Side) -> Version? { side == .before ? before : after }
 
     static func unchangedDisplay(_ lines: [Data]) -> ReviewPatch.Display {
-        ReviewPatch.Display(sourceSide: .after, lines: lines.enumerated().map { index, bytes in
-            .init(old: nil, new: index + 1, text: lineText(bytes), sign: " ")
-        }, hunks: [])
+        ReviewPatch.Display(
+            sourceSide: .after,
+            lines: lines.enumerated().map { index, bytes in
+                .init(old: nil, new: index + 1, text: lineText(bytes), sign: " ")
+            }, hunks: [])
     }
 
     fileprivate static func preview(_ text: String) -> String {
@@ -105,7 +108,8 @@ struct ReviewSource: Sendable {
         } else if let problem = beforeSide?.version.methodProblem ?? afterSide?.version.methodProblem {
             structure = .unavailable(problem)
         } else {
-            structure = try ReviewStructure.compare(file: file, before: beforeSide?.parsed, after: afterSide?.parsed,
+            structure = try ReviewStructure.compare(
+                file: file, before: beforeSide?.parsed, after: afterSide?.parsed,
                 changes: changes, removed: removed, added: added)
         }
     }
@@ -121,15 +125,20 @@ struct ReviewSource: Sendable {
             let number = index + 1
             let sign = changed.contains(number) ? (side == .before ? "-" : "+") : " "
             let text = lineText(bytes)
-            rows.append(.init(old: side == .before ? number : nil, new: side == .after ? number : nil,
-                text: text, sign: sign))
+            rows.append(
+                .init(
+                    old: side == .before ? number : nil, new: side == .after ? number : nil,
+                    text: text, sign: sign))
             starts.append(offset)
             offset += bytes.count
         }
-        let display = ReviewPatch.Display(sourceSide: side, lines: rows, hunks: changed.rangeView.map { $0.lowerBound - 1 })
+        let display = ReviewPatch.Display(
+            sourceSide: side, lines: rows, hunks: changed.rangeView.map { $0.lowerBound - 1 })
         do {
             let parsed = try ReviewMethodParser.parse(data, path: side.path(file), lineStarts: starts)
-            let methods = parsed.methods.filter { changed.intersects(integersIn: $0.lines.lowerBound..<($0.lines.upperBound + 1)) }
+            let methods = parsed.methods.filter {
+                changed.intersects(integersIn: $0.lines.lowerBound..<($0.lines.upperBound + 1))
+            }
             return (Version(changed: changed, display: display, methods: methods, methodProblem: nil), parsed)
         } catch let error as WorkspaceError {
             return (Version(changed: changed, display: display, methods: [], methodProblem: error.message), nil)
@@ -158,8 +167,10 @@ enum ReviewMethodParser {
         return parsed.inventory
     }
 
-    private static let types: Set<String> = ["class_declaration", "struct_declaration", "record_declaration",
-        "enum_declaration", "delegate_declaration", "object_declaration", "companion_object", "enum_class_declaration"]
+    private static let types: Set<String> = [
+        "class_declaration", "struct_declaration", "record_declaration",
+        "enum_declaration", "delegate_declaration", "object_declaration", "companion_object", "enum_class_declaration",
+    ]
 
     static func parse(_ data: Data, path: String, lineStarts: [Int], collectInventory: Bool = false) throws -> Parsed {
         let language: OpaquePointer?
@@ -178,8 +189,10 @@ enum ReviewMethodParser {
             declarations = ["function_declaration", "primary_constructor", "secondary_constructor"]
         case "cs":
             language = tree_sitter_c_sharp()
-            declarations = ["method_declaration", "constructor_declaration", "local_function_statement",
-                "operator_declaration", "conversion_operator_declaration", "destructor_declaration"]
+            declarations = [
+                "method_declaration", "constructor_declaration", "local_function_statement",
+                "operator_declaration", "conversion_operator_declaration", "destructor_declaration",
+            ]
         default:
             throw WorkspaceError("Syntax analysis supports Java, Kotlin and C#. Use the source or diff.")
         }
@@ -190,22 +203,29 @@ enum ReviewMethodParser {
         var deadline = ContinuousClock.now + .milliseconds(750)
         let tree = withUnsafeMutablePointer(to: &deadline) { deadline in
             inputData.withUnsafeBytes { contents in
-                let input = TSInput(payload: nil, read: {
-                    payload, offset, _, length in
-                    let input = payload!.assumingMemoryBound(to: SourceInput.self).pointee
-                    let remaining = input.bytes.count - Int(offset)
-                    length?.pointee = UInt32(max(0, remaining))
-                    return remaining > 0 ? input.bytes.baseAddress?.advanced(by: Int(offset))
-                        .assumingMemoryBound(to: CChar.self) : nil
-                }, encoding: TSInputEncodingUTF8, decode: nil)
+                let input = TSInput(
+                    payload: nil,
+                    read: {
+                        payload, offset, _, length in
+                        let input = payload!.assumingMemoryBound(to: SourceInput.self).pointee
+                        let remaining = input.bytes.count - Int(offset)
+                        length?.pointee = UInt32(max(0, remaining))
+                        return remaining > 0
+                            ? input.bytes.baseAddress?.advanced(by: Int(offset))
+                                .assumingMemoryBound(to: CChar.self) : nil
+                    }, encoding: TSInputEncodingUTF8, decode: nil)
                 var buffer = SourceInput(bytes: contents)
                 return withUnsafeMutablePointer(to: &buffer) { buffer in
                     var input = input
                     input.payload = UnsafeMutableRawPointer(buffer)
-                    let options = TSParseOptions(payload: UnsafeMutableRawPointer(deadline), progress_callback: { state in
-                        Task.isCancelled || ContinuousClock.now >= state!.pointee.payload
-                            .assumingMemoryBound(to: ContinuousClock.Instant.self).pointee
-                    })
+                    let options = TSParseOptions(
+                        payload: UnsafeMutableRawPointer(deadline),
+                        progress_callback: { state in
+                            Task.isCancelled
+                                || ContinuousClock.now
+                                    >= state!.pointee.payload
+                                    .assumingMemoryBound(to: ContinuousClock.Instant.self).pointee
+                        })
                     return ts_parser_parse_with_options(parser, nil, input, options)
                 }
             }
@@ -243,13 +263,16 @@ enum ReviewMethodParser {
             visited += 1
             let node = ts_tree_cursor_current_node(&cursor)
             let kind = String(cString: ts_node_type(node))
-            let syntaxStart: Int? = if syntax.problem == nil {
-                syntax.record(kind: kind, depth: depth, span: Int(ts_node_start_byte(node))..<Int(ts_node_end_byte(node)),
-                    leaf: ts_node_child_count(node) == 0)
-            } else { nil }
+            let syntaxStart: Int? =
+                if syntax.problem == nil {
+                    syntax.record(
+                        kind: kind, depth: depth, span: Int(ts_node_start_byte(node))..<Int(ts_node_end_byte(node)),
+                        leaf: ts_node_child_count(node) == 0)
+                } else { nil }
             if collectInventory {
                 while let owner = owners.last, owner.depth >= depth { owners.removeLast() }
-                let category = try inventoryKind(node, kind: kind, fileExtension: fileExtension,
+                let category = try inventoryKind(
+                    node, kind: kind, fileExtension: fileExtension,
                     method: declarations.contains(kind), deadline: deadline)
                 if let category {
                     let start = Int(ts_node_start_byte(node))
@@ -272,12 +295,16 @@ enum ReviewMethodParser {
                     }
                     inventoryBytes += end - start + name.count + owners.reduce(0) { $0 + $1.name.count }
                     guard inventoryBytes <= 4 * 1024 * 1024 else { throw incomplete }
-                    inventory.append(.init(identity: .init(kind: category, owners: owners.map(\.name), name: name),
-                        content: .init(kind: category, language: fileExtension, bytes: data[start..<end])))
+                    inventory.append(
+                        .init(
+                            identity: .init(kind: category, owners: owners.map(\.name), name: name),
+                            content: .init(kind: category, language: fileExtension, bytes: data[start..<end])))
                     owners.append((depth, name))
                 }
-            } else if let endByte = declarations.contains(kind) ? ts_node_end_byte(node)
-                : try primaryConstructorEnd(node, kind: kind, fileExtension: fileExtension, deadline: deadline) {
+            } else if let endByte = declarations.contains(kind)
+                ? ts_node_end_byte(node)
+                : try primaryConstructorEnd(node, kind: kind, fileExtension: fileExtension, deadline: deadline)
+            {
                 let start = Int(ts_node_start_byte(node))
                 let end = Int(endByte)
                 guard start < end, end <= data.count else { throw incomplete }
@@ -289,11 +316,16 @@ enum ReviewMethodParser {
                     guard start <= first, first < last, last <= end else { throw incomplete }
                     label = ReviewFile.display(String(decoding: data[first..<last].prefix(256), as: UTF8.self))
                 } else {
-                    label = kind.contains("constructor") ? "constructor" : kind.replacingOccurrences(of: "_declaration", with: "")
+                    label =
+                        kind.contains("constructor")
+                        ? "constructor" : kind.replacingOccurrences(of: "_declaration", with: "")
                 }
-                methods.append(.init(name: label, bytes: start..<end, lines: line(start)...line(end - 1),
-                    syntaxStart: syntaxStart, preview: ReviewSource.preview(
-                        String(decoding: data[start..<min(end, start + 400)], as: UTF8.self))))
+                methods.append(
+                    .init(
+                        name: label, bytes: start..<end, lines: line(start)...line(end - 1),
+                        syntaxStart: syntaxStart,
+                        preview: ReviewSource.preview(
+                            String(decoding: data[start..<min(end, start + 400)], as: UTF8.self))))
             }
             if ts_tree_cursor_goto_first_child(&cursor) {
                 depth += 1

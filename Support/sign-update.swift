@@ -35,7 +35,8 @@ enum SignUpdate {
 
     private static func verify(_ archive: URL) throws {
         let data = try UpdateBundle.readFile(archive, limit: UpdateRelease.archiveLimit)
-        let signature = try UpdateBundle.readFile(archive.appendingPathExtension("sig"), limit: UpdateRelease.signatureLimit)
+        let signature = try UpdateBundle.readFile(
+            archive.appendingPathExtension("sig"), limit: UpdateRelease.signatureLimit)
         try UpdateRelease.verify(archive: data, signature: signature)
     }
 }

@@ -73,8 +73,9 @@ struct TerminalTabBar: View {
             }
             .accessibilityAddTraits(tab.active ? .isSelected : [])
             .accessibilityLabel(label)
-            .help(index < 9 && terminal.selectedID == session.id
-                ? "\(label) (\(WorkspaceCommand.numbered(.tab, index + 1).hint))" : label)
+            .help(
+                index < 9 && terminal.selectedID == session.id
+                    ? "\(label) (\(WorkspaceCommand.numbered(.tab, index + 1).hint))" : label)
             if tabs.count > 1 {
                 Button("Close Tab", systemImage: "xmark") { requestClose(session, tab) }
                     .font(.caption2.weight(.medium)).labelStyle(.iconOnly)

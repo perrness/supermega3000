@@ -5,7 +5,8 @@ enum ReviewCodeStyle {
     private static func color(light: Int, dark: Int) -> NSColor {
         NSColor(name: nil) { appearance in
             let rgb = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
-            return NSColor(srgbRed: CGFloat(rgb >> 16) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
+            return NSColor(
+                srgbRed: CGFloat(rgb >> 16) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
                 blue: CGFloat(rgb & 255) / 255, alpha: 1)
         }
     }
@@ -31,14 +32,17 @@ enum ReviewCodeStyle {
             + "extends|false|final|for|from|func|function|guard|if|import|in|init|interface|is|let|new|nil|"
             + "null|private|protocol|public|return|self|static|struct|switch|this|throw|throws|true|try|type|var|while"
         let literals = #"("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\b\d+(?:\.\d+)?\b)"#
-        return try? NSRegularExpression(pattern: #"(\#(commentPrefix).*)|\#(literals)|\b([A-Z]\w*)\b|\b(\#(keywords))\b"#)
+        return try? NSRegularExpression(
+            pattern: #"(\#(commentPrefix).*)|\#(literals)|\b([A-Z]\w*)\b|\b(\#(keywords))\b"#)
     }
 
     static func attributed(_ line: ReviewPatch.Line, path: String, font: NSFont) -> NSAttributedString {
         let text = line.displayText
-        let result = NSMutableAttributedString(string: text, attributes: [
-            .font: font, .foregroundColor: line.isCode ? NSColor.labelColor : hunk,
-        ])
+        let result = NSMutableAttributedString(
+            string: text,
+            attributes: [
+                .font: font, .foregroundColor: line.isCode ? NSColor.labelColor : hunk,
+            ])
         guard line.isCode, text.utf8.count <= 2048 else { return result }
         let ext = (path as NSString).pathExtension.lowercased()
         let tokens = cStyle.contains(ext) ? cStyleTokens : scripts.contains(ext) ? scriptTokens : nil

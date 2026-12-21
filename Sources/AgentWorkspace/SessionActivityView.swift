@@ -25,7 +25,9 @@ struct SessionActivityButton: View {
     private var location: SessionCheckoutLocation? { live ?? activity.last }
 
     var body: some View {
-        Button { shown.toggle() } label: {
+        Button {
+            shown.toggle()
+        } label: {
             if compact {
                 Image(systemName: "waveform.path")
                     .font(.callout.weight(.medium))
@@ -35,8 +37,14 @@ struct SessionActivityButton: View {
                     VStack(alignment: .leading, spacing: 4) {
                         if specialist != nil || !activity.apps.isEmpty {
                             ViewThatFits(in: .horizontal) {
-                                HStack(spacing: 9) { specialistLabel; appLabel }
-                                VStack(alignment: .leading, spacing: 3) { specialistLabel; appLabel }
+                                HStack(spacing: 9) {
+                                    specialistLabel
+                                    appLabel
+                                }
+                                VStack(alignment: .leading, spacing: 3) {
+                                    specialistLabel
+                                    appLabel
+                                }
                             }
                         }
                         if let location {
@@ -70,9 +78,11 @@ struct SessionActivityButton: View {
         .buttonStyle(.plain)
         .accessibilityLabel("Session activity")
         .accessibilityValue(accessibilitySummary)
-        .help(attachActions == nil
-              ? "Show specialists, apps, ports and worktrees"
-              : "Show session activity and options to attach from another terminal")
+        .help(
+            attachActions == nil
+                ? "Show specialists, apps, ports and worktrees"
+                : "Show session activity and options to attach from another terminal"
+        )
         .popover(isPresented: $shown, arrowEdge: compact ? .bottom : .trailing) {
             SessionActivityDetail(session: session, activity: activity, attachActions: attachActions)
         }
@@ -106,7 +116,9 @@ struct SessionActivityButton: View {
     private var accessibilitySummary: String {
         var parts: [String] = []
         if let specialist {
-            parts.append("\(SpecialistActivity.roleTitle(specialist.role)), \(specialist.status.rawValue), \(activity.specialists.count) specialists")
+            parts.append(
+                "\(SpecialistActivity.roleTitle(specialist.role)), \(specialist.status.rawValue), \(activity.specialists.count) specialists"
+            )
         }
         if let app {
             parts.append("\(app.name), \(app.ports.map(String.init).joined(separator: ", "))")
@@ -139,16 +151,19 @@ private struct SessionActivityDetail: View {
                 VStack(alignment: .leading, spacing: 12) {
                     VStack(alignment: .leading, spacing: 8) {
                         let launchInUse = activity.live.contains { $0.id == session.directory.path }
-                        location(launchInUse ? "Launch folder · In use" : "Launch folder",
-                                 path: session.directory.path, branch: activity.launch?.branch,
-                                 symbol: "location", emphasized: launchInUse)
+                        location(
+                            launchInUse ? "Launch folder · In use" : "Launch folder",
+                            path: session.directory.path, branch: activity.launch?.branch,
+                            symbol: "location", emphasized: launchInUse)
                         ForEach(activity.live.filter { $0.id != session.directory.path }) { place in
-                            location("In use", path: place.id, branch: place.branch,
-                                     symbol: "arrow.triangle.branch", emphasized: true)
+                            location(
+                                "In use", path: place.id, branch: place.branch,
+                                symbol: "arrow.triangle.branch", emphasized: true)
                         }
                         if let last = activity.last {
-                            location("Last used", path: last.id, branch: last.branch,
-                                     symbol: "clock.arrow.circlepath", emphasized: false)
+                            location(
+                                "Last used", path: last.id, branch: last.branch,
+                                symbol: "clock.arrow.circlepath", emphasized: false)
                             if let usage = activity.lastReport {
                                 HStack(spacing: 4) {
                                     if let title = usage.tabTitle { Text(verbatim: title + " ·") }
@@ -226,11 +241,14 @@ private struct SessionActivityDetail: View {
                 let roles = Dictionary(grouping: tab.specialists, by: \.role)
                 ForEach(tab.specialists) { specialist in
                     let duplicate = (roles[specialist.role]?.count ?? 0) > 1
-                    let title = SpecialistActivity.roleTitle(specialist.role, number: duplicate ? specialist.number : nil)
+                    let title = SpecialistActivity.roleTitle(
+                        specialist.role, number: duplicate ? specialist.number : nil)
                     HStack(spacing: 7) {
-                        SpecialistAvatar(number: specialist.number,
-                                         pose: specialist.status == .waiting ? .waiting : .thinking, animates: false)
-                            .frame(width: 25, height: 20).clipShape(RoundedRectangle(cornerRadius: 4))
+                        SpecialistAvatar(
+                            number: specialist.number,
+                            pose: specialist.status == .waiting ? .waiting : .thinking, animates: false
+                        )
+                        .frame(width: 25, height: 20).clipShape(RoundedRectangle(cornerRadius: 4))
                         Text(verbatim: title).font(.callout).lineLimit(1)
                         Spacer()
                         Text(specialist.status.rawValue)
@@ -252,7 +270,8 @@ private struct SessionActivityDetail: View {
                             .padding(.horizontal, 6).padding(.vertical, 2)
                             .background(palette.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 4))
                             .textSelection(.enabled)
-                            .accessibilityLabel("Listening TCP ports " + app.ports.map(String.init).joined(separator: ", "))
+                            .accessibilityLabel(
+                                "Listening TCP ports " + app.ports.map(String.init).joined(separator: ", "))
                     }
                 }
             }
@@ -262,9 +281,11 @@ private struct SessionActivityDetail: View {
                     .help(ReviewFile.display(place.branch) + "\n" + ReviewFile.display(place.id))
             }
             if !tab.complete {
-                Label(tab.apps.isEmpty ? "App activity unavailable" : "Partial app and port information",
-                      systemImage: "exclamationmark.circle")
-                    .font(.caption).foregroundStyle(.secondary)
+                Label(
+                    tab.apps.isEmpty ? "App activity unavailable" : "Partial app and port information",
+                    systemImage: "exclamationmark.circle"
+                )
+                .font(.caption).foregroundStyle(.secondary)
             } else if tab.apps.isEmpty, tab.specialists.isEmpty, tab.locations.isEmpty {
                 Text("No apps detected").font(.caption).foregroundStyle(.secondary)
             }

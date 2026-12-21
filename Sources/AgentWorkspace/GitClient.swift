@@ -76,8 +76,10 @@ struct GitClient: Sendable {
 
     func isIgnored(_ relativePath: String, in checkout: String) throws -> Bool {
         // "./" makes a leading colon part of the path. check-ignore uses its own pathspec rules.
-        try run(["check-ignore", "--quiet", "--no-index", "--", "./" + relativePath],
-            in: checkout, allowingOne: true).status == 0
+        try run(
+            ["check-ignore", "--quiet", "--no-index", "--", "./" + relativePath],
+            in: checkout, allowingOne: true
+        ).status == 0
     }
 
     func repository(at url: URL, expecting saved: LocalRepository? = nil) throws -> LocalRepository {
@@ -182,7 +184,8 @@ struct GitClient: Sendable {
     }
 
     func switchBranch(to branch: LocalBranch, in repository: LocalRepository) throws {
-        let args = branch.remote == nil
+        let args =
+            branch.remote == nil
             ? ["--no-guess", "--", branch.name]
             : ["--track", "-c", branch.name, "refs/remotes/origin/" + branch.name]
         _ = try run(["switch", "-q", "--no-overwrite-ignore"] + args, in: repository.path)

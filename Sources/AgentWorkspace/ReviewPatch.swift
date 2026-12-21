@@ -71,7 +71,8 @@ struct ReviewPatch: Sendable {
                     references.append("\(ReviewFile.display(name)):\(span) (\(side))")
                 }
                 if hasOld {
-                    reference(file.oldName ?? file.name, sourceReference ?? file.beforeReference, rows.compactMap(\.old))
+                    reference(
+                        file.oldName ?? file.name, sourceReference ?? file.beforeReference, rows.compactMap(\.old))
                 }
                 if hasNew || !hasOld {
                     reference(file.name, sourceReference ?? file.afterReference, rows.compactMap(\.new))
@@ -182,7 +183,8 @@ struct ReviewPatch: Sendable {
         if changes.lines.count - ranges.count < rows.count {
             fullFile = Display(lines: rows, hunks: ranges.map(\.lowerBound))
         }
-        estimatedBytes = before.count + after.count + MemoryLayout<Line>.stride
+        estimatedBytes =
+            before.count + after.count + MemoryLayout<Line>.stride
             * (changes.lines.count + (fullFile?.lines.count ?? 0))
     }
 

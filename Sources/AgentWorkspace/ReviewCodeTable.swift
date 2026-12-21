@@ -78,16 +78,19 @@ struct ReviewCodeTable: NSViewRepresentable {
             let menu = NSMenu()
             if source.preparePrompt != nil {
                 for intent in ReviewIntent.allCases {
-                    let item = menu.addItem(withTitle: intent.rawValue, action: #selector(preparePrompt(_:)), keyEquivalent: "")
+                    let item = menu.addItem(
+                        withTitle: intent.rawValue, action: #selector(preparePrompt(_:)), keyEquivalent: "")
                     item.target = self
                     item.representedObject = intent
                 }
                 menu.addItem(.separator())
             }
             if source.ask != nil {
-                menu.addItem(withTitle: "Add to Chat", action: #selector(addToChat(_:)), keyEquivalent: "l").target = self
+                menu.addItem(withTitle: "Add to Chat", action: #selector(addToChat(_:)), keyEquivalent: "l").target =
+                    self
             }
-            menu.addItem(withTitle: "Copy with Line Numbers", action: #selector(copy(_:)), keyEquivalent: "c").target = self
+            menu.addItem(withTitle: "Copy with Line Numbers", action: #selector(copy(_:)), keyEquivalent: "c").target =
+                self
             return menu
         }
     }
@@ -241,7 +244,8 @@ struct ReviewCodeTable: NSViewRepresentable {
             let resize = old.width != next.width
             let modeChanged = old.modeNavigation != next.modeNavigation
             let navigate = old.navigation != next.navigation || modeChanged
-            let sourceChanged = old.diff.id != next.diff.id && (old.diff.sourceSide != nil || next.diff.sourceSide != nil)
+            let sourceChanged =
+                old.diff.id != next.diff.id && (old.diff.sourceSide != nil || next.diff.sourceSide != nil)
             let file = next.controller.browser.selection
             let target = next.diff.sections.first { $0.file.id == file }
             if modeChanged {
@@ -249,7 +253,8 @@ struct ReviewCodeTable: NSViewRepresentable {
             } else if old.navigation != next.navigation || waitingForPreview != file {
                 waitingForPreview = nil
             }
-            let landing = modeChanged || sourceChanged || (waitingForPreview != nil && target?.message != "Loading diff…")
+            let landing =
+                modeChanged || sourceChanged || (waitingForPreview != nil && target?.message != "Loading diff…")
                 ? next.landing : nil
             if landing != nil || target?.message != "Loading diff…" { waitingForPreview = nil }
             guard reload || navigate || resize || landing != nil else { return }
@@ -262,7 +267,8 @@ struct ReviewCodeTable: NSViewRepresentable {
             let offset = first < table.numberOfRows ? origin.y - table.rect(ofRow: first).minY : 0
             if reload {
                 let oldSelection = rawSelection(in: table)
-                let selection = old.diff.id == next.diff.id
+                let selection =
+                    old.diff.id == next.diff.id
                     ? oldSelection : next.diff.remapSelection(oldSelection, from: old.diff)
                 if projectionChanged {
                     rows = ReviewDiffRows(next.diff, sideBySide: split)
@@ -402,12 +408,14 @@ struct ReviewCodeTable: NSViewRepresentable {
             guard let id = column?.identifier else { return nil }
             if let pair = rows.pair(at: row), id.rawValue == "code" {
                 let identifier = NSUserInterfaceItemIdentifier("split code")
-                let cell = tableView.makeView(withIdentifier: identifier, owner: nil) as? SplitCodeCell ?? SplitCodeCell()
+                let cell =
+                    tableView.makeView(withIdentifier: identifier, owner: nil) as? SplitCodeCell ?? SplitCodeCell()
                 cell.identifier = identifier
                 cell.show(pair, in: section, wrap: source.wrap, font: font, numbers: numbers, hit: specificHit)
                 return cell
             }
-            let label = tableView.makeView(withIdentifier: id, owner: nil) as? NSTextField ?? NSTextField(labelWithString: "")
+            let label =
+                tableView.makeView(withIdentifier: id, owner: nil) as? NSTextField ?? NSTextField(labelWithString: "")
             label.identifier = id
             let wrap = id.rawValue == "code" && (source.wrap || section.message != nil)
             label.cell?.wraps = wrap
@@ -475,7 +483,8 @@ struct ReviewCodeTable: NSViewRepresentable {
                 pendingScroll = false
                 let isDiff = source.diff.sourceSide == nil
                 guard table.coordinator === self,
-                    !isDiff || source.diff.id == source.controller.browser.diff.id else { return }
+                    !isDiff || source.diff.id == source.controller.browser.diff.id
+                else { return }
                 let visible = table.visibleRect
                 table.enumerateAvailableRowViews { view, _ in
                     for case let header as FileHeaderCell in view.subviews { header.align(to: visible) }
@@ -536,12 +545,15 @@ private final class SplitCodeCell: NSView {
         after.frame = NSRect(x: middle, y: 0, width: bounds.width - middle, height: bounds.height)
     }
 
-    func show(_ pair: ReviewDiffRows.Pair, in section: ReviewDiff.Section, wrap: Bool,
+    func show(
+        _ pair: ReviewDiffRows.Pair, in section: ReviewDiff.Section, wrap: Bool,
         font: NSFont, numbers: NSFont, hit: Int?
     ) {
-        before.show(pair.before.flatMap(section.line(at:)), side: .before, file: section.file,
+        before.show(
+            pair.before.flatMap(section.line(at:)), side: .before, file: section.file,
             wrap: wrap, font: font, numbers: numbers)
-        after.show(pair.after.flatMap(section.line(at:)), side: .after, file: section.file,
+        after.show(
+            pair.after.flatMap(section.line(at:)), side: .after, file: section.file,
             wrap: wrap, font: font, numbers: numbers)
         highlight(pair, hit: hit)
     }
@@ -573,7 +585,8 @@ private final class SplitCodeCell: NSView {
             super.layout()
             let width = SplitCodeCell.gutter
             gutter.frame = NSRect(x: 2, y: 2, width: width - 5, height: 17)
-            code.frame = NSRect(x: width, y: 2, width: max(0, bounds.width - width - 3),
+            code.frame = NSRect(
+                x: width, y: 2, width: max(0, bounds.width - width - 3),
                 height: max(0, bounds.height - 4))
         }
 
@@ -592,7 +605,8 @@ private final class SplitCodeCell: NSView {
             }
         }
 
-        func show(_ line: ReviewPatch.Line?, side: ReviewSource.Side, file: ReviewFile, wrap: Bool,
+        func show(
+            _ line: ReviewPatch.Line?, side: ReviewSource.Side, file: ReviewFile, wrap: Bool,
             font: NSFont, numbers: NSFont
         ) {
             self.side = side
@@ -677,7 +691,8 @@ private struct ReviewFileHeader: View {
         let file = section.file
         let active = controller.browser.selection == file.id
         let repo = controller.comparisons.first { $0.id == section.root }
-        let prefix = controller.comparisons.count > 1 ? repo.map { controller.label(for: $0.checkout) + " / " } ?? "" : ""
+        let prefix =
+            controller.comparisons.count > 1 ? repo.map { controller.label(for: $0.checkout) + " / " } ?? "" : ""
         let path = prefix + file.label
         let name = Text(verbatim: path).font(.callout.monospaced().weight(.medium))
             .lineLimit(1).truncationMode(.head)
@@ -690,8 +705,10 @@ private struct ReviewFileHeader: View {
             if let side = section.display.sourceSide {
                 Text(verbatim: ReviewFile.display(side.path(file))).font(.callout.monospaced().weight(.medium))
                     .lineLimit(1).truncationMode(.head)
-                Text(verbatim: section.sourceReference ?? (side == .before ? file.beforeReference : file.afterReference))
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(
+                    verbatim: section.sourceReference ?? (side == .before ? file.beforeReference : file.afterReference)
+                )
+                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 Spacer(minLength: 0)
             } else {
                 Button {
@@ -722,8 +739,10 @@ private struct ReviewFileHeader: View {
                 .buttonStyle(.plain).help(path)
                 .accessibilityValue(section.collapsed ? "Collapsed" : "Expanded")
                 if section.canExpand && !section.collapsed {
-                    Button("Full context", systemImage: section.expanded
-                        ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
+                    Button(
+                        "Full context",
+                        systemImage: section.expanded
+                            ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
                     ) { controller.browser.toggleContext(file.id) }
                     .help(section.expanded ? "Show changes only" : "Show full context")
                 }
@@ -754,8 +773,9 @@ private struct ReviewFileHeader: View {
             .toggleStyle(.checkbox).controlSize(.small).fixedSize()
             .accessibilityLabel(Text(verbatim: "Viewed, \(file.group.rawValue) \(path)"))
             .help("Check to collapse this change. Uncheck to reopen it.")
-            .disabled(controller.browser.viewed.contains(file.id)
-                ? controller.busy || controller.marking != nil : !controller.canMarkViewed(file.id))
+            .disabled(
+                controller.browser.viewed.contains(file.id)
+                    ? controller.busy || controller.marking != nil : !controller.canMarkViewed(file.id))
         }
         .buttonStyle(.borderless).labelStyle(.iconOnly).padding(.horizontal, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

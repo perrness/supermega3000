@@ -8,14 +8,17 @@ struct SpecialistHistoryTests {
     private let epoch = Date(timeIntervalSince1970: 1_800_000_000)
     private let program = Program.codex
 
-    private func event(_ hook: String, child: String, at date: Date, more: [String: Any] = [:]) throws -> SpecialistEvent {
+    private func event(_ hook: String, child: String, at date: Date, more: [String: Any] = [:]) throws
+        -> SpecialistEvent
+    {
         let fields: [String: Any] = [
             "cwd": "/private-hook-path", "session_id": "root", "turn_id": "turn",
             "agent_id": child, "agent_type": "tester", "hook_event_name": hook,
             "stop_hook_active": false, "agent_transcript_path": "/private-transcript",
         ]
         let data = try JSONSerialization.data(withJSONObject: fields.merging(more) { _, other in other })
-        guard case .specialist(let event) = SpecialistEvent.classify(data, command: "codex-specialist", now: date) else {
+        guard case .specialist(let event) = SpecialistEvent.classify(data, command: "codex-specialist", now: date)
+        else {
             throw CocoaError(.fileReadCorruptFile)
         }
         return event
@@ -76,10 +79,12 @@ struct SpecialistHistoryTests {
 
         func report(_ hook: String, tool: String, call: String, offset: Double) throws -> SpecialistWorker {
             let date = epoch.addingTimeInterval(offset)
-            let signal = try event(hook, child: "worker", at: date, more: [
-                "tool_name": tool, "tool_use_id": call,
-                "tool_input": ["command": "make test", "path": "/work/Docs.md"],
-            ])
+            let signal = try event(
+                hook, child: "worker", at: date,
+                more: [
+                    "tool_name": tool, "tool_use_id": call,
+                    "tool_input": ["command": "make test", "path": "/work/Docs.md"],
+                ])
             let accepted = state.receive(signal)
             #expect(accepted)
             observation.update(state, sinceSession: epoch, now: date)
@@ -103,8 +108,9 @@ struct SpecialistHistoryTests {
         #expect(whileWaiting.last == afterResult.last)
 
         let stillWaiting = try report("PreToolUse", tool: "ls", call: "list", offset: 4)
-        #expect(SpecialistActivityView.liveSummary(for: stillWaiting, at: stillWaiting.row.observed).current
-            == whileWaiting.current)
+        #expect(
+            SpecialistActivityView.liveSummary(for: stillWaiting, at: stillWaiting.row.observed).current
+                == whileWaiting.current)
 
         _ = try report("PermissionRequest", tool: "exec_command", call: "permission", offset: 5)
         let permission = try report("PostToolUse", tool: "ls", call: "list", offset: 6)
@@ -141,9 +147,11 @@ struct SpecialistHistoryTests {
         #expect(try coverage(width: 320, height: 140) == 28)
         #expect(try coverage(width: 200, height: 230) == 28)
 
-        let permission = try event("PermissionRequest", child: "worker", at: now, more: [
-            "tool_name": "exec_command", "tool_use_id": "permission",
-        ])
+        let permission = try event(
+            "PermissionRequest", child: "worker", at: now,
+            more: [
+                "tool_name": "exec_command", "tool_use_id": "permission",
+            ])
         let acceptedPermission = state.receive(permission)
         #expect(acceptedPermission)
         observation.update(state, sinceSession: date, now: now)
@@ -181,9 +189,13 @@ struct SpecialistHistoryTests {
         #expect(try cardCoverage(history, observation, width: 268, height: 122) == 3 * 28)
 
         #expect(state.receive(try event("SubagentStop", child: "two", at: now)))
-        #expect(state.receive(try event("PermissionRequest", child: "three", at: now, more: [
-            "tool_name": "exec_command", "tool_use_id": "permission",
-        ])))
+        #expect(
+            state.receive(
+                try event(
+                    "PermissionRequest", child: "three", at: now,
+                    more: [
+                        "tool_name": "exec_command", "tool_use_id": "permission",
+                    ])))
         observation.update(state, sinceSession: date, now: now)
         history.observe(observation, at: now)
         #expect(history.ordered(at: now).map { $0.status(at: now) } == [.waiting, .active, .stopped, .stopped])
@@ -221,9 +233,11 @@ struct SpecialistHistoryTests {
     }
 
     @Test func lookupIsHashedBoundToTheRowAndCompatibleWithLegacySnapshots() throws {
-        let signal = try event("PostToolUse", child: "raw-worker", at: epoch, more: [
-            "tool_name": "Read", "tool_use_id": "raw-call", "last_assistant_message": "private reply",
-        ])
+        let signal = try event(
+            "PostToolUse", child: "raw-worker", at: epoch,
+            more: [
+                "tool_name": "Read", "tool_use_id": "raw-call", "last_assistant_message": "private reply",
+            ])
         var state = SpecialistActivity(id: UUID(), program: program, session: signal.session)
         let acceptedSignal = state.receive(signal)
         #expect(acceptedSignal)
@@ -241,7 +255,8 @@ struct SpecialistHistoryTests {
         var rows = try #require(json["rows"] as? [[String: Any]])
         rows[0]["lookup"] = ["child": lookup.child, "turn": SpecialistEvent.digest("wrong")]
         json["rows"] = rows
-        let forged = try JSONDecoder().decode(SpecialistActivity.self, from: JSONSerialization.data(withJSONObject: json))
+        let forged = try JSONDecoder().decode(
+            SpecialistActivity.self, from: JSONSerialization.data(withJSONObject: json))
         #expect(!forged.valid(since: epoch))
         rows[0]["lookup"] = ["child": lookup.child]
         json["rows"] = rows

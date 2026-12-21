@@ -27,8 +27,16 @@ struct PullRequestTests {
             "isDraft": true, "state": "OPEN", "repository": ["nameWithOwner": slug, "owner": ["id": owner]],
             "headRepository": ["nameWithOwner": "person/fork"], "headRefName": "feature",
             "updatedAt": "2025-05-10T13:20:00Z", "totalCommentsCount": NSNull(), "reviewDecision": "APPROVED",
-            "commits": ["nodes": [["commit": ["oid": String(repeating: "a", count: 40),
-                "statusCheckRollup": ["state": "SUCCESS"]]]]],
+            "commits": [
+                "nodes": [
+                    [
+                        "commit": [
+                            "oid": String(repeating: "a", count: 40),
+                            "statusCheckRollup": ["state": "SUCCESS"],
+                        ]
+                    ]
+                ]
+            ],
         ]
     }
 
@@ -93,7 +101,9 @@ struct PullRequestTests {
         await #expect(throws: PullRequestError.invalid) {
             try await client.list(.personal, .open, "\n@/tmp/token")
         }
-        try fixture.script(gh, #"""
+        try fixture.script(
+            gh,
+            #"""
             [ "$9" = -f ] && [ "${10}" = 'cursor=next=' ] || exit 1
             /bin/cat "$PR_RESPONSE"
             """#)
@@ -138,8 +148,12 @@ struct PullRequestTests {
         let ids = ["PR_good", "PR_id", "PR_org", "PR_other", "PR_missing"]
         #expect(try await client.lookup(.personal, ids, Self.viewer.id).rows.map(\.id) == ["PR_good"])
         #expect(try await client.lookup(.accessible, ids, Self.viewer.id).rows.map(\.id) == ["PR_good", "PR_org"])
-        await #expect(throws: PullRequestError.invalid) { try await client.lookup(.personal, ["@secret"], Self.viewer.id) }
-        try fixture.script(fixture.root.appendingPathComponent("gh"), #"""
+        await #expect(throws: PullRequestError.invalid) {
+            try await client.lookup(.personal, ["@secret"], Self.viewer.id)
+        }
+        try fixture.script(
+            fixture.root.appendingPathComponent("gh"),
+            #"""
             [ "$#" = 6 ] || exit 2
             echo '{"data":{"viewer":{"id":"U_other","login":"other"}}}'
             """#)
@@ -153,10 +167,12 @@ struct PullRequestTests {
         var row = responseRow("PR_managed", owner: "O_company", slug: "company/project")
         row["headRepository"] = ["nameWithOwner": "alice_acme/project"]
         let response = fixture.root.appendingPathComponent("managed.json")
-        try JSONSerialization.data(withJSONObject: ["data": [
-            "viewer": ["id": Self.viewer.id, "login": "alice_acme"],
-            "search": ["issueCount": 1, "pageInfo": ["hasNextPage": false], "nodes": [row]],
-        ]]).write(to: response)
+        try JSONSerialization.data(withJSONObject: [
+            "data": [
+                "viewer": ["id": Self.viewer.id, "login": "alice_acme"],
+                "search": ["issueCount": 1, "pageInfo": ["hasNextPage": false], "nodes": [row]],
+            ]
+        ]).write(to: response)
         try fixture.script(fixture.root.appendingPathComponent("gh"), #"/bin/cat "$PR_RESPONSE""#)
         var env = fixture.environment
         env["PATH"] = fixture.root.path
@@ -176,7 +192,9 @@ struct PullRequestTests {
     @Test func lookupSuppressesErroredSignalsAndWithholdsCriticalNodesButKeepsVerifiedNeighbors() async throws {
         let fixture = try GitFixture()
         let response = fixture.root.appendingPathComponent("linked-partial.json")
-        try fixture.script(fixture.root.appendingPathComponent("gh"), #"""
+        try fixture.script(
+            fixture.root.appendingPathComponent("gh"),
+            #"""
             if [ "$#" = 6 ] && [ "$6" = 'query=query { viewer { id login } }' ]; then
                 echo '{"data":{"viewer":{"id":"U_personal","login":"person"}}}'
                 exit 0
@@ -223,7 +241,9 @@ struct PullRequestTests {
     @Test func keepsPartialSearchPagesOnlyForKnownOptionalSignalErrors() async throws {
         let fixture = try GitFixture()
         let response = fixture.root.appendingPathComponent("partial.json")
-        try fixture.script(fixture.root.appendingPathComponent("gh"), #"""
+        try fixture.script(
+            fixture.root.appendingPathComponent("gh"),
+            #"""
             /bin/cat "$PR_RESPONSE"
             exit 1
             """#)
@@ -268,7 +288,9 @@ struct PullRequestTests {
         }
     }
 
-    @MainActor @Test func verificationCheckCacheMatchesForkCommitSessionAndAccountWithOriginalObservationTime() async throws {
+    @MainActor @Test func verificationCheckCacheMatchesForkCommitSessionAndAccountWithOriginalObservationTime()
+        async throws
+    {
         let suite = "verification-ci-" + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -279,22 +301,26 @@ struct PullRequestTests {
         let checkout = ReviewCheckout(task: WorkspaceTask(repository: repository), repository: repository, managed: nil)
         let review = ReviewGit(store: WorkspaceStore(location: fixture.support))
         let commit = try fixture.git("rev-parse", "HEAD")
-        let request = GitHubPullRequest(id: "PR_ci", number: 4, title: "Fixture", state: .open, isDraft: false,
+        let request = GitHubPullRequest(
+            id: "PR_ci", number: 4, title: "Fixture", state: .open, isDraft: false,
             repository: Self.repo, headRepository: fork, headRef: "main", updatedAt: Date(), comments: nil,
             reviewDecision: nil, checkState: "SUCCESS", checkCommit: commit)
         let firstResponse = Date(timeIntervalSince1970: 100)
         let secondResponse = Date(timeIntervalSince1970: 400)
         var clock = firstResponse
-        let controller = PullRequestsController(defaults: defaults, list: { scope, _, _ in
-            PullRequestPage(viewer: scope == .personal ? Self.viewer : Self.other, rows: [request], nextCursor: nil)
-        }, lookup: { _, _, _ in throw PullRequestError.request }, now: { clock })
+        let controller = PullRequestsController(
+            defaults: defaults,
+            list: { scope, _, _ in
+                PullRequestPage(viewer: scope == .personal ? Self.viewer : Self.other, rows: [request], nextCursor: nil)
+            }, lookup: { _, _, _ in throw PullRequestError.request }, now: { clock })
         let session = UUID()
         await controller.selectSession(session)
         await controller.activate()
         clock = Date(timeIntervalSince1970: 200)
         let inspected = await PullRequestCheckout.inspect(checkout, review: review)
         controller.updateCheckout(try #require(inspected), session: session)
-        #expect(controller.checks(session: session, repository: fork, revision: commit).first?.observed == firstResponse)
+        #expect(
+            controller.checks(session: session, repository: fork, revision: commit).first?.observed == firstResponse)
         clock = Date(timeIntervalSince1970: 300)
         controller.link(request.id, to: session)
         controller.deactivate()
@@ -320,7 +346,8 @@ struct PullRequestTests {
         #expect(controller.checks(session: session, repository: fork, revision: commit).count == 1)
         clock = secondResponse
         await controller.activate()
-        #expect(controller.checks(session: session, repository: fork, revision: commit).first?.observed == secondResponse)
+        #expect(
+            controller.checks(session: session, repository: fork, revision: commit).first?.observed == secondResponse)
         await controller.setScope(.accessible)
         controller.deactivate()
         await controller.setScope(.personal)
@@ -339,10 +366,12 @@ struct PullRequestTests {
         let otherSession = UUID()
         let lists: @Sendable (PullRequestScope, PullRequestFilter, String?) async throws -> PullRequestPage = {
             scope, filter, _ in
-            PullRequestPage(viewer: Self.viewer, rows: scope == .personal && filter == .open ? [first, second] : [],
+            PullRequestPage(
+                viewer: Self.viewer, rows: scope == .personal && filter == .open ? [first, second] : [],
                 nextCursor: nil)
         }
-        let lookups: @Sendable (PullRequestScope, [String], String) async throws -> PullRequestLookup = { scope, ids, viewerID in
+        let lookups: @Sendable (PullRequestScope, [String], String) async throws -> PullRequestLookup = {
+            scope, ids, viewerID in
             #expect(viewerID == Self.viewer.id)
             #expect(scope == .personal)
             #expect(Set(ids).isSubset(of: [first.id, second.id]))
@@ -383,12 +412,15 @@ struct PullRequestTests {
         #expect(relaunched.links.map(\.id) == [first.id])
         #expect(relaunched.links.first?.request?.state == .open)
 
-        let differentAccount = PullRequestsController(defaults: defaults, list: { _, _, _ in
-            PullRequestPage(viewer: Self.other, rows: [], nextCursor: nil)
-        }, lookup: { _, _, _ in
-            Issue.record("Lookup received links belonging to a different account")
-            return PullRequestLookup(viewer: Self.other, rows: [])
-        })
+        let differentAccount = PullRequestsController(
+            defaults: defaults,
+            list: { _, _, _ in
+                PullRequestPage(viewer: Self.other, rows: [], nextCursor: nil)
+            },
+            lookup: { _, _, _ in
+                Issue.record("Lookup received links belonging to a different account")
+                return PullRequestLookup(viewer: Self.other, rows: [])
+            })
         await differentAccount.selectSession(session)
         await differentAccount.activate()
         #expect(differentAccount.viewer == Self.other && differentAccount.links.isEmpty)
@@ -400,12 +432,15 @@ struct PullRequestTests {
         defer { defaults.removePersistentDomain(forName: name) }
         let first = record("PR_first")
         let second = record("PR_second", updated: 2)
-        let controller = PullRequestsController(defaults: defaults, list: { _, _, cursor in
-            let page = Int(cursor ?? "0") ?? -1
-            #expect(page >= 0 && page < 20)
-            return PullRequestPage(viewer: Self.viewer, rows: page == 0 ? [first] : [first, second],
-                nextCursor: String(page + 1))
-        })
+        let controller = PullRequestsController(
+            defaults: defaults,
+            list: { _, _, cursor in
+                let page = Int(cursor ?? "0") ?? -1
+                #expect(page >= 0 && page < 20)
+                return PullRequestPage(
+                    viewer: Self.viewer, rows: page == 0 ? [first] : [first, second],
+                    nextCursor: String(page + 1))
+            })
         await controller.activate()
         #expect(controller.canLoadMore)
         for _ in 1...20 { await controller.loadMore() }
@@ -421,9 +456,11 @@ struct PullRequestTests {
         defer { defaults.removePersistentDomain(forName: name) }
         let pr = record("PR_first")
         let session = UUID()
-        let controller = PullRequestsController(defaults: defaults, list: { _, filter, _ in
-            PullRequestPage(viewer: Self.viewer, rows: filter == .open ? [pr] : [], nextCursor: nil)
-        }, lookup: { _, _, _ in throw PullRequestError.request })
+        let controller = PullRequestsController(
+            defaults: defaults,
+            list: { _, filter, _ in
+                PullRequestPage(viewer: Self.viewer, rows: filter == .open ? [pr] : [], nextCursor: nil)
+            }, lookup: { _, _, _ in throw PullRequestError.request })
         await controller.selectSession(session)
         await controller.activate()
         controller.link(pr.id, to: session)
@@ -447,17 +484,21 @@ struct PullRequestTests {
         let pendingLookup = Gate<PullRequestLookup>()
         let lookups = RequestCounter()
         let session = UUID()
-        let controller = PullRequestsController(defaults: defaults, list: { scope, filter, cursor in
-            if cursor != nil { return await pendingPage.wait() }
-            let rows = filter == .open ? [scope == .personal ? pr : work] : []
-            return PullRequestPage(viewer: Self.viewer, rows: rows,
-                nextCursor: scope == .accessible && filter == .open ? "next" : nil)
-        }, lookup: { _, _, _ in
-            let attempt = await lookups.next()
-            let response = await pendingLookup.wait()
-            if attempt == 1 { #expect(Task.isCancelled) }
-            return response
-        })
+        let controller = PullRequestsController(
+            defaults: defaults,
+            list: { scope, filter, cursor in
+                if cursor != nil { return await pendingPage.wait() }
+                let rows = filter == .open ? [scope == .personal ? pr : work] : []
+                return PullRequestPage(
+                    viewer: Self.viewer, rows: rows,
+                    nextCursor: scope == .accessible && filter == .open ? "next" : nil)
+            },
+            lookup: { _, _, _ in
+                let attempt = await lookups.next()
+                let response = await pendingLookup.wait()
+                if attempt == 1 { #expect(Task.isCancelled) }
+                return response
+            })
 
         await controller.selectSession(session)
         await controller.activate()
@@ -495,17 +536,20 @@ struct PullRequestTests {
         let lateA = Gate<PullRequestPage>()
         let firstB = Gate<PullRequestPage>()
         let activations = RequestCounter()
-        let controller = PullRequestsController(defaults: defaults, list: { _, _, cursor in
-            if cursor != nil { return await lateA.wait() }
-            switch await activations.next() {
-            case 1: return .init(viewer: Self.viewer, rows: [a], nextCursor: "A_next")
-            case 2: return await firstB.wait()
-            default: throw PullRequestError.request
-            }
-        }, lookup: { _, ids, viewerID in
-            #expect(viewerID == Self.other.id && ids == [linkedB.id])
-            return PullRequestLookup(viewer: Self.other, rows: [linkedB])
-        })
+        let controller = PullRequestsController(
+            defaults: defaults,
+            list: { _, _, cursor in
+                if cursor != nil { return await lateA.wait() }
+                switch await activations.next() {
+                case 1: return .init(viewer: Self.viewer, rows: [a], nextCursor: "A_next")
+                case 2: return await firstB.wait()
+                default: throw PullRequestError.request
+                }
+            },
+            lookup: { _, ids, viewerID in
+                #expect(viewerID == Self.other.id && ids == [linkedB.id])
+                return PullRequestLookup(viewer: Self.other, rows: [linkedB])
+            })
         await controller.selectSession(session)
         await controller.activate()
         controller.link(a.id, to: session)
@@ -545,7 +589,8 @@ struct PullRequestTests {
         #expect(!context.matches(record("PR_decomposed", ref: "cafe\u{301}", head: "person/fork")))
         #expect(!context.matches(record("PR_base", ref: "caf\u{e9}")))
         #expect(!context.matches(record("PR_unknown", ref: "caf\u{e9}", head: nil)))
-        let detached = PullRequestCheckout(repository: origin,
+        let detached = PullRequestCheckout(
+            repository: origin,
             target: ReviewTarget(checkout: checkout, branch: nil, head: "123"))
         #expect(!detached.matches(record("PR_open", ref: "caf\u{e9}", head: "person/fork")))
     }

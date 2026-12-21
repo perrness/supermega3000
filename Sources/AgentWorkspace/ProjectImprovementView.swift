@@ -18,7 +18,9 @@ struct ProjectImprovementView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(verbatim: SkillPrompt.workspaceChoice(LibraryCheckout(checkout))).bold()
             if pendingGitChange {
-                Text("A newly created worktree starts from its Git base and omits dirty inputs. Open the destination with the Git controls and audit it there before continuing.")
+                Text(
+                    "A newly created worktree starts from its Git base and omits dirty inputs. Open the destination with the Git controls and audit it there before continuing."
+                )
             }
             Button("Open Local-Only Profile", action: openProfile)
             Text("Library profile preferences stay on this Mac. Project files written by this option: none.")
@@ -39,11 +41,12 @@ struct ProjectImprovementView: View {
                         Button("Exclude", systemImage: "minus.circle") { controller.improvements.exclude(item.id) }
                     }
                     .labelStyle(.iconOnly)
-                    ProjectImprovementItemView(item: Binding(
-                        get: { controller.improvements.items.first { $0.id == item.id } ?? item },
-                        set: { controller.improvements.update($0) }),
+                    ProjectImprovementItemView(
+                        item: Binding(
+                            get: { controller.improvements.items.first { $0.id == item.id } ?? item },
+                            set: { controller.improvements.update($0) }),
                         canLaunch: controller.result?.freshness == .verified
-                        && !controller.busy && !pendingGitChange, canWrite: reservation == nil, improve: improve)
+                            && !controller.busy && !pendingGitChange, canWrite: reservation == nil, improve: improve)
                 }
                 .padding(8)
                 .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
@@ -55,7 +58,9 @@ struct ProjectImprovementView: View {
                 ForEach(items) { item in
                     Button("Re-audit \(item.id)") {
                         Task {
-                            guard let request = await controller.prepare(item.request.scope, current: isCurrent) else { return }
+                            guard let request = await controller.prepare(item.request.scope, current: isCurrent) else {
+                                return
+                            }
                             reaudit(request, item.finding)
                         }
                     }
@@ -71,8 +76,10 @@ struct ProjectImprovementView: View {
                             Text(verbatim: finding.impact)
                             Text(verbatim: finding.acceptanceCheck)
                         } else {
-                            Text(result.report.incomplete ? "No matching finding returned. Inspection was incomplete."
-                                : "The latest report did not return this finding.")
+                            Text(
+                                result.report.incomplete
+                                    ? "No matching finding returned. Inspection was incomplete."
+                                    : "The latest report did not return this finding.")
                         }
                     } else {
                         Text("Import the focused JSON report when it is ready.")

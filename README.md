@@ -113,6 +113,40 @@ workspace tab. Your login shell sets up the path for agent commands.
 For tmux, the app searches its inherited PATH, `~/.local/bin`,
 `/opt/homebrew/bin` and `/usr/local/bin`.
 
+### Verify the Swift toolchain
+
+CI runs `make verify` in separate macOS jobs with standalone Command Line
+Tools and Xcode 26.6. Use a fresh shell and a separate clean checkout for
+each toolchain. Choose one `DEVELOPER_DIR` line and keep the same shell for
+diagnostics and retries.
+
+```sh
+export DEVELOPER_DIR=/Library/Developer/CommandLineTools
+# export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
+unset SDKROOT
+compiler=$(xcrun --find swift) &&
+  SDKROOT=$(xcrun --sdk macosx --show-sdk-path) &&
+  export SDKROOT PATH="$(dirname "$compiler"):$PATH" &&
+  make verify
+```
+
+If a previously working checkout reports an SDK import error such as
+`failed to build module 'AVFoundation'`, check `xcode-select -p`,
+`swift --version` and `xcrun --show-sdk-path` in the same environment.
+A stale debug module cache can produce this error even with a compatible SDK.
+Stop any builds in this checkout, then move just that cache aside and retry
+with the same toolchain.
+
+```sh
+debug=$(swift build --show-bin-path) &&
+  backup=$(mktemp -d .build/sdk-backup.XXXXXXXX) &&
+  mv "$debug/ModuleCache" "$backup/" &&
+  make verify
+```
+
+If the error persists with a fresh cache, check that the compiler and SDK
+belong to the selected developer tools. Avoid reusing a release build's cache.
+
 ### Publish a release
 
 From the repository’s **Actions** tab, run **Release supermega3000** on
@@ -121,7 +155,12 @@ The workflow tests and packages the dispatch commit, writes notes from
 changes since the previous release, and publishes the ZIP and detached
 signature after both are complete.
 
-To build the same universal package locally, run `make release VERSION=0.1.0`.
+To run the release checks and build the universal package locally, use:
+
+```sh
+make verify && make release VERSION=0.1.0
+```
+
 The ZIP is in `.build/macos-release/dist`. The workflow signs the published
 ZIP in the protected `release` environment.
 
@@ -1116,6 +1155,14 @@ tmux -N -L aw-UUID attach-session -t '=workspace'
 
 ## Verification
 
+Swift formatting uses four spaces for indentation and a 120-column line length.
+Run `make lint` to check formatting or `make format` to apply it.
+
+Before opening a pull request, run `make verify` from the repository root.
+CI runs the same command. It checks Swift formatting, runs the Swift tests
+serially with the versions pinned in `Package.resolved`, then runs the Python
+release-planning tests.
+
 `make test` runs Swift Testing with disposable Git repositories, synthetic
 Jira responses, a GitHub CLI stand-in, an isolated credential store and
 real PTY I/O. With tmux on PATH it also runs removal, session, switching,
@@ -1133,7 +1180,71 @@ See [Review and local handoff](docs/architecture.md#review-and-local-handoff),
 [M3 verification](.agent/m3-design.md), [M2 verification](.agent/m2-design.md)
 and [M1 investigation](.agent/investigation.md) for the checks performed.
 
-Remaining manual checks on your Mac:
+### Choosing verification by change
+
+Use these focused checks while developing, then run `make verify`. Pull request
+CI also builds and validates the universal release ZIP. Make sure `tmux` is on
+PATH for the agent and terminal suites.
+
+| Changed area | Focused check | What to confirm |
+| --- | --- | --- |
+| Agent activity | `make test TEST_OPTIONS="--filter ObservedSessionTests"` | Activity files survive timeouts and recovery. A confirmed exit removes only matching files. |
+| Terminal tabs | `make test TEST_OPTIONS="--filter TerminalTabTests"` | Opening a tab preserves the checkout and the original shell across rediscovery. |
+| Agents launched from a shell | `make test TEST_OPTIONS="--filter ShellCommandTests"` | Reports from an earlier agent disappear after exit or relaunch. |
+| Project improvements | `make test TEST_OPTIONS="--filter ProjectImprovementTests"` | Planning prompts stay read-only and include the finding and its acceptance check. |
+| Verification | `make test TEST_OPTIONS="--filter Verification"` | Checks run in the selected order, cancellation stops child processes and retries get fresh run IDs. |
+| Release packaging | `make release VERSION=0.1.0` | The ZIP extracts to one signed app. Both the app and installer contain arm64 and x86_64 binaries. |
+| Workspace startup and session recovery | `make run` | Follow the [workspace smoke test](#workspace-smoke-test) to confirm the original shell survives a relaunch. |
+| Native UI or live integrations | `make run` | Exercise the changed interaction using the [manual checks](#manual-checks) below. |
+
+Confirm the intended tests ran. Report skipped tests, filters that matched
+nothing and any manual outcomes you could not observe.
+
+### Workspace smoke test
+
+Use a Mac with tmux on PATH and a Bash or zsh login shell. No agent or issue
+tracker sign-in is needed. Save open work and quit any previous instance.
+From the project root in a separate terminal, record the revision and local
+changes, create a disposable repository, and launch the debug app.
+
+```sh
+git rev-parse HEAD
+git status --short
+smoke=$(mktemp -d /private/tmp/workspace-smoke.XXXXXX) &&
+  git init -q -b main "$smoke" &&
+  git -C "$smoke" -c user.name=Smoke -c user.email=smoke@example.invalid \
+    commit --no-gpg-sign --allow-empty -qm "Smoke fixture" &&
+  echo "$smoke" &&
+  make run
+```
+
+1. Wait for the intro to clear. Press **⌘O** and confirm the picker responds.
+   Choose **Browse…**, press **⇧⌘G**, and enter the printed path. Select that
+   folder and confirm its name appears under **Repository**.
+2. Press **⌘N**. In the new terminal, run `pwd -P` and compare it with the
+   printed path. Run `smoke_marker=first`, then `echo "$$ $smoke_marker"`.
+   Record the shell PID and confirm the output ends in `first`.
+3. Press **⌘T**. The new tab should start in the same checkout with a different
+   PID and no marker. Run `pwd -P` and `echo "$$ $smoke_marker"` to check.
+   Return to the first tab and repeat the echo command. Expect the original
+   PID and marker.
+4. Right-click the selected test row in **Running sessions** and choose
+   **Detach**. The row should remain. Choose **Resume** and repeat the echo
+   command in the first tab. Expect the same PID and marker.
+5. Quit with **⌘Q**. From the original terminal, run
+   `open .build/supermega3000.app`. Select the rediscovered test session,
+   resume it if needed, and verify both tabs are present. Run the echo
+   command again in the first tab to confirm the original shell still answers.
+6. With the test session selected, press **⌘K**, choose **Stop Session** and
+   confirm. Verify that only the test row disappears.
+
+If interrupted, resume cleanup from step 6 once you can identify the test
+session. Restore the previous repository selection and move only the printed
+temporary folder to the Trash after the session stops. Record the revision,
+local changes, observed results and any failed or blocked steps. A successful
+`make run` alone does not establish that the workspace accepted input.
+
+### Manual checks
 
 - With an authorized GitHub CLI login, select a checkout with a known
   GitHub.com origin. Compare issue numbers, titles, descriptions and

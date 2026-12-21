@@ -56,7 +56,8 @@ struct VerificationRevisionCheck: Sendable {
         let snapshot = includeInputs ? try? git.read(checkout) : nil
         let target = snapshot?.target ?? (try? git.inspect(checkout))
         let confirmed = try? git.git.githubRepository(in: checkout.repository)
-        return Self(revision: target.flatMap { $0.unborn ? nil : $0.head },
+        return Self(
+            revision: target.flatMap { $0.unborn ? nil : $0.head },
             snapshot: includeInputs ? VerificationRun.Snapshot(snapshot) : nil,
             repository: origin == confirmed ? origin : nil, checkedAt: Date())
     }
@@ -89,7 +90,7 @@ struct VerificationEvidenceFile: Identifiable, Sendable {
 
 struct VerificationEvidence: Sendable {
     struct Report: Identifiable, Sendable {
-        let id: String // Relative path within the invocation's pinned root.
+        let id: String  // Relative path within the invocation's pinned root.
         let parsed: VerificationJUnit
         let bytes: Data
     }
@@ -168,7 +169,10 @@ struct VerificationEvidence: Sendable {
                     return
                 }
                 entries += 1
-                guard let name else { inventory.partial = true; continue }
+                guard let name else {
+                    inventory.partial = true
+                    continue
+                }
                 if name.lowercased() == ".git" { continue }
                 let path = prefix + name
                 var info = stat()
@@ -179,7 +183,10 @@ struct VerificationEvidence: Sendable {
                 switch info.st_mode & S_IFMT {
                 case S_IFDIR:
                     let child = openat(fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
-                    guard child >= 0 else { inventory.partial = true; continue }
+                    guard child >= 0 else {
+                        inventory.partial = true
+                        continue
+                    }
                     scan(child, prefix: path + "/", depth: depth + 1)
                 case S_IFLNK:
                     inventory.partial = true
@@ -195,12 +202,19 @@ struct VerificationEvidence: Sendable {
                     let stamp = Stamp(info)
                     guard info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1, info.st_uid == getuid(),
                         info.st_size <= VerificationJUnit.byteLimit, info.st_size >= 0
-                    else { inventory.unreadable.insert(path); continue }
+                    else {
+                        inventory.unreadable.insert(path)
+                        continue
+                    }
                     guard bytes + Int(info.st_size) <= runByteLimit,
                         let data = try? readReport(fd, name: name, stamp: stamp)
-                    else { inventory.unreadable.insert(path); continue }
+                    else {
+                        inventory.unreadable.insert(path)
+                        continue
+                    }
                     bytes += data.count
-                    inventory.entries[path] = Entry(stamp: stamp, digest: WorkflowText.hash(data),
+                    inventory.entries[path] = Entry(
+                        stamp: stamp, digest: WorkflowText.hash(data),
                         bytes: capture ? data : nil)
                 }
             }
@@ -232,9 +246,10 @@ struct VerificationEvidence: Sendable {
         return data
     }
 
-    init(before: Inventory, after: Inventory, invocation: VerificationRun.Invocation, cancelled: Bool,
-        remainingBytes: inout Int, remainingTests: inout Int)
-    {
+    init(
+        before: Inventory, after: Inventory, invocation: VerificationRun.Invocation, cancelled: Bool,
+        remainingBytes: inout Int, remainingTests: inout Int
+    ) {
         var reports: [Report] = []
         var issues: [String] = []
         var identities: Set<VerificationJUnit.Test.Identity> = []
@@ -252,8 +267,9 @@ struct VerificationEvidence: Sendable {
         let previousDigests = Set(before.entries.values.map(\.digest))
         for path in after.entries.keys.sorted() {
             guard let entry = after.entries[path], let data = entry.bytes else { continue }
-            let modified = Date(timeIntervalSince1970: Double(entry.stamp.modified.tv_sec)
-                + Double(entry.stamp.modified.tv_nsec) / 1_000_000_000)
+            let modified = Date(
+                timeIntervalSince1970: Double(entry.stamp.modified.tv_sec)
+                    + Double(entry.stamp.modified.tv_nsec) / 1_000_000_000)
             guard !previousDigests.contains(entry.digest), before.entries[path]?.stamp != entry.stamp,
                 !before.unreadable.contains(path),
                 modified >= invocation.startedAt, modified <= invocation.endedAt
@@ -319,8 +335,10 @@ struct VerificationImports {
 
 extension VerificationRun {
     var evidenceSummary: String {
-        var lines = ["Verification run \(id)", summary, attempts,
-            "Start revision \(start.revision ?? "unknown")", "End revision \(end.revision ?? "unknown")"]
+        var lines = [
+            "Verification run \(id)", summary, attempts,
+            "Start revision \(start.revision ?? "unknown")", "End revision \(end.revision ?? "unknown")",
+        ]
         for (index, invocation) in invocations.enumerated() {
             let evidence = invocation.evidence
             let tests = evidence?.reports.flatMap { $0.parsed.suites.flatMap(\.tests) } ?? []

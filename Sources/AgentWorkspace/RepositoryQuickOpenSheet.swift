@@ -34,12 +34,14 @@ struct RepositoryQuickOpenSheet: View {
 
     private var scanning: Bool { scannedFolders != folders && !folders.isEmpty }
     private var searchText: Binding<String> {
-        Binding(get: { query }, set: { value in
-            pendingOpen = false
-            query = value
-            manualSelection = nil
-            results = index.results(for: value)
-        })
+        Binding(
+            get: { query },
+            set: { value in
+                pendingOpen = false
+                query = value
+                manualSelection = nil
+                results = index.results(for: value)
+            })
     }
 
     private func selection(in results: [LocalRepository]) -> LocalRepository? {
@@ -54,14 +56,16 @@ struct RepositoryQuickOpenSheet: View {
                 Text("Resume the latest terminal or start a shell in a trusted main checkout.")
                     .font(.callout).foregroundStyle(.secondary)
             }
-            ShortcutSearchField(text: searchText, placeholder: "Search repository names and paths", handleKey: handleKey)
+            ShortcutSearchField(
+                text: searchText, placeholder: "Search repository names and paths", handleKey: handleKey)
             ScrollViewReader { scroll in
                 ScrollView {
                     if results.isEmpty {
                         if scanning {
                             ProgressView("Searching folders…").frame(maxWidth: .infinity).padding(36)
                         } else if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            ContentUnavailableView("No Repositories", systemImage: "folder",
+                            ContentUnavailableView(
+                                "No Repositories", systemImage: "folder",
                                 description: Text("Add a search folder or select a checkout with Browse."))
                         } else {
                             ContentUnavailableView.search(text: query)
@@ -123,7 +127,9 @@ struct RepositoryQuickOpenSheet: View {
     }
 
     private func repositoryRow(_ repository: LocalRepository, selected: Bool) -> some View {
-        Button { finish { open(repository) } } label: {
+        Button {
+            finish { open(repository) }
+        } label: {
             HStack(spacing: 10) {
                 Image(systemName: "folder").foregroundStyle(.secondary).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
@@ -194,7 +200,8 @@ struct RepositoryQuickOpenSheet: View {
     }
 
     private func rebuildIndex() {
-        index = RepositoryQuickOpen.Index(recent: recent, discovered: scannedFolders == folders ? scan.repositories : [])
+        index = RepositoryQuickOpen.Index(
+            recent: recent, discovered: scannedFolders == folders ? scan.repositories : [])
         results = index.results(for: query)
     }
 
@@ -212,7 +219,8 @@ struct RepositoryQuickOpenSheet: View {
         case #selector(NSResponder.moveUp(_:)), #selector(NSResponder.moveDown(_:)):
             pendingOpen = false
             let current = entries.firstIndex { $0.path == selected?.path }
-            let direction: WorkspaceCommand.Direction = selector == #selector(NSResponder.moveUp(_:)) ? .previous : .next
+            let direction: WorkspaceCommand.Direction =
+                selector == #selector(NSResponder.moveUp(_:)) ? .previous : .next
             manualSelection = direction.item(in: entries, current: current)?.path
         case #selector(NSResponder.insertNewline(_:)):
             let typed = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

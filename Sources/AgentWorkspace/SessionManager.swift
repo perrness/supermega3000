@@ -7,6 +7,7 @@ actor SessionManager {
     private let sockets: URL
     private var tmux: URL?
     private var staleSockets: [String: SocketFingerprint] = [:]
+    private var pendingHookRetirements: [String: (session: WorkspaceSession, identity: DirectoryID)] = [:]
 
     private struct SocketFingerprint: Equatable {
         let identity: DirectoryID
@@ -61,36 +62,62 @@ actor SessionManager {
         staleSockets = staleSockets.filter { names.contains($0.key) }
         var unknown = Set(sockets.compactMap(WorkspaceSession.socketID))
         var exited = Set<UUID>()
+        var gaps: [String: DirectoryID] = [:]
+        var timedOut = Set<String>()
         let live = try sockets.compactMap { socket -> WorkspaceSession? in
             do {
                 staleSockets[socket] = nil
                 let path = self.sockets.appendingPathComponent(socket).path
                 let before = (try? fileInfo(path)).flatMap(SocketFingerprint.init)
+                gaps[socket] = before?.identity
                 guard let result = try queryResult(socket, WorkspaceSession.query) else { return nil }
                 if Self.noServer(result), let id = WorkspaceSession.socketID(socket) {
-                    if let before, (try? fileInfo(path)).flatMap(SocketFingerprint.init) == before {
+                    let after = (try? fileInfo(path)).flatMap(SocketFingerprint.init)
+                    if let before, before == after {
                         staleSockets[socket] = before
+                        gaps[socket] = nil
+                        if let retirement = pendingHookRetirements[socket], retirement.identity == before.identity {
+                            activityStore.retire(retirement.session)
+                        }
+                    } else if before?.identity != after?.identity {
+                        gaps[socket] = nil
                     }
                     unknown.remove(id)
                     exited.insert(id)
                     return nil
                 }
-                guard let output = Self.text(result), let session = WorkspaceSession.parse(socket: socket, output: output)
+                guard let output = Self.text(result),
+                    let session = WorkspaceSession.parse(socket: socket, output: output)
                 else { return nil }
                 unknown.remove(session.id)
+                // A concurrent refresh can discard this result before the caller sees the session again.
+                if session.observation != .hooks || pendingHookRetirements[socket]?.session.matches(session) != true
+                    || previous.contains(where: { $0.observation == .hooks && $0.matches(session) })
+                {
+                    gaps[socket] = nil
+                }
                 return session
             } catch LaunchError.timeout {
                 // One unresponsive candidate must not hide the other live sessions.
+                timedOut.insert(socket)
                 return nil
             }
         }
-        for old in previous where old.observation == .hooks && !live.contains(where: old.matches) {
+        // Keep unresolved hook sessions after the caller drops them from its live list.
+        var pending = pendingHookRetirements.filter { gaps[$0.key] == $0.value.identity }
+        for old in previous
+        where old.observation == .hooks && pendingHookRetirements[old.socket] == nil
+            && !live.contains(where: old.matches)
+        {
             if exited.contains(old.id) {
                 activityStore.retire(old)
-            } else if retireIfExited(old) {
+            } else if !timedOut.contains(old.socket), retireIfExited(old) {
                 unknown.remove(old.id)
+            } else if let identity = gaps[old.socket] {
+                pending[old.socket] = (old, identity)
             }
         }
+        pendingHookRetirements = pending
         return (live, unknown)
     }
 
@@ -399,10 +426,12 @@ actor SessionManager {
 
     func directReviewAgent(in session: WorkspaceSession) throws -> TerminalProcessScanner.Identity? {
         guard session.program != .shell,
-            let result = try query(session.socket, WorkspaceSession.query + [";"] + [
-                "list-panes", "-s", "-t", "=workspace:", "-F",
-                "#{window_id}\t#{pane_id}\t#{pane_pid}\t#{pid}\t#{\(TerminalLaunch.directAgentPIDOption)}\t#{pane_start_command}",
-            ]),
+            let result = try query(
+                session.socket,
+                WorkspaceSession.query + [";"] + [
+                    "list-panes", "-s", "-t", "=workspace:", "-F",
+                    "#{window_id}\t#{pane_id}\t#{pane_pid}\t#{pid}\t#{\(TerminalLaunch.directAgentPIDOption)}\t#{pane_start_command}",
+                ]),
             result.last == "\n", let separator = result.firstIndex(of: "\n"),
             separator < result.index(before: result.endIndex),
             let live = WorkspaceSession.parse(socket: session.socket, output: String(result[...separator])),

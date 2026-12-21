@@ -12,10 +12,12 @@ enum LibraryUpstream {
         let root: String
 
         func validate() throws {
-            try require(validID(id) && repository.wholeMatch(of: /https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+/) != nil
-                && repository.split(separator: "/").suffix(2).allSatisfy { $0 != "." && $0 != ".." }
-                && (ref.hasPrefix("refs/heads/") || ref.hasPrefix("refs/tags/"))
-                && path(ref) && path(root), "Invalid upstream source identity.")
+            try require(
+                validID(id)
+                    && repository.wholeMatch(of: /https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+/) != nil
+                    && repository.split(separator: "/").suffix(2).allSatisfy { $0 != "." && $0 != ".." }
+                    && (ref.hasPrefix("refs/heads/") || ref.hasPrefix("refs/tags/"))
+                    && path(ref) && path(root), "Invalid upstream source identity.")
         }
 
         func contains(_ value: String) -> Bool { path(value) && value.hasPrefix(root + "/") }
@@ -31,12 +33,15 @@ enum LibraryUpstream {
         func validate(sources: [String: SourceIdentity]) throws {
             try require(validID(id) && localDestination.map(path) != false, "Invalid mapping identity or destination.")
             if mode == "personal" {
-                try require(source == nil && upstreamDirs.isEmpty && localDestination != nil, "Invalid personal mapping.")
+                try require(
+                    source == nil && upstreamDirs.isEmpty && localDestination != nil, "Invalid personal mapping.")
             } else {
-                try require(["unchanged", "adapted", "watch-only"].contains(mode)
-                    && (mode == "watch-only") == (localDestination == nil)
-                    && !upstreamDirs.isEmpty && Set(upstreamDirs).count == upstreamDirs.count
-                    && source.flatMap { sources[$0] }.map { owner in upstreamDirs.allSatisfy(owner.contains) } == true,
+                try require(
+                    ["unchanged", "adapted", "watch-only"].contains(mode)
+                        && (mode == "watch-only") == (localDestination == nil)
+                        && !upstreamDirs.isEmpty && Set(upstreamDirs).count == upstreamDirs.count
+                        && source.flatMap { sources[$0] }.map { owner in upstreamDirs.allSatisfy(owner.contains) }
+                            == true,
                     "Mapping directories must be inside their source root.")
             }
         }
@@ -52,9 +57,10 @@ enum LibraryUpstream {
         var id: String { path }
 
         func validate() throws {
-            try require(LibraryUpstream.path(path) && oid(oldOid) && oid(newOid)
-                && oldMode.map(validMode) != false && newMode.map(validMode) != false
-                && ["added", "deleted", "modified"].contains(status), "Invalid changed file.")
+            try require(
+                LibraryUpstream.path(path) && oid(oldOid) && oid(newOid)
+                    && oldMode.map(validMode) != false && newMode.map(validMode) != false
+                    && ["added", "deleted", "modified"].contains(status), "Invalid changed file.")
         }
     }
 
@@ -102,23 +108,27 @@ enum LibraryUpstream {
 
         func validate() throws {
             try identity.validate()
-            try require(oid(oldSha) && oid(newSha) && diffUrl == comparison(identity.repository, oldSha, newSha),
+            try require(
+                oid(oldSha) && oid(newSha) && diffUrl == comparison(identity.repository, oldSha, newSha),
                 "Invalid source revisions or comparison URL.")
-            try require(commitTime.map { ISO8601DateFormatter().date(from: $0) != nil } != false,
+            try require(
+                commitTime.map { ISO8601DateFormatter().date(from: $0) != nil } != false,
                 "Invalid source commit time.")
             try unique(newSkills.map(\.path) + movedSkills.map(\.path) + deletedSkills)
             for skill in newSkills {
                 guard let newSha, identity.contains(skill.path), oid(skill.treeOid),
-                      let link = URLComponents(string: skill.url),
-                      link.scheme == "https", link.host == "github.com", link.user == nil, link.password == nil,
-                      link.port == nil, link.query == nil, link.fragment == nil,
-                      link.path == String(identity.repository.dropFirst("https://github.com".count))
-                        + "/tree/" + newSha + "/" + skill.path else {
+                    let link = URLComponents(string: skill.url),
+                    link.scheme == "https", link.host == "github.com", link.user == nil, link.password == nil,
+                    link.port == nil, link.query == nil, link.fragment == nil,
+                    link.path == String(identity.repository.dropFirst("https://github.com".count))
+                        + "/tree/" + newSha + "/" + skill.path
+                else {
                     throw WorkflowError("Invalid discovery path or URL.")
                 }
             }
-            try require(movedSkills.allSatisfy { identity.contains($0.path) && identity.contains($0.movedTo) }
-                && deletedSkills.allSatisfy(identity.contains), "Discovery paths must be inside their source root.")
+            try require(
+                movedSkills.allSatisfy { identity.contains($0.path) && identity.contains($0.movedTo) }
+                    && deletedSkills.allSatisfy(identity.contains), "Discovery paths must be inside their source root.")
         }
     }
 
@@ -187,19 +197,27 @@ enum LibraryUpstream {
         func validate(sources: [String: Source]) throws {
             try identity.validate(sources: sources.mapValues(\.identity))
             let owner = identity.source.flatMap { sources[$0] }
-            try require(oid(oldSha) && oid(newSha) && oid(skippedSha) && newSha == owner?.newSha
-                && diffUrl == owner.flatMap { LibraryUpstream.comparison($0.identity.repository, oldSha, newSha) }
-                && ["personal", "error", "unchanged", "missing", "deleted", "moved", "first-review", "changed", "skipped"].contains(status)
-                && ["not-applicable", "missing", "edited", "clean", "error"].contains(localStatus),
+            try require(
+                oid(oldSha) && oid(newSha) && oid(skippedSha) && newSha == owner?.newSha
+                    && diffUrl == owner.flatMap { LibraryUpstream.comparison($0.identity.repository, oldSha, newSha) }
+                    && [
+                        "personal", "error", "unchanged", "missing", "deleted", "moved", "first-review", "changed",
+                        "skipped",
+                    ].contains(status)
+                    && ["not-applicable", "missing", "edited", "clean", "error"].contains(localStatus),
                 "Invalid mapping status, revisions or comparison URL.")
             if owner == nil {
-                try require(status == "personal" && oldSha == nil && skippedSha == nil, "Invalid personal mapping status.")
+                try require(
+                    status == "personal" && oldSha == nil && skippedSha == nil, "Invalid personal mapping status.")
             }
-            try require(directories.map(\.path) == identity.upstreamDirs || (directories.isEmpty && ["error", "skipped"].contains(status)),
+            try require(
+                directories.map(\.path) == identity.upstreamDirs
+                    || (directories.isEmpty && ["error", "skipped"].contains(status)),
                 "Report directories do not match the mapping.")
             for directory in directories {
-                try require(directory.movedTo.map { owner?.identity.contains($0) == true } != false
-                    && ["changed", "unchanged", "missing", "deleted", "moved"].contains(directory.status),
+                try require(
+                    directory.movedTo.map { owner?.identity.contains($0) == true } != false
+                        && ["changed", "unchanged", "missing", "deleted", "moved"].contains(directory.status),
                     "Invalid directory status or move destination.")
                 try validateChanges(directory.files)
             }
@@ -295,8 +313,9 @@ enum LibraryUpstream {
                 && mappings.allSatisfy { pin in
                     report.mappings.contains {
                         $0.identity == pin.identity && $0.oldSha == pin.reviewedSha
-                            && ($0.status != "skipped" || ($0.skippedSha != nil && $0.skippedSha == pin.skippedSha
-                                && $0.newSha == pin.skippedSha))
+                            && ($0.status != "skipped"
+                                || ($0.skippedSha != nil && $0.skippedSha == pin.skippedSha
+                                    && $0.newSha == pin.skippedSha))
                     }
                 }
         }
@@ -315,21 +334,26 @@ enum LibraryUpstream {
         }
 
         init(_ checkout: LibraryCheckout, git: GitClient = GitClient()) throws {
-            let unavailable = WorkflowError("The trusted skills checkout is unavailable or its manifest differs from HEAD.")
+            let unavailable = WorkflowError(
+                "The trusted skills checkout is unavailable or its manifest differs from HEAD.")
             guard LibraryCatalog.verifiesTrustedSource(checkout) else { throw unavailable }
             let manifestPath = "upstream/manifest.json"
-            let data = try WorkflowDirectory.readFile(checkout.path + "/" + manifestPath,
+            let data = try WorkflowDirectory.readFile(
+                checkout.path + "/" + manifestPath,
                 name: "trusted upstream manifest", limit: reportLimit)
             let head = try git.reviewData(["rev-parse", "--verify", "HEAD^{commit}"], in: checkout.path)
             let revision = String(decoding: head, as: UTF8.self).trimmingCharacters(in: .newlines)
             let committed = try git.reviewData(["cat-file", "blob", revision + ":" + manifestPath], in: checkout.path)
-            let symbolic = try git.reviewData(["symbolic-ref", "--quiet", "HEAD"], in: checkout.path, allowingOne: true)
+            let symbolic = try git.reviewData(
+                ["symbolic-ref", "--quiet", "HEAD"], in: checkout.path, allowingOne: true)
             let ref = String(decoding: symbolic, as: UTF8.self).trimmingCharacters(in: .newlines)
             let prefix = "refs/heads/"
             guard oid(revision), data == committed, ref.isEmpty || ref.hasPrefix(prefix),
-                  try git.reviewData(["rev-parse", "--verify", "HEAD^{commit}"], in: checkout.path) == head,
-                  LibraryCatalog.verifiesTrustedSource(checkout) else { throw unavailable }
-            self.init(head: revision, branch: ref.isEmpty ? nil : String(ref.dropFirst(prefix.count)), manifestData: data)
+                try git.reviewData(["rev-parse", "--verify", "HEAD^{commit}"], in: checkout.path) == head,
+                LibraryCatalog.verifiesTrustedSource(checkout)
+            else { throw unavailable }
+            self.init(
+                head: revision, branch: ref.isEmpty ? nil : String(ref.dropFirst(prefix.count)), manifestData: data)
         }
     }
 
@@ -360,14 +384,21 @@ enum LibraryUpstream {
 
         init(url: URL) throws {
             let data = try reportData(url)
-            try self.init(data: data, modified: fileInfo(url.path).map {
-                Date(timeIntervalSince1970: Double($0.st_mtimespec.tv_sec) + Double($0.st_mtimespec.tv_nsec) / 1_000_000_000)
-            })
+            try self.init(
+                data: data,
+                modified: fileInfo(url.path).map {
+                    Date(
+                        timeIntervalSince1970: Double($0.st_mtimespec.tv_sec) + Double($0.st_mtimespec.tv_nsec)
+                            / 1_000_000_000)
+                })
         }
 
         func status(pins: CheckoutPins?) -> Status {
-            guard let pins, let manifest = try? decode(Manifest.self, data: pins.manifestData,
-                limit: reportLimit, name: "upstream manifest"), (try? manifest.validate()) != nil else { return .unavailable }
+            guard let pins,
+                let manifest = try? decode(
+                    Manifest.self, data: pins.manifestData,
+                    limit: reportLimit, name: "upstream manifest"), (try? manifest.validate()) != nil
+            else { return .unavailable }
             guard let revision = report.localSha else { return .partial }
             guard revision == pins.head else { return .stale }
             guard manifest.matches(report) else { return .mismatched }
@@ -376,8 +407,9 @@ enum LibraryUpstream {
     }
 
     static func read(_ url: URL, limit: Int, name: String) throws -> Data {
-        try require(url.isFileURL && url.pathExtension.lowercased() == "json"
-            && !url.pathComponents.contains(".."), "Choose a local JSON file.")
+        try require(
+            url.isFileURL && url.pathExtension.lowercased() == "json"
+                && !url.pathComponents.contains(".."), "Choose a local JSON file.")
         return try WorkflowDirectory.readFile(url.path, name: name, limit: limit)
     }
 
@@ -408,12 +440,12 @@ enum LibraryUpstream {
             let byte = bytes[index]
             index += 1
             switch byte {
-            case 123, 91: // { [
+            case 123, 91:  // { [
                 try require(objects.count < 64, "Upstream JSON exceeds the nesting limit.")
                 objects.append(byte == 123 ? [] : nil)
-            case 125, 93: // } ]
+            case 125, 93:  // } ]
                 if !objects.isEmpty { objects.removeLast() }
-            case 34: // "
+            case 34:  // "
                 let start = index - 1
                 while index < bytes.count && bytes[index] != 34 {
                     index += bytes[index] == 92 ? 2 : 1
@@ -444,15 +476,17 @@ enum LibraryUpstream {
     static func validMode(_ value: String) -> Bool { value.wholeMatch(of: /[0-7]{6}/) != nil }
 
     static func safeEditPath(_ value: String) -> Bool {
-        path(value) && value.split(separator: "/").allSatisfy {
-            let lower = $0.lowercased()
-            return ![".gitmodules", ".gitattributes", ".gitignore"].contains(lower)
-                && !lower.hasPrefix(".git~") && !$0.hasSuffix(" ") && !$0.hasSuffix(".")
-        }
+        path(value)
+            && value.split(separator: "/").allSatisfy {
+                let lower = $0.lowercased()
+                return ![".gitmodules", ".gitattributes", ".gitignore"].contains(lower)
+                    && !lower.hasPrefix(".git~") && !$0.hasSuffix(" ") && !$0.hasSuffix(".")
+            }
     }
 
     static func path(_ value: String) -> Bool {
-        !value.isEmpty && !value.contains("\\") && !value.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+        !value.isEmpty && !value.contains("\\")
+            && !value.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
             && value.split(separator: "/", omittingEmptySubsequences: false).allSatisfy {
                 !$0.isEmpty && $0 != "." && $0 != ".." && $0.lowercased() != ".git"
             }

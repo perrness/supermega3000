@@ -16,7 +16,8 @@ enum VerificationVideo {
             let shortSize = data[offset..<(offset + 4)].reduce(0) { ($0 << 8) | UInt64($1) }
             let header = shortSize == 1 ? 16 : 8
             guard header <= data.endIndex - offset else { return nil }
-            let boxSize = shortSize == 1
+            let boxSize =
+                shortSize == 1
                 ? data[(offset + 8)..<(offset + 16)].reduce(0) { ($0 << 8) | UInt64($1) }
                 : shortSize
             guard boxSize >= header, boxSize <= data.endIndex - offset else { return nil }
@@ -63,9 +64,11 @@ enum VerificationVideo {
     @concurrent static func thumbnail(_ data: Data) async -> CGImage? {
         guard let kind = containerExtension(data) else { return nil }
         var template = Array((NSTemporaryDirectory() + "verification-video-XXXXXX").utf8CString)
-        guard let folder = template.withUnsafeMutableBufferPointer({ buffer in
-            mkdtemp(buffer.baseAddress).map { String(cString: $0) }
-        }) else { return nil }
+        guard
+            let folder = template.withUnsafeMutableBufferPointer({ buffer in
+                mkdtemp(buffer.baseAddress).map { String(cString: $0) }
+            })
+        else { return nil }
         let directory = URL(fileURLWithPath: folder, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("preview.\(kind)")

@@ -39,10 +39,12 @@ struct TerminalGridTests {
         defer { terminal.detachAll() }
         await terminal.refresh()
         terminal.resume(session)
-        let host = NSHostingView(rootView: TerminalGrid(terminal: terminal, reviewing: false, hidden: false) {
-            EmptyView()
-        })
-        let window = KeyTestWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 500),
+        let host = NSHostingView(
+            rootView: TerminalGrid(terminal: terminal, reviewing: false, hidden: false) {
+                EmptyView()
+            })
+        let window = KeyTestWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 500),
             styleMask: [.titled], backing: .buffered, defer: true)
         window.contentView = host
         defer { window.contentView = nil }
@@ -53,32 +55,38 @@ struct TerminalGridTests {
         }
         let display = try #require(terminal.display)
         let surface = try #require(display.attachedSurface)
-        try tmux.command(session.socket, [
-            "send-keys", "-t", "=workspace:",
-            #"stty raw -echo; printf '\033[?1049h\033[2J\033[Halpha bravo charlie\033[?1002h\033[?1006h\033[?2004h'; exec /bin/cat > '\#(input.path)'"#,
-            "Enter",
-        ])
+        try tmux.command(
+            session.socket,
+            [
+                "send-keys", "-t", "=workspace:",
+                #"stty raw -echo; printf '\033[?1049h\033[2J\033[Halpha bravo charlie\033[?1002h\033[?1006h\033[?2004h'; exec /bin/cat > '\#(input.path)'"#,
+                "Enter",
+            ])
         try await waitUntil {
             surface.readScreenText()?.hasPrefix("alpha bravo charlie") == true
                 && FileManager.default.fileExists(atPath: input.path)
         }
         #expect(surface.isMouseCaptured)
         let grid = try #require(terminal.size)
-        let cellWidth = floor((display.bounds.width - 24) / CGFloat(grid.columns) * window.backingScaleFactor)
+        let cellWidth =
+            floor((display.bounds.width - 24) / CGFloat(grid.columns) * window.backingScaleFactor)
             / window.backingScaleFactor
-        func mouseEvent(_ kind: NSEvent.EventType, _ column: Int,
-            modifiers: NSEvent.ModifierFlags = [], clicks: Int = 1) throws -> NSEvent
-        {
+        func mouseEvent(
+            _ kind: NSEvent.EventType, _ column: Int,
+            modifiers: NSEvent.ModifierFlags = [], clicks: Int = 1
+        ) throws -> NSEvent {
             let fraction: CGFloat = kind == .leftMouseDown ? 0.25 : 0.75
             let point = NSPoint(x: 12 + (CGFloat(column) + fraction) * cellWidth, y: display.bounds.height - 16)
-            return try #require(NSEvent.mouseEvent(
-                with: kind, location: display.convert(point, to: nil), modifierFlags: modifiers,
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, eventNumber: 1, clickCount: clicks, pressure: 1))
+            return try #require(
+                NSEvent.mouseEvent(
+                    with: kind, location: display.convert(point, to: nil), modifierFlags: modifiers,
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: clicks, pressure: 1))
         }
-        func drag(from start: Int, to end: Int, down: NSEvent.ModifierFlags = [],
-            continuation: NSEvent.ModifierFlags = []) throws
-        {
+        func drag(
+            from start: Int, to end: Int, down: NSEvent.ModifierFlags = [],
+            continuation: NSEvent.ModifierFlags = []
+        ) throws {
             display.mouseDown(with: try mouseEvent(.leftMouseDown, start, modifiers: down))
             display.mouseDragged(with: try mouseEvent(.leftMouseDragged, end, modifiers: continuation))
             display.mouseUp(with: try mouseEvent(.leftMouseUp, end, modifiers: continuation))
@@ -92,8 +100,10 @@ struct TerminalGridTests {
         try drag(from: 0, to: 4, down: .option)
         let reports = Data("\u{1b}[<0;1;1M\u{1b}[<32;5;1M\u{1b}[<0;5;1m".utf8)
         try await waitUntil { (try? Data(contentsOf: input)) == reports }
-        let wheel = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1,
-            wheel1: 1, wheel2: 0, wheel3: 0))
+        let wheel = try #require(
+            CGEvent(
+                scrollWheelEvent2Source: nil, units: .line, wheelCount: 1,
+                wheel1: 1, wheel2: 0, wheel3: 0))
         display.scrollWheel(with: try #require(NSEvent(cgEvent: wheel)))
 
         try drag(from: 0, to: 4)
@@ -111,9 +121,11 @@ struct TerminalGridTests {
         display.pasteText(from: pasteboard)
         let controls: [(String, String, UInt16)] = [("v", "\u{16}", 9), ("c", "\u{3}", 8)]
         for (key, character, code) in controls {
-            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .control,
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
-                characters: character, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code))
+            let event = try #require(
+                NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: .control,
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                    characters: character, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code))
             window.sendEvent(event)
         }
         let pasteAndControls = Data("\u{1b}[200~résumé\u{1b}[201~\u{16}\u{3}".utf8)
@@ -122,7 +134,8 @@ struct TerminalGridTests {
         }
         let received = try Data(contentsOf: input)
         #expect(received.starts(with: reports))
-        let wheelReports = String(decoding: received.dropFirst(reports.count).dropLast(pasteAndControls.count),
+        let wheelReports = String(
+            decoding: received.dropFirst(reports.count).dropLast(pasteAndControls.count),
             as: UTF8.self)
         #expect(!wheelReports.isEmpty)
         let validWheelReports = wheelReports.components(separatedBy: "\u{1b}[<64;5;1M").allSatisfy(\.isEmpty)
@@ -135,9 +148,11 @@ struct TerminalGridTests {
         editor.selectText(nil)
         #expect(editor.currentEditor() === window.firstResponder)
         display.mouseUp(with: try mouseEvent(.leftMouseUp, 10))
-        let marker = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
-            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
-            characters: "a", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0))
+        let marker = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                characters: "a", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0))
         display.keyDown(with: marker)
         try await waitUntil { (try? Data(contentsOf: input).last) == Character("a").asciiValue }
         #expect(try Data(contentsOf: input) == received + reports + Data("a".utf8))
@@ -156,9 +171,11 @@ struct TerminalGridTests {
         for (index, session) in terminal.sessions.enumerated() {
             let path = tmux.folder.appendingPathComponent("input-\(index)")
             inputs.append(path)
-            try tmux.command(session.socket, [
-                "send-keys", "-t", "=workspace:", "stty raw -echo; exec /bin/cat > '\(path.path)'", "Enter",
-            ])
+            try tmux.command(
+                session.socket,
+                [
+                    "send-keys", "-t", "=workspace:", "stty raw -echo; exec /bin/cat > '\(path.path)'", "Enter",
+                ])
         }
         terminal.resume(terminal.sessions[0])
         func grid(reviewing: Bool = false, hidden: Bool = false, theme: WorkspaceTheme = .christmas) -> some View {
@@ -168,7 +185,8 @@ struct TerminalGridTests {
                 .environment(\.scenePhase, .active)
         }
         let host = NSHostingView(rootView: grid())
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 600),
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1000, height: 600),
             styleMask: [.titled, .resizable], backing: .buffered, defer: true)
         window.contentView = host
         defer { window.contentView = nil }
@@ -200,18 +218,23 @@ struct TerminalGridTests {
             try #require(hit === display)
             let position = display.convert(center, to: nil)
             for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                let event = try #require(NSEvent.mouseEvent(
-                    with: kind, location: position, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                    windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+                let event = try #require(
+                    NSEvent.mouseEvent(
+                        with: kind, location: position, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
                 if kind == .leftMouseDown { hit.mouseDown(with: event) } else { hit.mouseUp(with: event) }
             }
             #expect(terminal.activeIndex == index && display.hasKeyboardFocus)
             let (key, code) = keys[index]
             for kind in [NSEvent.EventType.keyDown, .keyUp] {
-                let event = try #require(NSEvent.keyEvent(
-                    with: kind, location: position, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                    windowNumber: window.windowNumber, context: nil, characters: key, charactersIgnoringModifiers: key,
-                    isARepeat: false, keyCode: code))
+                let event = try #require(
+                    NSEvent.keyEvent(
+                        with: kind, location: position, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: window.windowNumber, context: nil, characters: key,
+                        charactersIgnoringModifiers: key,
+                        isARepeat: false, keyCode: code))
                 window.sendEvent(event)
             }
             try await waitUntil { (try? Data(contentsOf: inputs[index])) == Data(key.utf8) }
@@ -266,10 +289,12 @@ struct TerminalGridTests {
         await terminal.refresh()
         terminal.resume(try #require(terminal.sessions.first))
         terminal.setPaneCount(2)
-        let host = NSHostingView(rootView: TerminalGrid(terminal: terminal, reviewing: false, hidden: false) {
-            EmptyView()
-        })
-        let window = KeyTestWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 500),
+        let host = NSHostingView(
+            rootView: TerminalGrid(terminal: terminal, reviewing: false, hidden: false) {
+                EmptyView()
+            })
+        let window = KeyTestWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 500),
             styleMask: [.titled], backing: .buffered, defer: true)
         let container = NSView(frame: window.contentLayoutRect)
         host.frame = container.bounds
@@ -334,10 +359,12 @@ struct TerminalGridTests {
 
         func recordInput(in tab: TerminalTab) async throws -> URL {
             let input = tmux.folder.appendingPathComponent("tab-\(tab.id)-input")
-            try tmux.command(session.socket, [
-                "send-keys", "-t", "@\(tab.id)",
-                #"stty raw -echo; printf '\033[?1002h\033[?1006h'; exec /bin/cat > '\#(input.path)'"#, "Enter",
-            ])
+            try tmux.command(
+                session.socket,
+                [
+                    "send-keys", "-t", "@\(tab.id)",
+                    #"stty raw -echo; printf '\033[?1002h\033[?1006h'; exec /bin/cat > '\#(input.path)'"#, "Enter",
+                ])
             try await waitUntil { FileManager.default.fileExists(atPath: input.path) }
             return input
         }
@@ -346,14 +373,18 @@ struct TerminalGridTests {
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
         pasteboard.setString("old tab paste", forType: .string)
-        let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
-            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-            context: nil, characters: "a", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0))
-        func mouse(_ kind: NSEvent.EventType, x: Int) throws -> NSEvent {
-            try #require(NSEvent.mouseEvent(with: kind,
-                location: display.convert(NSPoint(x: x, y: 100), to: nil), modifierFlags: .option,
+        let key = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [],
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+                context: nil, characters: "a", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0))
+        func mouse(_ kind: NSEvent.EventType, x: Int) throws -> NSEvent {
+            try #require(
+                NSEvent.mouseEvent(
+                    with: kind,
+                    location: display.convert(NSPoint(x: x, y: 100), to: nil), modifierFlags: .option,
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
         }
         display.mouseDown(with: try mouse(.leftMouseDown, x: 100))
         try await waitUntil { (try? Data(contentsOf: oldInput).last) == Character("M").asciiValue }
@@ -441,7 +472,8 @@ struct TerminalGridTests {
         for (index, pane) in panes.enumerated() {
             try await waitUntil {
                 let text = String(decoding: output[pane.id] ?? Data(), as: UTF8.self)
-                return text.contains("pane\(index)-\(pids[order[index]])") && text.contains("\(20 + index) \(80 + index)")
+                return text.contains("pane\(index)-\(pids[order[index]])")
+                    && text.contains("\(20 + index) \(80 + index)")
             }
             #expect(terminal.session(in: pane)?.clients == 1)
         }

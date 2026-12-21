@@ -1,19 +1,23 @@
 import Foundation
 import Testing
+
 @testable import AgentWorkspace
 
 struct LibraryUpstreamTests {
     private typealias Upstream = LibraryUpstream
 
     private func fixture(_ name: String) throws -> Data {
-        let url = try #require(Bundle.module.url(forResource: name, withExtension: "json", subdirectory: "LibraryUpstream"))
+        let url = try #require(
+            Bundle.module.url(forResource: name, withExtension: "json", subdirectory: "LibraryUpstream"))
         return try Data(contentsOf: url)
     }
 
     private func before() throws -> (Upstream.ImportedReport, Upstream.CheckoutPins) {
         let report = try Upstream.ImportedReport(data: fixture("before-report"))
         let head = try #require(report.report.localSha)
-        return (report, try Upstream.CheckoutPins(head: head, branch: "proposal", manifestData: fixture("before-manifest")))
+        return (
+            report, try Upstream.CheckoutPins(head: head, branch: "proposal", manifestData: fixture("before-manifest"))
+        )
     }
 
     @Test func producerDiscoveryAndPartialReportRemainInspectable() throws {
@@ -42,7 +46,8 @@ struct LibraryUpstreamTests {
         #expect(grill.decisions == [.adapt, .skip, .deferReview])
         #expect(preview.preview.mappings.last?.decisions == [.take, .adapt, .skip, .deferReview])
 
-        let data = try preview.handoff(selecting: "copy", decision: .take, rationale: "Clarify the instruction.", edits: [:],
+        let data = try preview.handoff(
+            selecting: "copy", decision: .take, rationale: "Clarify the instruction.", edits: [:],
             report: report, pins: pins)
         var expected = try #require(JSONSerialization.jsonObject(with: previewData) as? [String: Any])
         var mappings = try #require(expected["mappings"] as? [[String: Any]])
@@ -54,27 +59,35 @@ struct LibraryUpstreamTests {
         let imported = try Upstream.ImportedPreview(data: data, report: report.report)
         #expect(!imported.isFresh)
         #expect(throws: WorkflowError.self) {
-            try imported.handoff(selecting: "grill", decision: .skip, rationale: "Unreviewed other decision",
+            try imported.handoff(
+                selecting: "grill", decision: .skip, rationale: "Unreviewed other decision",
                 edits: [:], report: report, pins: pins)
         }
-        let adapted = try preview.handoff(selecting: "grill", decision: .adapt, rationale: "Keep the local interview behavior.",
+        let adapted = try preview.handoff(
+            selecting: "grill", decision: .adapt, rationale: "Keep the local interview behavior.",
             edits: ["references/review.md": .write], report: report, pins: pins)
         let decisions = try Upstream.ImportedPreview(data: adapted, report: report.report).preview.mappings
         #expect(decisions.first?.edits == ["references/review.md": .write])
         #expect(decisions.last?.decision == .deferReview)
-        let skipped = try preview.handoff(selecting: "grill", decision: .skip, rationale: "Keep the local variant.",
+        let skipped = try preview.handoff(
+            selecting: "grill", decision: .skip, rationale: "Keep the local variant.",
             edits: [:], report: report, pins: pins)
-        #expect(try Upstream.ImportedPreview(data: skipped, report: report.report).preview.mappings.first?.decision == .skip)
+        #expect(
+            try Upstream.ImportedPreview(data: skipped, report: report.report).preview.mappings.first?.decision == .skip
+        )
         #expect(throws: WorkflowError.self) {
-            try preview.handoff(selecting: "grill", decision: .adapt, rationale: "Bad path", edits: ["../SKILL.md": .write],
+            try preview.handoff(
+                selecting: "grill", decision: .adapt, rationale: "Bad path", edits: ["../SKILL.md": .write],
                 report: report, pins: pins)
         }
         #expect(throws: WorkflowError.self) {
-            try preview.handoff(selecting: "grill", decision: .take, rationale: "Unsafe take", edits: [:],
+            try preview.handoff(
+                selecting: "grill", decision: .take, rationale: "Unsafe take", edits: [:],
                 report: report, pins: pins)
         }
         #expect(throws: WorkflowError.self) {
-            try preview.handoff(selecting: "copy", decision: .skip, rationale: " ", edits: [:], report: report, pins: pins)
+            try preview.handoff(
+                selecting: "copy", decision: .skip, rationale: " ", edits: [:], report: report, pins: pins)
         }
         if let output = ProcessInfo.processInfo.environment["LIBRARY_UPSTREAM_FIXTURE_EXPORT"] {
             try data.write(to: URL(fileURLWithPath: output), options: .withoutOverwriting)
@@ -84,14 +97,20 @@ struct LibraryUpstreamTests {
     @Test func obsoleteReportAndPreviewAreReadOnlyAfterProducerUpdate() throws {
         let (before, oldPins) = try before()
         let after = try Upstream.ImportedReport(data: fixture("after-report"))
-        let pins = try Upstream.CheckoutPins(head: #require(after.report.localSha), branch: "proposal",
+        let pins = try Upstream.CheckoutPins(
+            head: #require(after.report.localSha), branch: "proposal",
             manifestData: fixture("after-manifest"))
         let preview = try Upstream.ImportedPreview(data: fixture("preview"), report: before.report)
         #expect(before.status(pins: pins) == .stale)
         #expect(!preview.matches(pins))
-        #expect(!preview.matches(Upstream.CheckoutPins(head: oldPins.head, branch: "other", manifestData: oldPins.manifestData)))
-        #expect(!preview.matches(Upstream.CheckoutPins(head: oldPins.head, branch: oldPins.branch,
-            manifestData: oldPins.manifestData + Data([10]))))
+        #expect(
+            !preview.matches(
+                Upstream.CheckoutPins(head: oldPins.head, branch: "other", manifestData: oldPins.manifestData)))
+        #expect(
+            !preview.matches(
+                Upstream.CheckoutPins(
+                    head: oldPins.head, branch: oldPins.branch,
+                    manifestData: oldPins.manifestData + Data([10]))))
         #expect(after.status(pins: pins) == .current)
         #expect(after.report.mappings.filter(\.reviewed).map(\.id) == ["copy"])
         #expect(after.report.mappings.first?.status == "changed")
@@ -99,7 +118,8 @@ struct LibraryUpstreamTests {
             try Upstream.ImportedPreview(data: fixture("preview"), report: after.report)
         }
         #expect(throws: WorkflowError.self) {
-            try preview.handoff(selecting: "copy", decision: .take, rationale: "Stale", edits: [:], report: before, pins: pins)
+            try preview.handoff(
+                selecting: "copy", decision: .take, rationale: "Stale", edits: [:], report: before, pins: pins)
         }
     }
 
@@ -108,7 +128,8 @@ struct LibraryUpstreamTests {
         let preview = try Upstream.ImportedPreview(data: fixture("preview"), report: report.report)
         #expect(preview.isFresh)
         #expect(throws: WorkflowError("Defer leaves the mapping pending. Choose Take, Adapt or Skip to export.")) {
-            try preview.handoff(selecting: "copy", decision: .deferReview, rationale: "", edits: [:],
+            try preview.handoff(
+                selecting: "copy", decision: .deferReview, rationale: "", edits: [:],
                 report: report, pins: pins)
         }
     }
@@ -144,8 +165,11 @@ struct LibraryUpstreamTests {
             try Upstream.ImportedPreview(data: wrongMode, report: report.report)
         }
         let json = String(decoding: preview, as: UTF8.self)
-        let wrongObject = Data(json.replacingOccurrences(of: "29b6115bceaf937ac67d16bf7a8ce0c17bd42909",
-            with: String(repeating: "0", count: 40)).utf8)
+        let wrongObject = Data(
+            json.replacingOccurrences(
+                of: "29b6115bceaf937ac67d16bf7a8ce0c17bd42909",
+                with: String(repeating: "0", count: 40)
+            ).utf8)
         #expect(throws: WorkflowError.self) {
             try Upstream.ImportedPreview(data: wrongObject, report: report.report)
         }
@@ -198,8 +222,11 @@ struct LibraryUpstreamTests {
                 try Upstream.ImportedReport(data: Data(json.replacingOccurrences(of: original, with: replacement).utf8))
             }
         }
-        let wrongIdentity = try Upstream.ImportedReport(data: Data(json.replacingOccurrences(
-            of: "https://github.com/test/fixture", with: "https://github.com/other/fixture").utf8))
+        let wrongIdentity = try Upstream.ImportedReport(
+            data: Data(
+                json.replacingOccurrences(
+                    of: "https://github.com/test/fixture", with: "https://github.com/other/fixture"
+                ).utf8))
         #expect(wrongIdentity.status(pins: pins) == .mismatched)
         let preview = String(decoding: try fixture("preview"), as: UTF8.self)
         #expect(throws: WorkflowError.self) {
@@ -214,7 +241,8 @@ struct LibraryUpstreamTests {
             ("https://github.com/test/fixture", "https://github.com/other/fixture"),
         ] {
             #expect(throws: WorkflowError.self) {
-                try Upstream.ImportedPreview(data: Data(preview.replacingOccurrences(of: original, with: replacement).utf8),
+                try Upstream.ImportedPreview(
+                    data: Data(preview.replacingOccurrences(of: original, with: replacement).utf8),
                     report: report.report)
             }
         }
@@ -235,7 +263,8 @@ struct LibraryUpstreamTests {
         #expect(!prompt.contains("Ask many questions"))
         #expect(!prompt.contains("/Users/"))
         #expect(throws: WorkflowError.self) {
-            try preview.handoff(selecting: "copy", decision: .take, rationale: "Unavailable", edits: [:],
+            try preview.handoff(
+                selecting: "copy", decision: .take, rationale: "Unavailable", edits: [:],
                 report: report, pins: nil)
         }
     }
@@ -254,7 +283,9 @@ struct LibraryUpstreamTests {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
             process.currentDirectoryURL = skills
-            process.environment = ["PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"]
+            process.environment = [
+                "PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
+            ]
             process.arguments = ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com"] + arguments
             process.standardOutput = FileHandle.nullDevice
             try process.run()

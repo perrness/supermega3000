@@ -27,7 +27,9 @@ struct SpecialistOutputReader: Sendable {
     func refresh(_ worker: SpecialistWorker, previous: Snapshot?) -> Snapshot? {
         let previous = previous?.worker == worker.id ? previous : nil
         let deadline = ContinuousClock.now + .seconds(2)
-        guard SpecialistEvent.validDigest(worker.id.session), SpecialistEvent.validDigest(worker.id.row) else { return nil }
+        guard SpecialistEvent.validDigest(worker.id.session), SpecialistEvent.validDigest(worker.id.row) else {
+            return nil
+        }
         switch worker.program {
         case .codex: return codex(worker, previous: previous, deadline: deadline)
         case .copilot: return copilot(worker, previous: previous, deadline: deadline)
@@ -35,7 +37,8 @@ struct SpecialistOutputReader: Sendable {
         }
     }
 
-    private func codex(_ worker: SpecialistWorker, previous: Snapshot?, deadline: ContinuousClock.Instant) -> Snapshot? {
+    private func codex(_ worker: SpecialistWorker, previous: Snapshot?, deadline: ContinuousClock.Instant) -> Snapshot?
+    {
         guard let lookup = worker.row.lookup, lookup.matches(worker.id.row) else { return nil }
         let calendar = Calendar(identifier: .gregorian)
         var candidate: (day: String, name: String)?
@@ -51,8 +54,9 @@ struct SpecialistOutputReader: Sendable {
             for name in names where name.hasPrefix("rollout-") && name.hasSuffix(".jsonl") {
                 let stem = name.dropLast(6)
                 let child = String(stem.suffix(36))
-                guard stem.dropLast(36).wholeMatch(
-                    of: /rollout-[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}-/) != nil,
+                guard
+                    stem.dropLast(36).wholeMatch(
+                        of: /rollout-[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}-/) != nil,
                     UUID(uuidString: child) != nil,
                     SpecialistEvent.digest(child) == lookup.child
                 else { continue }
@@ -70,7 +74,9 @@ struct SpecialistOutputReader: Sendable {
         return parser.messages.snapshot(end, validated: parser.validated, worker: worker.id, previous: previous)
     }
 
-    private func copilot(_ worker: SpecialistWorker, previous: Snapshot?, deadline: ContinuousClock.Instant) -> Snapshot? {
+    private func copilot(_ worker: SpecialistWorker, previous: Snapshot?, deadline: ContinuousClock.Instant)
+        -> Snapshot?
+    {
         let folder = copilotHome + "/session-state"
         var budget = 4096
         guard let names = Self.names(in: folder, budget: &budget, deadline: deadline),
@@ -96,7 +102,8 @@ struct SpecialistOutputReader: Sendable {
                 return false
             }
             if type == "assistant.message", child.matches(record["agentId"]),
-                Self.visiblePhase(data?["phase"]), let content = data?["content"] as? String {
+                Self.visiblePhase(data?["phase"]), let content = data?["content"] as? String
+            {
                 messages.append(content, id: SpecialistEvent.identity(record["id"]), source: .event)
             }
             return true
@@ -169,7 +176,9 @@ struct SpecialistOutputReader: Sendable {
             while let newline = block[start...].firstIndex(of: 10) {
                 guard !Task.isCancelled else { return .unavailable }
                 guard .now < deadline else { return .deadline }
-                guard partial.count + newline - start <= recordLimit else { return .finished(revision, truncated: true) }
+                guard partial.count + newline - start <= recordLimit else {
+                    return .finished(revision, truncated: true)
+                }
                 partial.append(contentsOf: block[start..<newline])
                 guard let record = (try? JSONSerialization.jsonObject(with: partial)) as? TranscriptRecord else {
                     // An unreadable record could contain a turn boundary.
@@ -179,7 +188,9 @@ struct SpecialistOutputReader: Sendable {
                 partial.removeAll(keepingCapacity: true)
                 start = newline + 1
             }
-            guard partial.count + block.endIndex - start <= recordLimit else { return .finished(revision, truncated: true) }
+            guard partial.count + block.endIndex - start <= recordLimit else {
+                return .finished(revision, truncated: true)
+            }
             partial.append(contentsOf: block[start...])
         }
         return .finished(revision, truncated: info.st_size > limit)
@@ -296,7 +307,8 @@ private struct OutputMessages {
             return .init(output: result, worker: worker, revision: revision)
         case .deadline:
             // Retry a time-limited read on the next refresh, even if the file hasn't changed.
-            return .init(output: SpecialistOutput(messages: output.messages, truncated: true), worker: worker, revision: nil)
+            return .init(
+                output: SpecialistOutput(messages: output.messages, truncated: true), worker: worker, revision: nil)
         case .unchanged, .unavailable:
             return nil
         }
@@ -368,7 +380,8 @@ private struct CodexOutputParser {
         case "response_item":
             if inTurn, payload["type"] as? String == "message", payload["role"] as? String == "assistant",
                 matchesTurnIfPresent(payload), matchesThreadIfPresent(payload),
-                let content = Self.text(payload, kind: "output_text") {
+                let content = Self.text(payload, kind: "output_text")
+            {
                 messages.append(content, id: SpecialistEvent.identity(payload["id"]), source: .response)
             }
             return true
@@ -386,19 +399,22 @@ private struct CodexOutputParser {
         case "task_complete", "task_completed", "turn_complete", "turn_completed", "turn_aborted", "task_aborted":
             guard inTurn else { return true }
             if turn.matches(payload["turn_id"]), matchesThreadIfPresent(payload),
-                let text = payload["last_agent_message"] as? String, !messages.contains(text) {
+                let text = payload["last_agent_message"] as? String, !messages.contains(text)
+            {
                 messages.append(text, id: nil, source: .event)
             }
             return false
         case "item_completed":
             if inTurn, turn.matches(payload["turn_id"]), child.matches(payload["thread_id"]),
                 let item = payload["item"] as? TranscriptRecord, item["type"] as? String == "AgentMessage",
-                let content = Self.text(item, kind: "Text") {
+                let content = Self.text(item, kind: "Text")
+            {
                 messages.append(content, id: SpecialistEvent.identity(item["id"]), source: .event)
             }
         case "agent_message":
             if inTurn, matchesTurnIfPresent(payload), matchesThreadIfPresent(payload),
-                SpecialistOutputReader.visiblePhase(payload["phase"]), let text = payload["message"] as? String {
+                SpecialistOutputReader.visiblePhase(payload["phase"]), let text = payload["message"] as? String
+            {
                 messages.append(text, id: SpecialistEvent.identity(payload["id"]), source: .legacy)
             }
         default: break
@@ -418,7 +434,9 @@ private struct CodexOutputParser {
     }
 
     private static func text(_ payload: TranscriptRecord, kind: String) -> String? {
-        guard SpecialistOutputReader.visiblePhase(payload["phase"]), let content = payload["content"] as? [TranscriptRecord] else { return nil }
+        guard SpecialistOutputReader.visiblePhase(payload["phase"]),
+            let content = payload["content"] as? [TranscriptRecord]
+        else { return nil }
         return content.compactMap { $0["type"] as? String == kind ? $0["text"] as? String : nil }.joined()
     }
 }

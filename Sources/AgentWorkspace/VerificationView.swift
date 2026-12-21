@@ -167,7 +167,9 @@ struct VerificationView: View {
                     }
                     if let error { Text(verbatim: error).foregroundStyle(.red) }
                     if let error = controller.errors[context] { Text(verbatim: error).foregroundStyle(.red) }
-                    if copied { Text("Copied for your terminal. Execution there is unobserved.").foregroundStyle(.secondary) }
+                    if copied {
+                        Text("Copied for your terminal. Execution there is unobserved.").foregroundStyle(.secondary)
+                    }
                     if let runID = controller.runningID(in: context) {
                         HStack {
                             ProgressView("Running checks…").controlSize(.small)
@@ -178,7 +180,8 @@ struct VerificationView: View {
                     if let evidence = controller.preventionEvidence[context] {
                         Button("Prevention Evidence…") { showingPrevention = true }
                             .popover(isPresented: $showingPrevention) {
-                                ReviewPreventionEvidenceView(evidence: evidence,
+                                ReviewPreventionEvidenceView(
+                                    evidence: evidence,
                                     run: evidence.request.observedRun(in: controller.completed, after: evidence.date))
                             }
                     }
@@ -187,7 +190,8 @@ struct VerificationView: View {
                         result(run)
                     }
                     Divider()
-                    VerificationEvidenceSources(controller: controller, context: context, current: current,
+                    VerificationEvidenceSources(
+                        controller: controller, context: context, current: current,
                         pullRequests: pullRequests, agent: agent)
                 }.padding().frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -198,16 +202,19 @@ struct VerificationView: View {
             journeys = initialJourney(in: source)
         }
         .sheet(item: $preview) { plan in
-            VerificationPreview(plan: plan, current: current, execute: {
-                guard current(), !busy, preview?.id == plan.id else { return }
-                preview = nil
-                Task { await controller.execute(plan) }
-            }, copy: {
-                guard current(), let copyText = plan.copyText else { return }
-                NSPasteboard.general.clearContents()
-                copied = NSPasteboard.general.setString(copyText, forType: .string)
-                preview = nil
-            })
+            VerificationPreview(
+                plan: plan, current: current,
+                execute: {
+                    guard current(), !busy, preview?.id == plan.id else { return }
+                    preview = nil
+                    Task { await controller.execute(plan) }
+                },
+                copy: {
+                    guard current(), let copyText = plan.copyText else { return }
+                    NSPasteboard.general.clearContents()
+                    copied = NSPasteboard.general.setString(copyText, forType: .string)
+                    preview = nil
+                })
         }
         .sheet(item: $investigation, onDismiss: insertInvestigation) { request in
             let run = request.run
@@ -215,13 +222,16 @@ struct VerificationView: View {
                 current() && controller.completed[context]?.id == run.id
             }
             let active: @MainActor () -> Bool = { currentRun() && investigation?.id == request.id }
-            ReviewPromptEditor(title: "Investigate Verification Run", text: run.investigation(), chat: request.chat,
-                isCurrent: active, insert: { text in
+            ReviewPromptEditor(
+                title: "Investigate Verification Run", text: run.investigation(), chat: request.chat,
+                isCurrent: active,
+                insert: { text in
                     guard active() else { return }
                     let destination = GuardedPromptHandoff(chat: request.chat, isCurrent: currentRun)
                     investigationInsertion.queue(text, handoff: destination, revalidate: { await verifies(run) })
                     investigation = nil
-                }, copy: { text in
+                },
+                copy: { text in
                     Task {
                         guard await verifies(run), active() else { return }
                         NSPasteboard.general.clearContents()
@@ -297,7 +307,8 @@ struct VerificationView: View {
                     error = "Enter a JSON array containing the executable followed by its arguments."
                     return
                 }
-                prepare(source: nil, commands: [("Manual check", .init(argv: argv, cwd: manualDirectory))], journeys: [])
+                prepare(
+                    source: nil, commands: [("Manual check", .init(argv: argv, cwd: manualDirectory))], journeys: [])
             }.disabled(busy || preparing || manualArguments.isEmpty)
         }
     }
@@ -372,8 +383,9 @@ struct VerificationView: View {
     }
 
     private func selection(_ value: String, in set: Binding<Set<String>>) -> Binding<Bool> {
-        Binding { set.wrappedValue.contains(value) }
-        set: { enabled in
+        Binding {
+            set.wrappedValue.contains(value)
+        } set: { enabled in
             if enabled { set.wrappedValue.insert(value) } else { set.wrappedValue.remove(value) }
         }
     }
@@ -393,7 +405,9 @@ struct VerificationView: View {
                 error = nil
             } else {
                 if !updated.sources.contains(where: { $0.id == sourceID }) { sourceID = updated.sources.first?.id }
-                error = healthJourney == nil ? nil : "The earlier recipe or journey is unavailable. Select a current journey."
+                error =
+                    healthJourney == nil
+                    ? nil : "The earlier recipe or journey is unavailable. Select a current journey."
             }
         } catch {
             guard !Task.isCancelled, current() else { return }
@@ -404,7 +418,9 @@ struct VerificationView: View {
 
     private func initialJourney(in source: VerificationSource?) -> Set<String> {
         guard let source, let healthJourney,
-            source.recipe.journeys.contains(where: { ProjectHealthJourney(source: source, journey: $0) == healthJourney })
+            source.recipe.journeys.contains(where: {
+                ProjectHealthJourney(source: source, journey: $0) == healthJourney
+            })
         else { return [] }
         return [healthJourney.id]
     }
@@ -425,13 +441,15 @@ struct VerificationView: View {
             let ordered = recipe.relevant(to: Set(selected.map(\.id)))
             names = ordered + Set(recipe.checks.keys).subtracting(ordered).sorted()
         }
-        prepare(source: source, commands: names.compactMap { name in recipe.checks[name].map { (name, $0) } },
+        prepare(
+            source: source, commands: names.compactMap { name in recipe.checks[name].map { (name, $0) } },
             journeys: selected)
     }
 
-    private func prepare(source: VerificationSource?, commands: [(String, VerificationRecipe.Check)],
-        journeys: [VerificationRecipe.Journey])
-    {
+    private func prepare(
+        source: VerificationSource?, commands: [(String, VerificationRecipe.Check)],
+        journeys: [VerificationRecipe.Journey]
+    ) {
         guard current(), !preparing, !busy else { return }
         preparing = true
         error = nil
@@ -444,7 +462,8 @@ struct VerificationView: View {
             defer { preparing = false }
             do {
                 let plan = try await Task.detached(priority: .utility) {
-                    try runner.prepare(context: context, catalog: catalog, source: source, checks: commands,
+                    try runner.prepare(
+                        context: context, catalog: catalog, source: source, checks: commands,
                         journeys: journeys, evidenceDirectory: evidenceDirectory)
                 }.value
                 if current() { preview = plan }
@@ -528,8 +547,10 @@ struct VerificationPreview: View {
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }.frame(maxHeight: 420)
-            Text("Checks run with the app’s environment. Complete any required setup before executing. "
-                + "Commands copied to a terminal are unobserved.").font(.callout).foregroundStyle(.secondary)
+            Text(
+                "Checks run with the app’s environment. Complete any required setup before executing. "
+                    + "Commands copied to a terminal are unobserved."
+            ).font(.callout).foregroundStyle(.secondary)
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)

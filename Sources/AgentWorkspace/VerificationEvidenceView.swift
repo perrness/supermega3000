@@ -15,7 +15,9 @@ struct VerificationObservedReports: View {
             ForEach(evidence.reports) { report in
                 DisclosureGroup {
                     VerificationJUnitResults(report: report.parsed, ambiguous: evidence.ambiguous)
-                } label: { Text(verbatim: report.id) }
+                } label: {
+                    Text(verbatim: report.id)
+                }
             }
         }.font(.caption)
     }
@@ -40,7 +42,9 @@ struct VerificationJUnitResults: View {
                         }
                     }.textSelection(.enabled)
                 }
-            } label: { Text(verbatim: suite.names.joined(separator: " / ") + duration(suite.duration)) }
+            } label: {
+                Text(verbatim: suite.names.joined(separator: " / ") + duration(suite.duration))
+            }
         }
     }
 
@@ -113,8 +117,9 @@ struct VerificationEvidenceSources: View {
             }
             DisclosureGroup("Agent activity summary") {
                 if let agent, case .signal(let kind) = agent.state {
-                    Text(verbatim: (agent.indicator.badge?.title ?? kind.rawValue)
-                        + (agent.observed.map { " · " + $0.formatted() } ?? ""))
+                    Text(
+                        verbatim: (agent.indicator.badge?.title ?? kind.rawValue)
+                            + (agent.observed.map { " · " + $0.formatted() } ?? ""))
                 } else {
                     Text("No current agent activity report.")
                 }
@@ -173,10 +178,14 @@ struct VerificationEvidenceSources: View {
     @ViewBuilder private func pair(_ files: VerificationImports) -> some View {
         if let before = files.before {
             VerificationArtifactView(label: "Before", file: before, current: current).id(before.id)
-        } else { Text("Before file unavailable") }
+        } else {
+            Text("Before file unavailable")
+        }
         if let after = files.after {
             VerificationArtifactView(label: "After", file: after, current: current).id(after.id)
-        } else { Text("After file unavailable") }
+        } else {
+            Text("After file unavailable")
+        }
     }
 
     private func select(_ newSlot: VerificationImports.Slot) {
@@ -193,7 +202,8 @@ struct VerificationEvidenceSources: View {
             defer { importing = false }
             do {
                 let url = try result.get()
-                let file = try await Task.detached(priority: .utility) { try VerificationEvidenceFile(importing: url) }.value
+                let file = try await Task.detached(priority: .utility) { try VerificationEvidenceFile(importing: url) }
+                    .value
                 if current() { controller.addImport(file, slot: slot, context: context) }
             } catch {
                 if current() { self.error = error.localizedDescription }
@@ -218,7 +228,10 @@ struct VerificationArtifactView: View {
             if let error { Text(verbatim: error).foregroundStyle(.red) }
         }.frame(maxWidth: .infinity, alignment: .leading)
             .task(id: file.id) {
-                if let image = raster { thumbnail = image; return }
+                if let image = raster {
+                    thumbnail = image
+                    return
+                }
                 let frame = await VerificationVideo.thumbnail(file.data)
                 if !Task.isCancelled { thumbnail = frame }
             }
@@ -227,9 +240,11 @@ struct VerificationArtifactView: View {
     @ViewBuilder private var preview: some View {
         if file.isJUnit {
             if let parsed = file.junit {
-                VerificationJUnitResults(report: parsed,
-                    ambiguous: Set(Dictionary(grouping: parsed.suites.flatMap(\.tests), by: \.identity)
-                        .filter { $0.value.count > 1 }.keys))
+                VerificationJUnitResults(
+                    report: parsed,
+                    ambiguous: Set(
+                        Dictionary(grouping: parsed.suites.flatMap(\.tests), by: \.identity)
+                            .filter { $0.value.count > 1 }.keys))
             } else {
                 Text("JUnit unavailable. The selected report is malformed, unsupported or too large.")
             }
@@ -239,7 +254,8 @@ struct VerificationArtifactView: View {
         } else if let text = String(data: file.data.prefix(32 * 1024), encoding: .utf8),
             !text.utf8.contains(0)
         {
-            ScrollView { Text(verbatim: text).font(.caption.monospaced()).textSelection(.enabled) }.frame(maxHeight: 200)
+            ScrollView { Text(verbatim: text).font(.caption.monospaced()).textSelection(.enabled) }.frame(
+                maxHeight: 200)
             if file.data.count > 32 * 1024 { Text("Preview limited to 32 KiB.").foregroundStyle(.secondary) }
         } else {
             Text("Preview unavailable. Save a local copy to inspect this file.")
@@ -258,11 +274,13 @@ struct VerificationArtifactView: View {
             let height = properties[kCGImagePropertyPixelHeight] as? Int, (1...8192).contains(height),
             width * height <= 20_000_000
         else { return nil }
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: 720
-        ] as CFDictionary)
+        return CGImageSourceCreateThumbnailAtIndex(
+            source, 0,
+            [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 720,
+            ] as CFDictionary)
     }
 
     private func save() {

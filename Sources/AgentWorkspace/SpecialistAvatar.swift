@@ -38,14 +38,17 @@ struct SpecialistAvatar: View {
             let lift = working && (tick % 18 >= 14) ? 1 : 0
             let blink = working && tick % 25 == 17
             func box(_ x: Int, _ y: Int, _ w: Int, _ h: Int, _ color: Color) {
-                context.fill(Path(CGRect(x: x, y: y, width: w, height: h)),
-                             with: .color(color), style: FillStyle(antialiased: false))
+                context.fill(
+                    Path(CGRect(x: x, y: y, width: w, height: h)),
+                    with: .color(color), style: FillStyle(antialiased: false))
             }
 
             // Dusk, two stars, and the pool of light under the desk.
-            context.fill(Path(CGRect(x: 0, y: 0, width: 40, height: 32)), with: .linearGradient(
-                Gradient(colors: [Color(pixel: 0x212342), Color(pixel: 0x31365c), Color(pixel: 0x505077)]),
-                startPoint: .zero, endPoint: CGPoint(x: 35, y: 32)))
+            context.fill(
+                Path(CGRect(x: 0, y: 0, width: 40, height: 32)),
+                with: .linearGradient(
+                    Gradient(colors: [Color(pixel: 0x212342), Color(pixel: 0x31365c), Color(pixel: 0x505077)]),
+                    startPoint: .zero, endPoint: CGPoint(x: 35, y: 32)))
             box(0, 26, 40, 6, Color(pixel: 0x242943))
             box(2, 28, 36, 2, ink)
             box(3, 6, 1, 1, glass)
@@ -196,8 +199,9 @@ struct SpecialistAvatar: View {
 
 private extension Color {
     init(pixel: Int) {
-        self.init(.sRGB, red: Double(pixel >> 16) / 255, green: Double(pixel >> 8 & 255) / 255,
-                  blue: Double(pixel & 255) / 255)
+        self.init(
+            .sRGB, red: Double(pixel >> 16) / 255, green: Double(pixel >> 8 & 255) / 255,
+            blue: Double(pixel & 255) / 255)
     }
 
 }

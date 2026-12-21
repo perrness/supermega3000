@@ -94,11 +94,12 @@ struct AgentActivityStore: Sendable {
             "PermissionRequest", "Stop", "Interrupt", "SubagentStart", "SubagentStop",
         ]
         let entries = events.map { event in
-            let hook = switch event {
-            case "PreToolUse", "PostToolUse": codexTool
-            case "SubagentStart", "SubagentStop": "codex-specialist"
-            default: "codex"
-            }
+            let hook =
+                switch event {
+                case "PreToolUse", "PostToolUse": codexTool
+                case "SubagentStart", "SubagentStop": "codex-specialist"
+                default: "codex"
+                }
             let command = "exec '\(executable)' --agent-workspace-hook \(hook)"
             return "\(event)=[{hooks=[{type=\"command\",command=\"\(command)\",timeout=1,async=true}]}]"
         }
@@ -154,7 +155,8 @@ struct AgentActivityStore: Sendable {
         } catch {
             result = .unavailable
         }
-        let locations = state.acceptsLocation(turn: nil) ? (try? readLocations(folder, root: state))?.confirmedEntries : nil
+        let locations =
+            state.acceptsLocation(turn: nil) ? (try? readLocations(folder, root: state))?.confirmedEntries : nil
         let verified = locations.flatMap { entries in entries.allSatisfy { $0.date <= now } ? entries : nil }
         return AgentActivitySnapshot(root: state, specialistSnapshot: result, locations: verified ?? [])
     }
@@ -175,7 +177,8 @@ struct AgentActivityStore: Sendable {
     private func readLocations(
         _ folder: WorkflowDirectory, root: AgentActivity
     ) throws -> HookLocations? {
-        guard let session = root.last?.session, let bytes = try folder.read(Self.locations, limit: HookLocations.fileLimit)
+        guard let session = root.last?.session,
+            let bytes = try folder.read(Self.locations, limit: HookLocations.fileLimit)
         else { return nil }
         let earliest = root.created.addingTimeInterval(root.program == .copilot ? -0.001 : 0)
         guard let state = try? JSONDecoder().decode(HookLocations.self, from: bytes),
@@ -207,10 +210,14 @@ struct AgentActivityStore: Sendable {
             else { return }
             var accepted = false
             let published = try updateSpecialists(folder, root: root) { accepted = $0.receive(event) }
-            guard published, accepted, event.kind == .progress, let key = event.key, root.acceptsLocation(turn: event.turn),
+            guard published, accepted, event.kind == .progress, let key = event.key,
+                root.acceptsLocation(turn: event.turn),
                 let location = HookLocation.tool(
                     data, program: event.program, hook: hook, date: event.date,
-                    sample: WorkflowText.hash(Data((key + (event.action?.call ?? event.sample ?? String(event.date.timeIntervalSince1970))).utf8)))
+                    sample: WorkflowText.hash(
+                        Data(
+                            (key + (event.action?.call ?? event.sample ?? String(event.date.timeIntervalSince1970)))
+                                .utf8)))
             else { return }
             try? updateLocations(folder, root: root, entry: location)
         }
@@ -263,22 +270,25 @@ struct AgentActivityStore: Sendable {
                     published = true
                 }
                 if published, changed || state.mayHaveUntrackedToolReturn,
-                    let event = state.locationEvent(data, hook: hook, previous: previous) {
+                    let event = state.locationEvent(data, hook: hook, previous: previous)
+                {
                     let date = event.milliseconds.map { Date(timeIntervalSince1970: Double($0) / 1000) } ?? now
                     let earliest = state.created.addingTimeInterval(state.program == .copilot ? -0.001 : 0)
                     let token = event.tool ?? String(event.milliseconds ?? 0)
                     let sample = WorkflowText.hash(Data(((event.turn ?? event.session) + token).utf8))
                     if date >= earliest,
-                        let location = HookLocation.tool(data, program: state.program, hook: hook, date: date, sample: sample) {
+                        let location = HookLocation.tool(
+                            data, program: state.program, hook: hook, date: date, sample: sample)
+                    {
                         try? updateLocations(folder, root: state, entry: location)
                     }
                 }
                 // A parallel tool can finish after the parent's next call. Its own
                 // matching return still clears the request in the specialist panel.
                 if let launch, state.program == .codex, state.specialistSession == launch.session,
-                    launch.date >= state.created, launch.returned || (
-                        state != previous && state.last?.turn == launch.turn && state.problem == nil
-                    ) {
+                    launch.date >= state.created,
+                    launch.returned || (state != previous && state.last?.turn == launch.turn && state.problem == nil)
+                {
                     _ = try? updateSpecialists(folder, root: state) { $0.receive(launch) }
                 }
             }

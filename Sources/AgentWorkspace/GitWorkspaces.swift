@@ -56,7 +56,9 @@ extension SessionManager {
             let verified = trees.prefix(128).compactMap { tree -> (GitClient.Tree, LinkedReviewCheckout?)? in
                 guard safe, !tree.prunable else { return nil }
                 if tree.path == repo.path { return (tree, nil) }
-                guard let (identity, _) = try? review.linkedIdentity(at: tree.path, repository: repo) else { return nil }
+                guard let (identity, _) = try? review.linkedIdentity(at: tree.path, repository: repo) else {
+                    return nil
+                }
                 return (tree, identity)
             }
             for session in group {
@@ -69,11 +71,13 @@ extension SessionManager {
                     guard let prefixes = LocationPrefixes(entry.path) else { return nil }
                     let checkout: ReviewCheckout
                     if let saved = catalog.worktrees.first(where: { $0.path == entry.path }) {
-                        guard saved.repository == repo, saved.directory == identity?.directory, saved.admin == identity?.admin
+                        guard saved.repository == repo, saved.directory == identity?.directory,
+                            saved.admin == identity?.admin
                         else { return nil }
                         checkout = ReviewCheckout(task: saved.task, repository: repo, managed: saved)
                     } else if let identity {
-                        let task = session.task.repositoryID == nil ? session.task.scoped(to: repositoryTask) : session.task
+                        let task =
+                            session.task.repositoryID == nil ? session.task.scoped(to: repositoryTask) : session.task
                         guard task.belongs(to: repo), (try? review.allowsExternalCheckout(at: entry.path)) == true
                         else { return nil }
                         checkout = ReviewCheckout(task: task, repository: repo, managed: nil, linked: identity)
@@ -120,6 +124,12 @@ extension SessionManager {
     // Called under the workspace lock, either explicitly or as part of Start after tool preflight.
     func prepare(_ change: BranchChange) throws -> LocalBranch {
         let repo = change.repository
+        return try CheckoutReservation.withExclusiveAccess(repo.path, identity: repo.directory) {
+            try prepare(change, in: repo)
+        }
+    }
+
+    private func prepare(_ change: BranchChange, in repo: LocalRepository) throws -> LocalBranch {
         let initial = try snapshot(repo)
         guard try initial.change(to: change.base, latest: change.fetchOrigin != nil, newName: change.newName) == change
         else { throw WorkspaceError.changed }
@@ -144,7 +154,8 @@ extension SessionManager {
                 try switchBranch(to: change.base, at: start, in: fresh)
             }
         } catch let error as WorkspaceError where error == .uncertain {
-            throw WorkspaceError("Could not switch or update \(change.branch). Check for conflicting files and refresh.")
+            throw WorkspaceError(
+                "Could not switch or update \(change.branch). Check for conflicting files and refresh.")
         }
         guard try snapshot(repo).current == expected else {
             throw WorkspaceError("Could not verify \(change.branch). Inspect the checkout before retrying.")
@@ -276,7 +287,9 @@ extension SessionManager {
         if let block = confirmed.removalBlock { throw WorkspaceError(block) }
         return try CheckoutReservation.withExclusiveAccess(tree.path, identity: tree.directory) {
             try store.update { catalog in
-                guard catalog.workspace(for: tree.task, in: tree.repository) == tree else { throw WorkspaceError.changed }
+                guard catalog.workspace(for: tree.task, in: tree.repository) == tree else {
+                    throw WorkspaceError.changed
+                }
                 try requireUnused(tree)
                 let current = try status(of: tree, forRemoval: true)
                 if let block = current.removalBlock { throw WorkspaceError(block) }

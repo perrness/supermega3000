@@ -9,7 +9,8 @@ final class InstallationPanel {
 
     init(bundle: URL, version: ReleaseVersion) {
         NSApplication.shared.setActivationPolicy(.accessory)
-        panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 424, height: 118),
+        panel = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 424, height: 118),
             styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.title = "Software Update"
         panel.level = .floating

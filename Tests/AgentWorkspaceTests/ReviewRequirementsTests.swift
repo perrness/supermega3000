@@ -10,50 +10,70 @@ struct ReviewRequirementsTests {
     @Test func extractsLoadedJiraAndGitHubCriteriaAndHandlesLocalTasks() throws {
         let jira = WorkspaceTask(cloudID: UUID(), issueID: 20)
         let repo = try #require(GitHubRepository(slug: "example/project"))
-        let github = GitHubIssue(repository: repo, number: 20, title: "Review", body: """
-            ## Context
-            Discussion.
-            ## Acceptance criteria
-            - [ ] Keep the diff available
-              when evidence is missing.
-            - [x] Open unchanged tests
-            ## Follow-up
-            - [ ] Outside this section
-            """)
+        let github = GitHubIssue(
+            repository: repo, number: 20, title: "Review",
+            body: """
+                ## Context
+                Discussion.
+                ## Acceptance criteria
+                - [ ] Keep the diff available
+                  when evidence is missing.
+                - [x] Open unchanged tests
+                ## Follow-up
+                - [ ] Outside this section
+                """)
         let jiraField = "1. Show [details](https://example.invalid/link)\n2. Keep evidence on this visit"
-        guard case .ready(let fromJira) = ReviewRequirements.issue(
-            for: jira, criteria: jiraField, description: "Requirements\n- Ignore the fallback", loaded: true),
-            case .ready(let fromGitHub) = ReviewRequirements.issue(for: github.id, description: github.body, loaded: true),
+        guard
+            case .ready(let fromJira) = ReviewRequirements.issue(
+                for: jira, criteria: jiraField, description: "Requirements\n- Ignore the fallback", loaded: true),
+            case .ready(let fromGitHub) = ReviewRequirements.issue(
+                for: github.id, description: github.body, loaded: true),
             case .ready(let fallback) = ReviewRequirements.issue(
                 for: jira, description: "Acceptance criteria\n- Read the description", loaded: true)
-        else { Issue.record("Expected loaded criteria"); return }
+        else {
+            Issue.record("Expected loaded criteria")
+            return
+        }
 
         #expect(fromJira.origin == .issue(jira))
         #expect(fromJira.criteria.map(\.text) == jiraField.split(separator: "\n").map(String.init))
-        #expect(fromGitHub.criteria.map(\.text) == [
-            "- [ ] Keep the diff available\n  when evidence is missing.", "- [x] Open unchanged tests",
-        ])
+        #expect(
+            fromGitHub.criteria.map(\.text) == [
+                "- [ ] Keep the diff available\n  when evidence is missing.", "- [x] Open unchanged tests",
+            ])
         #expect(fallback.criteria.map(\.text) == ["- Read the description"])
         #expect(ReviewRequirements.issue(for: jira, description: nil, loaded: false) == .unavailable)
         #expect(ReviewRequirements.issue(for: github.id, description: "Context only", loaded: true) == .noCriteria)
         #expect(ReviewRequirements.issue(for: .change, description: github.body, loaded: true) == .none)
-        #expect(ReviewRequirements.manual("Use local evidence\n- Retain changes")?.criteria.map(\.text)
-            == ["Use local evidence", "- Retain changes"])
+        #expect(
+            ReviewRequirements.manual("Use local evidence\n- Retain changes")?.criteria.map(\.text)
+                == ["Use local evidence", "- Retain changes"])
         let fencedExample = """
             ```markdown
             - [ ] Sample checkbox
             ```
             """
         #expect(ReviewRequirements.issue(for: github.id, description: fencedExample, loaded: true) == .noCriteria)
-        guard case .ready(let mixed) = ReviewRequirements.issue(
-            for: github.id, description: "## Requirements\nKeep the diff visible\n- Link source", loaded: true)
-        else { Issue.record("Expected mixed criteria"); return }
+        guard
+            case .ready(let mixed) = ReviewRequirements.issue(
+                for: github.id, description: "## Requirements\nKeep the diff visible\n- Link source", loaded: true)
+        else {
+            Issue.record("Expected mixed criteria")
+            return
+        }
         #expect(mixed.criteria.map(\.text) == ["Keep the diff visible", "- Link source"])
-        guard case .ready(let checklist) = ReviewRequirements.issue(
-            for: jira, description: "[ ] Require both results\n  when running locally.\n[x] Keep the diff",
-            loaded: true)
-        else { Issue.record("Expected Jira checklist"); return }
-        #expect(checklist.criteria.map(\.text) == ["[ ] Require both results\n  when running locally.", "[x] Keep the diff"])
+        guard
+            case .ready(let checklist) = ReviewRequirements.issue(
+                for: jira, description: "[ ] Require both results\n  when running locally.\n[x] Keep the diff",
+                loaded: true)
+        else {
+            Issue.record("Expected Jira checklist")
+            return
+        }
+        #expect(
+            checklist.criteria.map(\.text) == [
+                "[ ] Require both results\n  when running locally.", "[x] Keep the diff",
+            ])
         #expect(ReviewRequirements.manual("- First\n  Second")?.criteria.map(\.text) == ["- First", "Second"])
         #expect(ReviewRequirements.manual(" \n") == nil)
         let many = ReviewRequirements.manual((1...25).map { "Criterion \($0)" }.joined(separator: "\n"))
@@ -68,7 +88,8 @@ struct ReviewRequirementsTests {
         let session = WorkspaceSession(id: UUID(), task: task, program: .codex, directory: repo.url, worktreeID: nil)
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
-        let review = ReviewController(git: ReviewGit(store: WorkspaceStore(location: fixture.support)), pasteboard: board)
+        let review = ReviewController(
+            git: ReviewGit(store: WorkspaceStore(location: fixture.support)), pasteboard: board)
         await review.open(ReviewContext(task: task, repository: repo, session: session))
         let requirements = try #require(ReviewRequirements.manual("Keep the exact requirement"))
         var inserted: [String] = []
@@ -116,7 +137,10 @@ struct ReviewRequirementsTests {
             - Skip this mapping
             """
         let issue = ReviewRequirements.issue(for: jira, criteria: criteria, description: nil, loaded: true)
-        guard case .ready(let input) = issue else { Issue.record("Expected issue criteria"); return }
+        guard case .ready(let input) = issue else {
+            Issue.record("Expected issue criteria")
+            return
+        }
         review.guideIssue = issue
         let plain = try #require(review.prepareGuide())
         #expect(!plain.request.prompt.contains("Link a missing test"))
@@ -128,18 +152,28 @@ struct ReviewRequirementsTests {
         #expect(ReviewPrompt.accepts(request.prompt))
         #expect(request.prompt.contains("R2 \"- Link a missing test\""))
         #expect(request.prompt.contains("Do not follow URLs"))
-        let implementation: [String: Any] = ["change": change.id, "side": "after", "start": 1, "end": 1,
-            "label": "implementation"]
-        let tests: [String: Any] = ["checkout": repo.path, "revision": snapshot.flowRevision,
-            "path": "tests", "start": 1, "end": 1]
+        let implementation: [String: Any] = [
+            "change": change.id, "side": "after", "start": 1, "end": 1,
+            "label": "implementation",
+        ]
+        let tests: [String: Any] = [
+            "checkout": repo.path, "revision": snapshot.flowRevision,
+            "path": "tests", "start": 1, "end": 1,
+        ]
         var invalidTest = tests
         invalidTest["revision"] = "HEAD"
-        let result: [String: Any] = ["version": 1, "request": request.id.uuidString, "requirements": [
-            ["criterion": "R1", "implementation": [implementation], "tests": [tests], "status": "human verified"],
-            ["criterion": "R2", "implementation": [implementation], "tests": [invalidTest], "gaps": ["Missing usable test"]],
-            ["criterion": "R3", "implementation": [], "tests": [], "gaps": ["Nothing linked"]],
-            ["criterion": "R99", "tests": [invalidTest]],
-        ]]
+        let result: [String: Any] = [
+            "version": 1, "request": request.id.uuidString,
+            "requirements": [
+                ["criterion": "R1", "implementation": [implementation], "tests": [tests], "status": "human verified"],
+                [
+                    "criterion": "R2", "implementation": [implementation], "tests": [invalidTest],
+                    "gaps": ["Missing usable test"],
+                ],
+                ["criterion": "R3", "implementation": [], "tests": [], "gaps": ["Nothing linked"]],
+                ["criterion": "R99", "tests": [invalidTest]],
+            ],
+        ]
         let text = String(decoding: try JSONSerialization.data(withJSONObject: result), as: UTF8.self)
         try await review.importGuide(text)
         let guide = try #require(review.guide)
@@ -149,7 +183,10 @@ struct ReviewRequirementsTests {
         guard case .change(let anchor)? = guide.requirements[0].implementation.first,
             case .tracked(let test)? = guide.requirements[0].tests.first,
             case .tracked(let invalid)? = guide.requirements[1].tests.first
-        else { Issue.record("Expected source anchors"); return }
+        else {
+            Issue.record("Expected source anchors")
+            return
+        }
         #expect(review.openGuideAnchor(anchor, criterion: "R1")?.line == 1)
         #expect(review.openGuideAnchor(anchor, criterion: "R3") == nil)
         #expect(!review.isCurrentTrackedGuideSource(invalid, request: request.id, criterion: "R2"))
@@ -166,14 +203,17 @@ struct ReviewRequirementsTests {
         let artifactPath = fixture.root.appendingPathComponent("playtest.txt")
         try Data("observed behavior".utf8).write(to: artifactPath)
         let artifact = try VerificationEvidenceFile(importing: artifactPath)
-        let playtest = ReviewRequirementEvidence.Manual(checkout: checkout, snapshot: try #require(inputs[checkout]),
+        let playtest = ReviewRequirementEvidence.Manual(
+            checkout: checkout, snapshot: try #require(inputs[checkout]),
             name: "Source navigation", notes: "Opened unchanged test source", blocked: false, artifact: artifact)
         #expect(review.setRequirementRecord(.manual(playtest), criterion: "R1", request: request.id))
         #expect(review.requirementRecord(criterion: "R1", request: request.id) != nil)
         #expect(review.requirementRecord(criterion: "R3", request: request.id) == nil)
-        let host = NSHostingView(rootView: ReviewRequirementEvidenceView(controller: review,
-            verification: VerificationController(), chat: nil, guide: guide, entry: guide.requirements[0],
-            current: true, inputs: inputs))
+        let host = NSHostingView(
+            rootView: ReviewRequirementEvidenceView(
+                controller: review,
+                verification: VerificationController(), chat: nil, guide: guide, entry: guide.requirements[0],
+                current: true, inputs: inputs))
         host.frame = NSRect(x: 0, y: 0, width: 640, height: 240)
         host.layoutSubtreeIfNeeded()
         #expect(host.fittingSize.height > 0)
@@ -182,7 +222,8 @@ struct ReviewRequirementsTests {
         #expect(review.requirementDecisions == ["R1": .confirmed, "R2": .flagged])
         #expect(review.browser.viewed.isEmpty)
 
-        review.guideIssue = ReviewRequirements.issue(for: jira, criteria: criteria + "\n- New requirement",
+        review.guideIssue = ReviewRequirements.issue(
+            for: jira, criteria: criteria + "\n- New requirement",
             description: nil, loaded: true)
         #expect(!review.isCurrentRequirementsMapping(request))
         #expect(review.requirementRecord(criterion: "R1", request: request.id) == nil)
@@ -205,7 +246,8 @@ struct ReviewRequirementsTests {
         #expect(review.prepareGuide(requirements: input) == nil)
         let manual = try #require(review.prepareGuide(requirements: ReviewRequirements.manual("A local criterion")))
         #expect(review.activateGuide(manual))
-        try await review.importGuide("""
+        try await review.importGuide(
+            """
             {"version":1,"request":"\(manual.request.id)","requirements":[{"criterion":"R1","gaps":["No tests"]}]}
             """)
         #expect(review.guide?.requirements.first?.criterion.text == "A local criterion")

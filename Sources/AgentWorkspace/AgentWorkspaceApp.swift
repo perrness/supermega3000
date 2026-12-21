@@ -40,11 +40,13 @@ struct AgentWorkspaceApp: App {
                 WorkspaceView(
                     terminal: delegate.terminal, jira: delegate.jira, workflows: delegate.workflows,
                     reviews: delegate.reviews, keepAwake: delegate.keepAwake, theme: $theme,
-                    keyboardCommands: delegate.keyboardCommands, updates: delegate.updates, verification: delegate.verification,
-                    acceptsInput: !intro.isVisible)
-                    .disabled(intro.isVisible)
-                    .allowsHitTesting(!intro.isVisible)
-                    .accessibilityHidden(intro.isVisible)
+                    keyboardCommands: delegate.keyboardCommands, updates: delegate.updates,
+                    verification: delegate.verification,
+                    acceptsInput: !intro.isVisible
+                )
+                .disabled(intro.isVisible)
+                .allowsHitTesting(!intro.isVisible)
+                .accessibilityHidden(intro.isVisible)
                 if intro.isVisible {
                     LaunchIntroView(intro: intro)
                 }
@@ -63,10 +65,12 @@ struct AgentWorkspaceApp: App {
             } message: {
                 Text(delegate.jira.recoveryMessage ?? "")
             }
-            .sheet(isPresented: Binding(
-                get: { !intro.isVisible && !jiraSetup && !jiraRecovery && delegate.updates.presentsDetails },
-                set: { delegate.updates.presentsDetails = $0 }
-            ), onDismiss: { delegate.updates.detailsDidDismiss() }) {
+            .sheet(
+                isPresented: Binding(
+                    get: { !intro.isVisible && !jiraSetup && !jiraRecovery && delegate.updates.presentsDetails },
+                    set: { delegate.updates.presentsDetails = $0 }
+                ), onDismiss: { delegate.updates.detailsDidDismiss() }
+            ) {
                 UpdateDetailsSheet(updates: delegate.updates)
             }
             .environment(\.workspaceTheme, theme)

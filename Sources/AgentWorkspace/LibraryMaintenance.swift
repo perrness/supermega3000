@@ -84,7 +84,8 @@ struct LibraryMaintenance: Sendable {
             arguments = ["-B", "-m", "unittest", "discover", "-s", "evals", "-v"]
         } else {
             guard let client = selection.client.executable else { throw WorkspaceError.stale }
-            arguments = ["-B", "scripts/link.py", "--client", client]
+            arguments =
+                ["-B", "scripts/link.py", "--client", client]
                 + selection.skipped.sorted().flatMap { ["--skip-skill", $0] }
                 + (action == .apply ? ["--apply"] : [])
         }
@@ -94,7 +95,8 @@ struct LibraryMaintenance: Sendable {
     func fallback(_ action: Action, _ selection: Selection) -> String {
         let prefix = Invocation.directoryCommand(selection.source.path)
         if action == .evaluate { return prefix + "python3 -B -m unittest discover -s evals -v" }
-        let options = ["python3", "-B", "scripts/link.py", "--client", selection.client.executable ?? ""]
+        let options =
+            ["python3", "-B", "scripts/link.py", "--client", selection.client.executable ?? ""]
             + selection.skipped.sorted().flatMap { ["--skip-skill", $0] }
         return prefix + options.map(Invocation.quote).joined(separator: " ")
     }
@@ -115,7 +117,8 @@ struct LibraryMaintenance: Sendable {
             try verify(selection, action: .apply)
             guard try fingerprint(command) == preview.fingerprint,
                 command.executable == preview.invocation.executable,
-                command.environment == preview.invocation.environment else {
+                command.environment == preview.invocation.environment
+            else {
                 throw WorkflowError("The installer inputs changed. Review a fresh preview before applying.")
             }
             try verify(selection, action: .apply)
@@ -167,14 +170,16 @@ struct LibraryMaintenance: Sendable {
 
     private func verify(_ selection: Selection, action: Action) throws {
         guard try profiles.profile(for: selection.project)?.trustedSource == selection.source,
-            LibraryCatalog.verifiesTrustedSource(selection.source) else {
+            LibraryCatalog.verifiesTrustedSource(selection.source)
+        else {
             throw WorkflowError("Choose an available trusted skills checkout in Project Profile.")
         }
         if action != .evaluate {
             guard let client = selection.client.executable, executable(client) != nil else {
                 throw LaunchError.missing(selection.client.executable ?? selection.client.title)
             }
-            _ = try WorkflowDirectory.readFile(selection.source.path + "/scripts/link.py",
+            _ = try WorkflowDirectory.readFile(
+                selection.source.path + "/scripts/link.py",
                 name: "scripts/link.py", limit: 2 * 1024 * 1024)
         }
     }
@@ -185,8 +190,14 @@ struct LibraryMaintenance: Sendable {
         let root = URL(fileURLWithPath: command.directory, isDirectory: true)
         var readError = false
         let error = WorkflowError("Cannot verify the trusted checkout files or Python executable.")
-        guard let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil,
-            errorHandler: { _, _ in readError = true; return false }) else { throw error }
+        guard
+            let files = FileManager.default.enumerator(
+                at: root, includingPropertiesForKeys: nil,
+                errorHandler: { _, _ in
+                    readError = true
+                    return false
+                })
+        else { throw error }
         var entries: [String] = []
         for case let url as URL in files {
             try Task.checkCancellation()
@@ -195,12 +206,17 @@ struct LibraryMaintenance: Sendable {
                 continue
             }
             guard !url.path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { throw error }
-            guard entries.count < 4096 else { throw WorkflowError("The trusted checkout exceeds the verification limit.") }
+            guard entries.count < 4096 else {
+                throw WorkflowError("The trusted checkout exceeds the verification limit.")
+            }
             entries.append(url.path)
         }
         guard !readError, let python = try fileInfo(physicalPath(command.executable)) else { throw error }
         var hash = SHA256()
-        hash.update(data: Data("\(python.st_dev):\(python.st_ino):\(python.st_ctimespec.tv_sec):\(python.st_ctimespec.tv_nsec)\n".utf8))
+        hash.update(
+            data: Data(
+                "\(python.st_dev):\(python.st_ino):\(python.st_ctimespec.tv_sec):\(python.st_ctimespec.tv_nsec)\n".utf8)
+        )
         var remaining = 24 * 1024 * 1024
         for path in entries.sorted(by: { $0.utf8.lexicographicallyPrecedes($1.utf8) }) {
             try Task.checkCancellation()
@@ -209,7 +225,8 @@ struct LibraryMaintenance: Sendable {
             hash.update(data: Data("\(kind):\(path.utf8.count):\(path)\n".utf8))
             if kind == S_IFDIR { continue }
             guard kind == S_IFREG else { throw error }
-            let data = try WorkflowDirectory.readFile(path, name: "checkout file", limit: min(remaining, 4 * 1024 * 1024))
+            let data = try WorkflowDirectory.readFile(
+                path, name: "checkout file", limit: min(remaining, 4 * 1024 * 1024))
             remaining -= data.count
             hash.update(data: Data("\(data.count):".utf8))
             hash.update(data: data)
@@ -218,13 +235,16 @@ struct LibraryMaintenance: Sendable {
     }
 
     private func verifyPython(_ command: Invocation) throws {
-        let probe = Invocation(directory: command.directory, executable: command.executable, arguments: ["--version"],
+        let probe = Invocation(
+            directory: command.directory, executable: command.executable, arguments: ["--version"],
             environment: command.environment)
         let output = try capture(probe, timeout: 5, limit: 1024)
         let version = String(decoding: output.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         guard output.status == 0, let match = version.wholeMatch(of: /Python ([0-9]+)\.([0-9]+)\.[0-9]+[a-z0-9]*/),
-            let major = Int(match.1), let minor = Int(match.2), major > 3 || (major == 3 && minor >= 11) else {
-            throw WorkflowError("Library maintenance requires Python 3.11 or newer. Check the Python on the app’s PATH.")
+            let major = Int(match.1), let minor = Int(match.2), major > 3 || (major == 3 && minor >= 11)
+        else {
+            throw WorkflowError(
+                "Library maintenance requires Python 3.11 or newer. Check the Python on the app’s PATH.")
         }
     }
 
@@ -240,7 +260,8 @@ struct LibraryMaintenance: Sendable {
             // A terminated installer may lose the chance to restore a staged role.
             // Cancel up to launch, then allow the write command to finish within its timeout.
             try Task.checkCancellation()
-            return try CommandOutput(process, timeout: timeout, limit: limit,
+            return try CommandOutput(
+                process, timeout: timeout, limit: limit,
                 cancellation: cancellable ? { try Task.checkCancellation() } : nil)
         } catch CommandOutput.Failure.timeout {
             throw WorkflowError("The maintenance command timed out.")
@@ -250,7 +271,8 @@ struct LibraryMaintenance: Sendable {
     }
 
     private func run(_ command: Invocation, action: Action) throws -> Result {
-        let output = try capture(command, timeout: action == .evaluate ? 120 : 30, limit: 128 * 1024,
+        let output = try capture(
+            command, timeout: action == .evaluate ? 120 : 30, limit: 128 * 1024,
             cancellable: action != .apply)
         let stdout = String(decoding: output.stdout, as: UTF8.self)
         let lines = stdout.split(separator: "\n").map(String.init)
@@ -258,19 +280,27 @@ struct LibraryMaintenance: Sendable {
         let conflicts = lines.filter { line in Self.conflictPrefixes.contains(where: line.hasPrefix) }
         switch action {
         case .preview:
-            let recognized = lines.last == Self.previewFooter && plan.count == lines.count - 1
+            let recognized =
+                lines.last == Self.previewFooter && plan.count == lines.count - 1
                 && output.stdout.last == 10 && String(data: output.stdout, encoding: .utf8) != nil
                 && !stdout.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) && $0 != "\n" }
-            return Result(status: output.status, lines: plan + conflicts,
+            return Result(
+                status: output.status, lines: plan + conflicts,
                 recognized: output.stderr.isEmpty && recognized)
         case .apply:
             let summary = lines.filter {
-                $0.wholeMatch(of: /Created [0-9]+ links\. Roles: [0-9]+ copied, [0-9]+ migrated, [0-9]+ retired\./) != nil
+                $0.wholeMatch(of: /Created [0-9]+ links\. Roles: [0-9]+ copied, [0-9]+ migrated, [0-9]+ retired\./)
+                    != nil
             }
-            return Result(status: output.status, lines: plan + conflicts + summary, recognized: summary.count == 1 && output.stderr.isEmpty && conflicts.isEmpty)
+            return Result(
+                status: output.status, lines: plan + conflicts + summary,
+                recognized: summary.count == 1 && output.stderr.isEmpty && conflicts.isEmpty)
         case .evaluate:
             let summary = String(decoding: output.stderr, as: UTF8.self).split(separator: "\n").map(String.init)
-                .filter { $0.wholeMatch(of: /Ran [0-9]+ tests? in [0-9.]+s|OK( \(skipped=[0-9]+\))?|FAILED \([a-z=0-9, ]+\)/) != nil }
+                .filter {
+                    $0.wholeMatch(of: /Ran [0-9]+ tests? in [0-9.]+s|OK( \(skipped=[0-9]+\))?|FAILED \([a-z=0-9, ]+\)/)
+                        != nil
+                }
             let ranTests = summary.contains { $0.hasPrefix("Ran ") && !$0.hasPrefix("Ran 0 ") }
             let succeeded = summary.last.map { $0 == "OK" || $0.hasPrefix("OK (skipped=") } ?? false
             return Result(status: output.status, lines: summary, recognized: ranTests && succeeded)

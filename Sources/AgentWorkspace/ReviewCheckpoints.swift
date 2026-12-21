@@ -101,7 +101,9 @@ struct ReviewCheckpointStore: Sendable {
                 $0.viewedAt <= now && $0.key.group != .omitted && (try? ReviewFile.path($0.key.path)) != nil
                     && $0.revision.valid && ($0.diskBytes?.count ?? 0) <= Self.diskLimit
             })
-        else { throw WorkspaceError("Review checkpoints could not be read. Clear local review checkpoints to start again.") }
+        else {
+            throw WorkspaceError("Review checkpoints could not be read. Clear local review checkpoints to start again.")
+        }
         return catalog.entries.filter { now.timeIntervalSince($0.viewedAt) < Self.lifetime }
             .sorted { $0.viewedAt > $1.viewedAt }
     }
@@ -135,7 +137,9 @@ struct ReviewCheckpointStore: Sendable {
                     entries.removeLast(max(1, entries.count / 8))
                     bytes = try encoder.encode(Catalog(entries: entries))
                 }
-                guard bytes.count <= Self.storeLimit else { throw WorkspaceError("The review checkpoint is too large.") }
+                guard bytes.count <= Self.storeLimit else {
+                    throw WorkspaceError("The review checkpoint is too large.")
+                }
                 _ = try directory.publish(bytes, as: Self.name, replace: true)
             }
         }

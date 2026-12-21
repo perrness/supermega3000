@@ -60,7 +60,8 @@ struct LibraryProfileStore: Sendable {
         _ checkout: LibraryCheckout, trusting source: LibraryCheckout? = nil, _ change: (inout LibraryProfile) -> Void
     ) throws -> LibraryProfile {
         guard LibraryCatalog.verifies(checkout), source.map(LibraryCatalog.verifiesTrustedSource) ?? true,
-            let location = try directory(for: checkout, trusting: source, create: true) else {
+            let location = try directory(for: checkout, trusting: source, create: true)
+        else {
             throw WorkspaceError.stale
         }
         return try location.locked {
@@ -134,7 +135,10 @@ struct LibraryProfileStore: Sendable {
         var ancestor = path
         while ancestor != "/" {
             if containsPath(checkout, ancestor)
-                || (try? DirectoryID(ancestor)) == identity { return true }
+                || (try? DirectoryID(ancestor)) == identity
+            {
+                return true
+            }
             ancestor = (ancestor as NSString).deletingLastPathComponent
         }
         return false

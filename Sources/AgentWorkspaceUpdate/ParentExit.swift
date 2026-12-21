@@ -2,12 +2,13 @@ import Darwin
 
 package enum ParentExit {
     nonisolated(nonsending)
-    package static func wait(
-        for expectedParent: pid_t,
-        currentParent: () -> pid_t = { getppid() },
-        now: () -> ContinuousClock.Instant = { ContinuousClock().now },
-        sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
-    ) async -> Bool {
+        package static func wait(
+            for expectedParent: pid_t,
+            currentParent: () -> pid_t = { getppid() },
+            now: () -> ContinuousClock.Instant = { ContinuousClock().now },
+            sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+        ) async -> Bool
+    {
         guard expectedParent > 1 else { return false }
         let deadline = now() + .seconds(60)
         while !Task.isCancelled {

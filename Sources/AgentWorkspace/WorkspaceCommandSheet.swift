@@ -29,7 +29,8 @@ struct WorkspaceCommandEntry: Identifiable {
         let session = labels.session
         let detail = [labels.task, session.directory.path, branch, String(session.id.uuidString.prefix(6))]
             .compactMap { $0 }.joined(separator: " · ")
-        return Self(id: .session(session.id), intent: .session(session.id),
+        return Self(
+            id: .session(session.id), intent: .session(session.id),
             title: "Go to Session · \(labels.nameAndProgram)", detail: detail,
             shortcut: position <= 9 ? WorkspaceCommand.numbered(.session, position).hint : "")
     }
@@ -75,7 +76,8 @@ struct WorkspaceCommandSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Command Menu").font(.headline).accessibilityAddTraits(.isHeader)
-            ShortcutSearchField(text: $query, placeholder: "Search commands, sessions, tabs, issues and tasks",
+            ShortcutSearchField(
+                text: $query, placeholder: "Search commands, sessions, tabs, issues and tasks",
                 handleKey: handleKey)
             ScrollViewReader { scroll in
                 ScrollView {
@@ -84,7 +86,9 @@ struct WorkspaceCommandSheet: View {
                     } else {
                         LazyVStack(spacing: 2) {
                             ForEach(results) { entry in
-                                Button { run(entry) } label: {
+                                Button {
+                                    run(entry)
+                                } label: {
                                     HStack {
                                         VStack(alignment: .leading, spacing: 3) {
                                             Text(verbatim: entry.title).fontWeight(.medium)
@@ -100,12 +104,17 @@ struct WorkspaceCommandSheet: View {
                                     }
                                     .padding(.vertical, 7).padding(.horizontal, 9)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(selected?.id == entry.id && selected?.intent == entry.intent ? Color.accentColor.opacity(0.18) : .clear,
-                                        in: RoundedRectangle(cornerRadius: 6))
+                                    .background(
+                                        selected?.id == entry.id && selected?.intent == entry.intent
+                                            ? Color.accentColor.opacity(0.18) : .clear,
+                                        in: RoundedRectangle(cornerRadius: 6)
+                                    )
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
-                                .accessibilityAddTraits(selected?.id == entry.id && selected?.intent == entry.intent ? .isSelected : [])
+                                .accessibilityAddTraits(
+                                    selected?.id == entry.id && selected?.intent == entry.intent ? .isSelected : []
+                                )
                                 .id(entry.id)
                             }
                         }
@@ -131,7 +140,8 @@ struct WorkspaceCommandSheet: View {
         switch selector {
         case #selector(NSResponder.moveUp(_:)), #selector(NSResponder.moveDown(_:)):
             let current = entries.firstIndex { $0.id == selected?.id && $0.intent == selected?.intent }
-            let direction: WorkspaceCommand.Direction = selector == #selector(NSResponder.moveUp(_:)) ? .previous : .next
+            let direction: WorkspaceCommand.Direction =
+                selector == #selector(NSResponder.moveUp(_:)) ? .previous : .next
             selected = direction.item(in: entries, current: current)
         case #selector(NSResponder.insertNewline(_:)):
             if let entry = WorkspaceCommandEntry.current(selected, in: entries) { run(entry) }

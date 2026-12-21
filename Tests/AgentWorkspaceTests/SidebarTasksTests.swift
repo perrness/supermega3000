@@ -122,7 +122,8 @@ struct SidebarTasksTests {
         let local = terminal.contextualTask(.change)
         let saved = [task, other, local, .change]
         func queue(expanded: Bool = false) -> SidebarTasks {
-            SidebarTasks(terminal: terminal, jira: jira, github: github, savedTasks: saved,
+            SidebarTasks(
+                terminal: terminal, jira: jira, github: github, savedTasks: saved,
                 hiddenTasks: hidden, allGitHub: expanded)
         }
         func commands(_ savedTasks: [WorkspaceTask]) -> [SidebarTasks.Row] {

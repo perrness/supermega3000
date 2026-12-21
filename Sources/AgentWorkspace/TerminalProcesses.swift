@@ -48,12 +48,15 @@ struct TerminalProcessActivity: Equatable, Sendable {
                 $0.pid == target.agent || $0.name == "codex" || $0.name == "copilot"
             }
             if process.ports.isEmpty {
-                guard !insideAgent, process.pid != target.pane, process.foreground, Self.runtimes.contains(process.name),
+                guard !insideAgent, process.pid != target.pane, process.foreground,
+                    Self.runtimes.contains(process.name),
                     let location = process.location, roots.contains(where: location.contains)
                 else { continue }
-            } else if insideAgent && process.location.map({ location in
-                roots.contains(where: location.contains)
-            }) != true {
+            } else if insideAgent
+                && process.location.map({ location in
+                    roots.contains(where: location.contains)
+                }) != true
+            {
                 // Agent-owned infrastructure outside a verified project is not a project app.
                 continue
             }
@@ -100,7 +103,8 @@ enum TerminalProcessScanner {
 
         func sameProcess(as other: Self?) -> Bool {
             guard let other else { return false }
-            return pid == other.pid && parent == other.parent && second == other.second && microsecond == other.microsecond
+            return pid == other.pid && parent == other.parent && second == other.second
+                && microsecond == other.microsecond
         }
     }
 

@@ -106,7 +106,9 @@ struct LibrarySelection {
         let visible = entries.filter { matches($0) && shows($0) }
         return visible.first(where: { $0.id == entry })
             ?? LibraryGroup.allCases.lazy.compactMap { group in
-                if group == .skills, let personal = visible.first(where: { $0.group == group && $0.id.scope == .personal }) {
+                if group == .skills,
+                    let personal = visible.first(where: { $0.group == group && $0.id.scope == .personal })
+                {
                     return personal
                 }
                 return visible.first { $0.group == group }
@@ -206,7 +208,8 @@ struct LibraryInspector: View {
                 .accessibilityHidden(selection.showingCheatSheet)
                 .overlay {
                     if selection.showingCheatSheet {
-                        LibraryCheatSheet(searchFocused: $cheatSheetSearchFocused,
+                        LibraryCheatSheet(
+                            searchFocused: $cheatSheetSearchFocused,
                             query: $selection.cheatSheetQuery, expandedTopics: $selection.expandedCheatSheetTopics)
                     }
                 }
@@ -241,7 +244,8 @@ struct LibraryInspector: View {
         }
         .onChange(of: snapshot) {
             guard let snapshot, let selected = selection.entry,
-                !snapshot.entries.contains(where: { $0.id == selected }) else { return }
+                !snapshot.entries.contains(where: { $0.id == selected })
+            else { return }
             selection.entry = nil
             selection.showingEntry = false
         }
@@ -251,7 +255,8 @@ struct LibraryInspector: View {
         if let document {
             LibraryReader(
                 document: document, reader: reader, visible: visible, focusBack: $focusBack,
-                back: back, close: close, reloadManual: {
+                back: back, close: close,
+                reloadManual: {
                     if let file = selection.file { selection.file = WorkflowMarkdown(url: file.url) }
                 }
             ) { url, id, opened in
@@ -267,11 +272,13 @@ struct LibraryInspector: View {
 
     private var toolbar: some View {
         HStack(spacing: 10) {
-            Label(selection.showingCheatSheet ? "Cheat Sheet" : "Library",
-                systemImage: selection.showingCheatSheet ? "book" : "books.vertical")
-                .font(.headline)
-                .symbolRenderingMode(.hierarchical)
-                .accessibilityAddTraits(.isHeader)
+            Label(
+                selection.showingCheatSheet ? "Cheat Sheet" : "Library",
+                systemImage: selection.showingCheatSheet ? "book" : "books.vertical"
+            )
+            .font(.headline)
+            .symbolRenderingMode(.hierarchical)
+            .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 4)
             if selection.showingCheatSheet {
                 Button("Back to Library", systemImage: "chevron.left") {
@@ -301,7 +308,9 @@ struct LibraryInspector: View {
             } else {
                 ForEach(controller.recentMarkdown, id: \.path) { url in
                     let folder = (url.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath
-                    Button { openManual(url) } label: {
+                    Button {
+                        openManual(url)
+                    } label: {
                         Text(verbatim: "\(url.lastPathComponent)  (\(folder))")
                     }
                     .help(url.path)
@@ -330,8 +339,11 @@ struct LibraryInspector: View {
                                 if let entry = selection.firstResult(in: candidates) { open(entry) }
                             }
                         if !selection.query.isEmpty {
-                            Button("Clear Search", systemImage: "xmark.circle.fill") { selection.query = ""; searchFocused = true }
-                                .labelStyle(.iconOnly).buttonStyle(.borderless)
+                            Button("Clear Search", systemImage: "xmark.circle.fill") {
+                                selection.query = ""
+                                searchFocused = true
+                            }
+                            .labelStyle(.iconOnly).buttonStyle(.borderless)
                         }
                     }
                     .padding(7)
@@ -349,8 +361,11 @@ struct LibraryInspector: View {
                     .help(selection.category?.rawValue ?? "Filter by category")
                 }
                 HStack(spacing: 6) {
-                    let label = checkout.map { "Personal and \(($0.path as NSString).lastPathComponent)" } ?? "Personal Library"
-                    Label { Text(verbatim: label) } icon: {
+                    let label =
+                        checkout.map { "Personal and \(($0.path as NSString).lastPathComponent)" } ?? "Personal Library"
+                    Label {
+                        Text(verbatim: label)
+                    } icon: {
                         Image(systemName: checkout == nil ? "person.crop.circle" : "folder")
                     }
                     .lineLimit(1).truncationMode(.middle)
@@ -377,8 +392,12 @@ struct LibraryInspector: View {
             Divider()
             if let file = selection.file {
                 HStack {
-                    Button { selection.file?.expanded = true } label: {
-                        Label { Text(verbatim: file.url.lastPathComponent).lineLimit(1) } icon: {
+                    Button {
+                        selection.file?.expanded = true
+                    } label: {
+                        Label {
+                            Text(verbatim: file.url.lastPathComponent).lineLimit(1)
+                        } icon: {
                             Image(systemName: "doc.text")
                         }
                     }
@@ -398,21 +417,32 @@ struct LibraryInspector: View {
                             if let profile { profileDetails(profile, in: snapshot) }
                             if let checkout {
                                 let source = browser.trustedSourceAvailable == true ? profile?.trustedSource : nil
-                                LibraryMaintenanceView(project: checkout, source: source, preferredClient: profile?.client,
-                                    active: visible, externalRefresh: refresh, service: LibraryMaintenance(profiles: profiles),
-                                    refreshLibrary: { refresh = UUID() })
-                                    .id(MaintenanceContext(project: checkout, source: source))
-                                LibraryUpstreamView(project: checkout, source: profile?.trustedSource,
-                                    sourceAvailable: browser.trustedSourceAvailable, profiles: profiles, externalRefresh: refresh)
-                                    .id(MaintenanceContext(project: checkout, source: profile?.trustedSource))
+                                LibraryMaintenanceView(
+                                    project: checkout, source: source, preferredClient: profile?.client,
+                                    active: visible, externalRefresh: refresh,
+                                    service: LibraryMaintenance(profiles: profiles),
+                                    refreshLibrary: { refresh = UUID() }
+                                )
+                                .id(MaintenanceContext(project: checkout, source: source))
+                                LibraryUpstreamView(
+                                    project: checkout, source: profile?.trustedSource,
+                                    sourceAvailable: browser.trustedSourceAvailable, profiles: profiles,
+                                    externalRefresh: refresh
+                                )
+                                .id(MaintenanceContext(project: checkout, source: profile?.trustedSource))
                             }
                             if snapshot.entries.isEmpty {
-                                status("No documents found", symbol: "books.vertical",
-                                    detail: "Add agent files or project notes in a supported location, or open Markdown.")
+                                status(
+                                    "No documents found", symbol: "books.vertical",
+                                    detail:
+                                        "Add agent files or project notes in a supported location, or open Markdown.")
                             } else if filtered.isEmpty {
-                                status(searching ? "No matches" : "No documents in this view",
-                                    symbol: "magnifyingglass", detail: searching
-                                        ? "Try a title, description, path, source or provider." : "Adjust the Library filters.")
+                                status(
+                                    searching ? "No matches" : "No documents in this view",
+                                    symbol: "magnifyingglass",
+                                    detail: searching
+                                        ? "Try a title, description, path, source or provider."
+                                        : "Adjust the Library filters.")
                             } else {
                                 groups(filtered)
                             }
@@ -434,9 +464,11 @@ struct LibraryInspector: View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
                 Menu("Project Profile", systemImage: "slider.horizontal.3") {
-                    Picker("Preferred client", selection: Binding<Program?>(
-                        get: { profile?.client },
-                        set: { client in saveProfile(checkout) { $0.client = client } })
+                    Picker(
+                        "Preferred client",
+                        selection: Binding<Program?>(
+                            get: { profile?.client },
+                            set: { client in saveProfile(checkout) { $0.client = client } })
                     ) {
                         Text("Any client").tag(nil as Program?)
                         Text(Program.codex.title).tag(Optional(Program.codex))
@@ -454,8 +486,10 @@ struct LibraryInspector: View {
                     Toggle("Suggested skills only", isOn: $suggestedOnly).toggleStyle(.checkbox)
                 }
             }
-            Text("Client and pin preferences affect only app suggestions. CLI discovery, permissions and cloud execution stay under the client’s control.")
-                .foregroundStyle(.secondary)
+            Text(
+                "Client and pin preferences affect only app suggestions. CLI discovery, permissions and cloud execution stay under the client’s control."
+            )
+            .foregroundStyle(.secondary)
             if let problem = sourceProblem ?? browser.profileProblem {
                 Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             }
@@ -471,7 +505,8 @@ struct LibraryInspector: View {
             }
             if let source = profile.trustedSource {
                 let available = browser.trustedSourceAvailable == true
-                Label(available ? "Trusted skills checkout" : "Trusted skills checkout unavailable",
+                Label(
+                    available ? "Trusted skills checkout" : "Trusted skills checkout unavailable",
                     systemImage: available ? "folder" : "exclamationmark.triangle")
                 Text(verbatim: source.path).textSelection(.enabled)
             }
@@ -527,8 +562,9 @@ struct LibraryInspector: View {
         }
         .menuStyle(.borderlessButton).fixedSize().padding(.trailing, 3)
         .accessibilityLabel("\(entry.title) profile actions")
-        .accessibilityValue([pinned ? "Pinned" : nil, sharing ? "Selected for sharing" : nil]
-            .compactMap { $0 }.joined(separator: ", "))
+        .accessibilityValue(
+            [pinned ? "Pinned" : nil, sharing ? "Selected for sharing" : nil]
+                .compactMap { $0 }.joined(separator: ", "))
     }
 
     private func saveProfile(
@@ -550,7 +586,8 @@ struct LibraryInspector: View {
         panel.prompt = "Trust Checkout"
         panel.beginSheetModal(for: window) { result in
             guard result == .OK, let url = panel.url, canEditProfile(),
-                browser.results(for: checkout) != nil else { return }
+                browser.results(for: checkout) != nil
+            else { return }
             do {
                 let source = try LibraryCatalog.trustedSource(at: url)
                 sourceProblem = nil
@@ -615,7 +652,9 @@ struct LibraryInspector: View {
                 HStack(spacing: 0) {
                     row(entry)
                     if entry.isSkill, let snapshot, let runSkill {
-                        Button { runSkill(entry, snapshot) } label: {
+                        Button {
+                            runSkill(entry, snapshot)
+                        } label: {
                             Image(systemName: "play.circle")
                         }
                         .buttonStyle(.borderless).padding(.trailing, 3)
@@ -672,14 +711,18 @@ struct LibraryInspector: View {
     }
 
     private func row(_ entry: LibraryEntry) -> some View {
-        Button { open(entry) } label: {
+        Button {
+            open(entry)
+        } label: {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: entry.parentSkill == nil ? "doc.text" : "arrow.turn.down.right")
                     .font(.callout).foregroundStyle(.secondary).frame(width: 14)
                 VStack(alignment: .leading, spacing: 3) {
-                    let owner = searching ? entry.parentSkill.map {
-                        (($0.path as NSString).deletingLastPathComponent as NSString).lastPathComponent
-                    } : nil
+                    let owner =
+                        searching
+                        ? entry.parentSkill.map {
+                            (($0.path as NSString).deletingLastPathComponent as NSString).lastPathComponent
+                        } : nil
                     Text(verbatim: owner.map { "\($0) / \(entry.title)" } ?? entry.title)
                         .font(.callout.weight(.medium))
                     Text(verbatim: "\(entry.source) · \(entry.relativePath)")
@@ -689,9 +732,11 @@ struct LibraryInspector: View {
                             .lineLimit(2).truncationMode(.tail)
                     }
                     if let conflicts = snapshot?.collisions[entry.id] {
-                        Label("Duplicate skill name for \(conflicts.map(\.title).joined(separator: ", "))",
-                            systemImage: "exclamationmark.triangle")
-                            .font(.caption).foregroundStyle(.orange)
+                        Label(
+                            "Duplicate skill name for \(conflicts.map(\.title).joined(separator: ", "))",
+                            systemImage: "exclamationmark.triangle"
+                        )
+                        .font(.caption).foregroundStyle(.orange)
                     }
                 }
                 .lineLimit(1).truncationMode(.middle)
@@ -703,8 +748,10 @@ struct LibraryInspector: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .background(selection.entry == entry.id ? Color.accentColor.opacity(0.17) : .clear,
-            in: RoundedRectangle(cornerRadius: 5))
+        .background(
+            selection.entry == entry.id ? Color.accentColor.opacity(0.17) : .clear,
+            in: RoundedRectangle(cornerRadius: 5)
+        )
         .accessibilityAddTraits(selection.entry == entry.id ? .isSelected : [])
         .help(entry.sourcePath)
     }
