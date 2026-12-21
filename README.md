@@ -121,7 +121,12 @@ The workflow tests and packages the dispatch commit, writes notes from
 changes since the previous release, and publishes the ZIP and detached
 signature after both are complete.
 
-To build the same universal package locally, run `make release VERSION=0.1.0`.
+To run the release checks and build the universal package locally, use:
+
+```sh
+make verify && make release VERSION=0.1.0
+```
+
 The ZIP is in `.build/macos-release/dist`. The workflow signs the published
 ZIP in the protected `release` environment.
 
@@ -1115,6 +1120,10 @@ tmux -N -L aw-UUID attach-session -t '=workspace'
 ```
 
 ## Verification
+
+Run `make verify` for the same checks used by CI and the release workflow.
+It runs the Swift tests serially with the versions pinned in `Package.resolved`,
+then runs the Python release-planning tests.
 
 `make test` runs Swift Testing with disposable Git repositories, synthetic
 Jira responses, a GitHub CLI stand-in, an isolated credential store and
