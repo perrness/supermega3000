@@ -1156,10 +1156,55 @@ PATH for the agent and terminal suites.
 | Project improvements | `make test TEST_OPTIONS="--filter ProjectImprovementTests"` | Planning prompts stay read-only and include the finding and its acceptance check. |
 | Verification | `make test TEST_OPTIONS="--filter Verification"` | Checks run in the selected order, cancellation stops child processes and retries get fresh run IDs. |
 | Release packaging | `make release VERSION=0.1.0` | The ZIP extracts to one signed app. Both the app and installer contain arm64 and x86_64 binaries. |
+| Workspace startup and session recovery | `make run` | Follow the [workspace smoke test](#workspace-smoke-test) to confirm the original shell survives a relaunch. |
 | Native UI or live integrations | `make run` | Exercise the changed interaction using the [manual checks](#manual-checks) below. |
 
 Confirm the intended tests ran. Report skipped tests, filters that matched
 nothing and any manual outcomes you could not observe.
+
+### Workspace smoke test
+
+Use a Mac with tmux on PATH and a Bash or zsh login shell. No agent or issue
+tracker sign-in is needed. Save open work and quit any previous instance.
+From the project root in a separate terminal, record the revision and local
+changes, create a disposable repository, and launch the debug app.
+
+```sh
+git rev-parse HEAD
+git status --short
+smoke=$(mktemp -d /private/tmp/workspace-smoke.XXXXXX) &&
+  git init -q -b main "$smoke" &&
+  git -C "$smoke" -c user.name=Smoke -c user.email=smoke@example.invalid \
+    commit --no-gpg-sign --allow-empty -qm "Smoke fixture" &&
+  echo "$smoke" &&
+  make run
+```
+
+1. Wait for the intro to clear. Press **⌘O** and confirm the picker responds.
+   Choose **Browse…**, press **⇧⌘G**, and enter the printed path. Select that
+   folder and confirm its name appears under **Repository**.
+2. Press **⌘N**. In the new terminal, run `pwd -P` and compare it with the
+   printed path. Run `smoke_marker=first`, then `echo "$$ $smoke_marker"`.
+   Record the shell PID and confirm the output ends in `first`.
+3. Press **⌘T**. The new tab should start in the same checkout with a different
+   PID and no marker. Run `pwd -P` and `echo "$$ $smoke_marker"` to check.
+   Return to the first tab and repeat the echo command. Expect the original
+   PID and marker.
+4. Right-click the selected test row in **Running sessions** and choose
+   **Detach**. The row should remain. Choose **Resume** and repeat the echo
+   command in the first tab. Expect the same PID and marker.
+5. Quit with **⌘Q**. From the original terminal, run
+   `open .build/supermega3000.app`. Select the rediscovered test session,
+   resume it if needed, and verify both tabs are present. Run the echo
+   command again in the first tab to confirm the original shell still answers.
+6. With the test session selected, press **⌘K**, choose **Stop Session** and
+   confirm. Verify that only the test row disappears.
+
+If interrupted, resume cleanup from step 6 once you can identify the test
+session. Restore the previous repository selection and move only the printed
+temporary folder to the Trash after the session stops. Record the revision,
+local changes, observed results and any failed or blocked steps. A successful
+`make run` alone does not establish that the workspace accepted input.
 
 ### Manual checks
 
