@@ -352,6 +352,126 @@ struct VerificationTests {
         #expect(!FileManager.default.fileExists(atPath: marker.path))
     }
 
+    @Test(arguments: [false, true])
+    func branchSwitchAndLaunchAreBlockedDuringVerification(launch: Bool) async throws {
+        let fixture = try VerificationFixture()
+        let origin = fixture.git.root.appendingPathComponent("origin")
+        try FileManager.default.copyItem(at: fixture.git.repository, to: origin)
+        try fixture.git.git("remote", "add", "origin", origin.path)
+        try Data("upstream\n".utf8).write(to: origin.appendingPathComponent("tracked"))
+        try fixture.git.git("commit", "-qam", "upstream", at: origin)
+        let upstream = try fixture.git.git("rev-parse", "main", at: origin)
+        try fixture.git.git("switch", "-qc", "topic")
+        try fixture.git.git("commit", "--allow-empty", "-qm", "topic")
+        let tmux = fixture.git.root.appendingPathComponent("tmux")
+        let attemptedLaunch = fixture.git.root.appendingPathComponent("attempted-launch")
+        try fixture.git.script(tmux, "/usr/bin/touch '\(attemptedLaunch.path)'\nexit 1")
+        var environment = fixture.git.environment
+        environment["PATH"] = fixture.git.root.path + ":/usr/bin:/bin"
+        let manager = SessionManager(environment: environment, store: fixture.store)
+        let repo = try #require(fixture.context.checkout?.repository)
+        let snapshot = try manager.snapshot(repo)
+        let main = try #require(snapshot.main)
+        let current = try #require(snapshot.current)
+        let change = try snapshot.change(to: main, latest: true, newName: launch ? "new-topic" : nil)
+        let size = try #require(TerminalSize(columns: 80, rows: 24))
+        let beforeRefs = try fixture.git.git("show-ref")
+        let beforeIndex = try fixture.git.git("ls-files", "--stage")
+        let tracked = fixture.git.repository.appendingPathComponent("tracked")
+        let beforeContents = try Data(contentsOf: tracked)
+
+        let ready = fixture.git.root.appendingPathComponent("verification-ready")
+        let gate = fixture.git.root.appendingPathComponent("verification-release")
+        let command = VerificationFixture.shellWaitForFile + #"touch "$1"; wait_for_file "$2""#
+        let plan = try fixture.plan(["/bin/sh", "-c", command, "verification", ready.path, gate.path])
+        let cancellation = VerificationCancellation()
+        let running = Task { try await fixture.runner.run(plan, cancellation: cancellation) }
+        defer { cancellation.cancel() }
+        try #require(await fixture.awaitFile(ready))
+
+        let occupied = WorkspaceError("Verification, a branch change, or worktree removal is already using this checkout.")
+        if launch {
+            await #expect(throws: occupied) {
+                try await manager.start(task: fixture.context.task, program: .shell, plan: .branch(change), size: size)
+            }
+        } else {
+            await #expect(throws: occupied) { try await manager.switchBranch(change) }
+        }
+        #expect(try fixture.git.git("symbolic-ref", "--short", "HEAD") == current.name)
+        #expect(try fixture.git.git("rev-parse", "HEAD") == current.tip)
+        #expect(try fixture.git.git("show-ref") == beforeRefs)
+        #expect(try fixture.git.git("ls-files", "--stage") == beforeIndex)
+        #expect(try Data(contentsOf: tracked) == beforeContents)
+        #expect(!FileManager.default.fileExists(atPath: attemptedLaunch.path))
+
+        try Data().write(to: gate)
+        #expect(try await running.value.invocations.first?.exitCode == 0)
+        if launch {
+            // The tmux stand-in exits after recording that Start reached the launcher.
+            await #expect(throws: WorkspaceError.self) {
+                try await manager.start(task: fixture.context.task, program: .shell, plan: .branch(change), size: size)
+            }
+            #expect(FileManager.default.fileExists(atPath: attemptedLaunch.path))
+            #expect(try fixture.git.git("rev-parse", "main") == main.tip)
+        } else {
+            try await manager.switchBranch(change)
+        }
+        #expect(try fixture.git.git("symbolic-ref", "--short", "HEAD") == change.branch)
+        #expect(try fixture.git.git("rev-parse", "HEAD") == upstream)
+        #expect(try fixture.git.git("rev-parse", "origin/main") == upstream)
+        #expect(try Data(contentsOf: tracked) == Data("upstream\n".utf8))
+    }
+
+    @Test func branchFetchBlocksVerificationOnlyInTheChangingCheckout() async throws {
+        let fixture = try VerificationFixture()
+        let origin = fixture.git.root.appendingPathComponent("origin")
+        try FileManager.default.copyItem(at: fixture.git.repository, to: origin)
+        try fixture.git.git("remote", "add", "origin", origin.path)
+        try fixture.git.git("commit", "--allow-empty", "-qm", "upstream", at: origin)
+        let upstream = try fixture.git.git("rev-parse", "main", at: origin)
+        let ready = fixture.git.root.appendingPathComponent("fetch-ready")
+        let gate = fixture.git.root.appendingPathComponent("fetch-release")
+        let git = fixture.git.root.appendingPathComponent("gated-git")
+        try fixture.git.script(git, VerificationFixture.shellWaitForFile + """
+            for arg in "$@"; do
+                if [ "$arg" = fetch ]; then
+                    touch '\(ready.path)'
+                    wait_for_file '\(gate.path)' || exit 1
+                    break
+                fi
+            done
+            exec /usr/bin/git "$@"
+            """)
+        let manager = SessionManager(environment: fixture.git.environment, store: fixture.store,
+            git: GitClient(executable: git))
+        let repo = try #require(fixture.context.checkout?.repository)
+        let preview = try await manager.preview(task: .investigate, at: fixture.git.repository)
+        let base = try #require(preview.bases.first { $0.name == "main" })
+        let catalog = try await manager.create(preview, from: base)
+        let tree = try #require(catalog.workspace(for: preview.task))
+        let sibling = ReviewContext(task: preview.task, repository: repo, managed: tree)
+        let otherPlan = try fixture.plan(["/bin/sh", "-c", "exit 0"], context: sibling)
+        let plan = try fixture.plan(["/bin/sh", "-c", "exit 0"])
+        let snapshot = try manager.snapshot(repo)
+        let change = try snapshot.change(to: try #require(snapshot.main), latest: true)
+        let switching = Task { try await manager.switchBranch(change) }
+        defer { try? Data().write(to: gate) }
+        try #require(await fixture.awaitFile(ready))
+
+        let occupied = WorkspaceError("Verification, a branch change, or worktree removal is already using this checkout.")
+        await #expect(throws: occupied) {
+            try await fixture.runner.run(plan, cancellation: VerificationCancellation())
+        }
+        let other = try await fixture.runner.run(otherPlan, cancellation: VerificationCancellation())
+        #expect(other.invocations.first?.exitCode == 0)
+
+        try Data().write(to: gate)
+        try await switching.value
+        #expect(try fixture.git.git("rev-parse", "HEAD") == upstream)
+        let later = try await fixture.runner.run(fixture.plan(["/bin/sh", "-c", "exit 0"]), cancellation: VerificationCancellation())
+        #expect(later.invocations.first?.exitCode == 0)
+    }
+
     @Test func managedRemovalAndQuietCheckHoldTheSameExclusiveCheckoutReservation() async throws {
         let fixture = try VerificationFixture()
         let manager = SessionManager(environment: fixture.git.environment, store: fixture.store)
@@ -369,7 +489,8 @@ struct VerificationTests {
         try #require(await fixture.awaitFile(ready))
         let status = try await manager.inspect(tree)
         #expect(status.removalBlock == nil)
-        await #expect(throws: WorkspaceError("Verification or worktree removal is already using this checkout.")) {
+        let occupied = WorkspaceError("Verification, a branch change, or worktree removal is already using this checkout.")
+        await #expect(throws: occupied) {
             try await manager.remove(status)
         }
         #expect(FileManager.default.fileExists(atPath: tree.path))
@@ -388,7 +509,7 @@ struct VerificationTests {
         defer { release.signal() }
         try #require(await fixture.awaitFile(removalReady))
         let fresh = try fixture.plan(["/bin/true"], context: context)
-        await #expect(throws: WorkspaceError("Verification or worktree removal is already using this checkout.")) {
+        await #expect(throws: occupied) {
             try await fixture.runner.run(fresh, cancellation: VerificationCancellation())
         }
         release.signal()

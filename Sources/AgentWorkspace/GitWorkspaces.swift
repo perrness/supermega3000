@@ -120,6 +120,12 @@ extension SessionManager {
     // Called under the workspace lock, either explicitly or as part of Start after tool preflight.
     func prepare(_ change: BranchChange) throws -> LocalBranch {
         let repo = change.repository
+        return try CheckoutReservation.withExclusiveAccess(repo.path, identity: repo.directory) {
+            try prepare(change, in: repo)
+        }
+    }
+
+    private func prepare(_ change: BranchChange, in repo: LocalRepository) throws -> LocalBranch {
         let initial = try snapshot(repo)
         guard try initial.change(to: change.base, latest: change.fetchOrigin != nil, newName: change.newName) == change
         else { throw WorkspaceError.changed }
