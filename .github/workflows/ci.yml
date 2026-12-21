@@ -25,3 +25,6 @@ jobs:
       - uses: ./.github/actions/setup-swift
       - name: Verify
         run: make verify
+      - name: Validate universal release package
+        if: github.event_name == 'pull_request'
+        run: make release VERSION=0.1.0
