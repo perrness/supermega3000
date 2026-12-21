@@ -317,11 +317,13 @@ private struct ProjectAuditImportSheet: View {
             Text("Or paste the report JSON")
             TextEditor(text: $json).font(.body.monospaced()).accessibilityLabel("Project Audit JSON")
                 .frame(height: 260).border(.quaternary).focused($jsonFocused).disabled(importing || picking)
-            if !current {
-                Text("The active audit changed. Close this window and open Import JSON for the current audit.")
-                    .foregroundStyle(.red)
-            } else if let error {
-                Text(verbatim: error).foregroundStyle(.red).textSelection(.enabled)
+            if presented?.id == target.id {
+                if !current {
+                    Text("The active audit changed. Close this window and open Import JSON for the current audit.")
+                        .foregroundStyle(.red)
+                } else if let error {
+                    Text(verbatim: error).foregroundStyle(.red).textSelection(.enabled)
+                }
             }
             HStack {
                 Spacer()
