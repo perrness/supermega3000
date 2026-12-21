@@ -396,6 +396,173 @@ struct ProjectHealthTests {
         #expect(controller.request?.id == proposed.id && controller.result == nil)
     }
 
+    @Test(arguments: [false, true])
+    func restoresIndependentSessionHealth(usingDifferentCheckout: Bool) async throws {
+        let fixture = try AuditFixture()
+        let firstScope = ProjectHealthSessions.Scope.session(UUID())
+        let secondScope = ProjectHealthSessions.Scope.session(UUID())
+        let otherCheckout = usingDifferentCheckout ? try fixture.clone("Second session") : fixture.checkout
+        let sessions = ProjectHealthSessions(git: fixture.git)
+
+        sessions.select(firstScope, checkout: fixture.checkout)
+        let first = try #require(sessions.active)
+        first.isOpen = true
+        let firstRequest = try #require(await first.controller.prepareActive(".", current: { true }))
+        #expect(await first.controller.importReport(try fixture.response(firstRequest), current: { true }))
+        let finding = try #require(first.controller.result?.report.findings.first)
+        first.controller.improvements.include(finding, from: firstRequest)
+
+        // Discovery can temporarily leave a selected session unresolved.
+        sessions.select(nil, checkout: otherCheckout)
+        #expect(sessions.active == nil)
+        sessions.select(secondScope, checkout: otherCheckout)
+        let second = try #require(sessions.active)
+        #expect(!second.isOpen)
+        #expect(second.controller.result == nil)
+        #expect(second.controller.improvements.items.isEmpty)
+        let secondRequest = try #require(await second.controller.prepareActive(".", current: { true }))
+        #expect(await second.controller.importReport(try fixture.response(secondRequest), current: { true }))
+        second.controller.setCadence(.weekly, current: { true })
+
+        sessions.select(.launch, checkout: fixture.checkout)
+        let launch = try #require(sessions.active)
+        #expect(!launch.isOpen)
+        #expect(launch.controller.request == nil)
+
+        sessions.select(firstScope, checkout: fixture.checkout)
+        #expect(sessions.active === first)
+        #expect(sessions.active?.isOpen == true)
+        #expect(sessions.active?.controller.request?.id == firstRequest.id)
+        #expect(sessions.active?.controller.result?.report.findings.first == finding)
+        #expect(sessions.active?.controller.improvements.items.map(\.id) == [finding.id])
+        if !usingDifferentCheckout { #expect(first.controller.history.cadence == .weekly) }
+
+        sessions.select(secondScope, checkout: otherCheckout)
+        #expect(sessions.active === second)
+        #expect(sessions.active?.isOpen == false)
+        #expect(sessions.active?.controller.request?.id == secondRequest.id)
+        #expect(sessions.active?.controller.result != nil)
+    }
+
+    @Test func invalidatesInFlightHealthImportWhenReturningToSession() async throws {
+        let fixture = try AuditFixture()
+        let scope = ProjectHealthSessions.Scope.session(UUID())
+        let sessions = ProjectHealthSessions(git: fixture.git)
+        sessions.select(scope, checkout: fixture.checkout)
+        let entry = try #require(sessions.active)
+        let request = try #require(await entry.controller.prepareActive(".", current: { true }))
+        let bytes = try fixture.response(request)
+        let activation = sessions.activation
+        let importing = Task {
+            await entry.controller.importReport(bytes, current: { sessions.activation == activation })
+        }
+        for _ in 0..<1_000 {
+            if entry.controller.busy { break }
+            await Task.yield()
+        }
+        #expect(entry.controller.busy)
+        sessions.select(.session(UUID()), checkout: fixture.checkout)
+        sessions.select(scope, checkout: fixture.checkout)
+
+        #expect(sessions.active === entry)
+        #expect(!entry.controller.busy)
+        #expect(await importing.value == false)
+        #expect(entry.controller.result == nil)
+        #expect(entry.controller.comparison == nil)
+        #expect(await entry.controller.importReport(bytes, current: { true }))
+    }
+
+    @Test func clearsCachedComparisonAcrossWorktreesOnlyInTheSameRepository() async throws {
+        let fixture = try AuditFixture()
+        let worktree = try await fixture.gitFixture.create(.change)
+        let worktreeCheckout = try #require(ReviewContext(task: worktree.task,
+            repository: worktree.repository, managed: worktree).checkout)
+        let clone = try fixture.clone("Unrelated repository")
+        let sessions = ProjectHealthSessions(git: fixture.git)
+
+        sessions.select(.launch, checkout: fixture.checkout)
+        let main = try #require(sessions.active).controller
+        let mainRequest = try #require(await main.prepareActive(".", current: { true }))
+        #expect(await main.importReport(try fixture.response(mainRequest), current: { true }))
+        #expect(main.comparison != nil)
+
+        sessions.select(.session(UUID()), checkout: clone)
+        let unrelated = try #require(sessions.active).controller
+        let unrelatedRequest = try #require(await unrelated.prepareActive(".", current: { true }))
+        #expect(await unrelated.importReport(try fixture.response(unrelatedRequest), current: { true }))
+        #expect(unrelated.comparison != nil)
+
+        sessions.select(.session(UUID()), checkout: worktreeCheckout)
+        let clearing = try #require(sessions.active).controller
+        clearing.clearHistory(current: { false })
+        #expect(main.comparison != nil)
+        clearing.clearHistory(current: { true })
+
+        sessions.select(.launch, checkout: fixture.checkout)
+        #expect(sessions.active?.controller === main)
+        #expect(main.request?.id == mainRequest.id)
+        #expect(main.result != nil)
+        #expect(main.comparison == nil)
+        #expect(main.history.importedRequests.isEmpty)
+        #expect(unrelated.comparison != nil)
+        #expect(!unrelated.history.importedRequests.isEmpty)
+    }
+
+    @Test func retainsUnresolvedSessionsAndDropsConfirmedExits() throws {
+        let fixture = try AuditFixture()
+        let id = UUID()
+        let sessions = ProjectHealthSessions(git: fixture.git)
+        sessions.select(.launch, checkout: fixture.checkout)
+        let launch = try #require(sessions.active)
+        sessions.select(.session(id), checkout: fixture.checkout)
+        let original = try #require(sessions.active)
+        original.isOpen = true
+
+        sessions.select(nil, checkout: nil)
+        sessions.retainSessions([id])
+        sessions.select(.session(id), checkout: fixture.checkout)
+        #expect(sessions.active === original)
+        #expect(sessions.active?.isOpen == true)
+
+        sessions.retainSessions([])
+        #expect(sessions.active == nil)
+        sessions.select(.session(id), checkout: fixture.checkout)
+        #expect(sessions.active !== original)
+        sessions.select(.launch, checkout: fixture.checkout)
+        #expect(sessions.active === launch)
+    }
+
+    @Test func transfersPreparedLaunchAuditOnceWhileAnotherSessionIsFocused() async throws {
+        let fixture = try AuditFixture()
+        let clone = try fixture.clone("Different checkout")
+        let sessions = ProjectHealthSessions(git: fixture.git)
+        sessions.select(.launch, checkout: fixture.checkout)
+        let launch = try #require(sessions.active)
+        launch.isOpen = true
+        let request = try #require(await launch.controller.prepareActive(".", current: { true }))
+
+        let otherID = UUID()
+        sessions.transferLaunch(to: otherID, checkout: clone)
+        sessions.select(.session(otherID), checkout: clone)
+        let focused = try #require(sessions.active)
+        #expect(focused.controller.request == nil)
+        let activation = sessions.activation
+
+        let newID = UUID()
+        sessions.transferLaunch(to: newID, checkout: fixture.checkout)
+        #expect(sessions.active === focused)
+        #expect(sessions.activation == activation)
+
+        sessions.select(.session(newID), checkout: fixture.checkout)
+        #expect(sessions.active === launch)
+        #expect(sessions.active?.controller.request?.id == request.id)
+        #expect(sessions.active?.isOpen == true)
+
+        sessions.select(.launch, checkout: fixture.checkout)
+        #expect(sessions.active !== launch)
+        #expect(sessions.active?.controller.request == nil)
+    }
+
     @Test func rejectsOldAndLateResponsesAcrossClones() async throws {
         let fixture = try AuditFixture()
         let first = try fixture.clone("clone one")

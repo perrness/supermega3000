@@ -9,7 +9,18 @@ struct WorkspaceView: View {
         case session(UUID)
     }
     private enum Inspector {
-        case library, pullRequests, projectHealth, verification
+        case library, pullRequests, projectHealth, verification, healthVerification
+
+        var belongsToHealth: Bool { self == .projectHealth || self == .healthVerification }
+    }
+    private struct HealthContext: Equatable {
+        let scope: ProjectHealthSessions.Scope?
+        let connection: UUID
+        let review: ReviewContext
+    }
+    private struct HealthUpdate: Equatable {
+        let context: HealthContext
+        let start: TerminalController.SessionStart?
     }
     private struct PullRequestContext: Equatable {
         let active: Bool
@@ -144,9 +155,9 @@ struct WorkspaceView: View {
     @ViewState private var keyboardSheet: KeyboardSheet?
     @ViewState private var queuedCommand: WorkspaceCommandEntry?
     @ViewState private var skillLaunch: SkillLaunch?
-    @ViewState private var projectHealth = ProjectHealthController()
+    @ViewState private var healthSessions = ProjectHealthSessions()
+    @ViewState private var appliedHealthContext: HealthContext?
     @ViewState private var featureRecheck: ProjectHealthJourney?
-    @ViewState private var fromHealthVerification = false
     @ViewState private var auditPrompt: AuditPrompt?
     @ViewState private var pendingAuditPrompt: (AuditPrompt, String)?
     @ViewState private var auditPromptID: UUID?
@@ -157,7 +168,19 @@ struct WorkspaceView: View {
     @ViewState private var repositoryPick: RepositoryPick?
     @ViewState private var showIssue = false
     @ViewState private var toolbarWidth = ToolbarWidth.regular
-    @ViewState private var inspector: Inspector?
+    @ViewState private var shownInspector: Inspector?
+
+    private var inspector: Inspector? {
+        get { shownInspector }
+        nonmutating set {
+            if shownInspector?.belongsToHealth == true, newValue?.belongsToHealth != true {
+                healthEntry?.isOpen = false
+                if healthEntry != nil { healthSessions.invalidate() }
+                clearHealthRoute()
+            }
+            shownInspector = newValue
+        }
+    }
     @ViewState private var libraryFocusTarget: Selection?
     @ViewState private var librarySelections: [Selection: LibrarySelection] = [:]
     @ViewState private var reviewing = false
@@ -287,16 +310,17 @@ struct WorkspaceView: View {
                     }
                 }
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    if reminderCheckout != nil && projectHealth.reminderDue && inspector != .projectHealth {
+                    if let activation = reminderActivation, let projectHealth,
+                        projectHealth.reminderDue && inspector != .projectHealth
+                    {
                         HStack {
                             Label("Project recheck due", systemImage: "bell")
                             Spacer()
                             Button("Open Project Health") {
-                                reviewing = false
-                                inspector = .projectHealth
+                                if reminderActivation == activation { openProjectHealth() }
                             }
                             Button("Snooze 1 Day") {
-                                projectHealth.snooze { projectHealth.checkout == terminal.reviewContext.checkout }
+                                projectHealth.snooze { reminderActivation == activation }
                             }
                         }.font(.caption).padding(8).background(.regularMaterial)
                     }
@@ -307,20 +331,32 @@ struct WorkspaceView: View {
                         PullRequestsInspector(controller: pullRequests, session: terminal.selected)
                     }
                 } else if inspector == .projectHealth {
-                    projectHealthInspector
-                } else if inspector == .verification {
+                    if let projectHealth, let activation = healthActivation {
+                        projectHealthInspector(projectHealth, activation: activation).id(activation)
+                    }
+                } else if let inspector, inspector == .verification
+                    || (inspector == .healthVerification && healthActivation != nil)
+                {
                     let context = terminal.reviewContext
                     let connection = terminal.connectionID
-                    VerificationView(controller: verification, context: context, current: {
+                    let fromHealth = inspector == .healthVerification
+                    let activation = healthActivation
+                    let current: @MainActor @Sendable () -> Bool = {
                         terminal.reviewContext == context && terminal.connectionID == connection
-                            && inspector == .verification && !reviewing
-                    }, chat: terminal.skillChat, pullRequests: pullRequests,
+                            && self.inspector == inspector && !reviewing
+                            && (!fromHealth || (activation != nil && healthActivation == activation))
+                    }
+                    VerificationView(controller: verification, context: context, current: current,
+                        chat: terminal.skillChat, pullRequests: pullRequests,
                         agent: terminal.selected.map { terminal.paneActivity($0).reading }, close: {
-                            inspector = fromHealthVerification ? .projectHealth : nil
-                        }, healthRecheck: fromHealthVerification, healthJourney: featureRecheck)
+                            guard current() else { return }
+                            featureRecheck = nil
+                            self.inspector = fromHealth ? .projectHealth : nil
+                        }, healthRecheck: fromHealth, healthJourney: fromHealth ? featureRecheck : nil)
                     .id(connection)
                     .id(context)
-                } else {
+                    .id(fromHealth ? activation : nil)
+                } else if inspector == .library {
                     libraryInspector(context)
                 }
             }
@@ -386,20 +422,31 @@ struct WorkspaceView: View {
         }
         .task(id: terminal.selected?.id) { await pullRequests.selectSession(terminal.selected?.id) }
         .task(id: pullRequestContext) { await trackPullRequestCheckout(pullRequestContext) }
-        .onChange(of: terminal.reviewContext.checkout, initial: true) { _, checkout in
-            projectHealth.select(checkout)
-            featureRecheck = nil
-            fromHealthVerification = false
-            auditPrompt = nil
-            auditPromptID = nil
+        .onChange(of: HealthUpdate(context: healthContext, start: terminal.lastSessionStart), initial: true) { old, update in
+            if let start = update.start, start != old.start {
+                healthSessions.transferLaunch(to: start.id, checkout: start.checkout)
+            }
+            let context = update.context
+            guard appliedHealthContext != context else { return }
+            clearHealthRoute()
+            healthSessions.select(context.scope, checkout: context.review.checkout)
+            appliedHealthContext = context
+            if healthSessions.active?.isOpen == true {
+                shownInspector = .projectHealth
+            } else if shownInspector?.belongsToHealth == true {
+                shownInspector = nil
+            }
         }
-        .task(id: projectHealthMonitorCheckout) {
-            guard let checkout = projectHealthMonitorCheckout else { return }
-            await projectHealth.monitor { projectHealthMonitorCheckout == checkout }
+        .onChange(of: terminal.retainedSessionIDs) { _, ids in
+            healthSessions.retainSessions(ids)
         }
-        .task(id: reminderCheckout) {
-            guard let checkout = reminderCheckout else { return }
-            await projectHealth.monitorReminders { reminderCheckout == checkout }
+        .task(id: projectHealthMonitorActivation) { [activation = projectHealthMonitorActivation] in
+            guard let activation, projectHealthMonitorActivation == activation, let projectHealth else { return }
+            await projectHealth.monitor { projectHealthMonitorActivation == activation }
+        }
+        .task(id: reminderActivation) { [activation = reminderActivation] in
+            guard let activation, reminderActivation == activation, let projectHealth else { return }
+            await projectHealth.monitorReminders { reminderActivation == activation }
         }
         .task { await workflows.refreshTasks() }
         .onChange(of: observeAgentCommands, initial: true) { _, enabled in
@@ -489,6 +536,7 @@ struct WorkspaceView: View {
                 },
                 editorLabel: "Additional instructions", compose: preview.compose, allowsCopy: !preview.writes,
                 showsComposedPrompt: true, insert: { text in
+                    guard auditPreviewCurrent(preview) else { return }
                     pendingAuditPrompt = (preview, text)
                     auditPrompt = nil
                 }, copy: { text in
@@ -515,54 +563,89 @@ struct WorkspaceView: View {
         }
     }
 
-    private var projectHealthMonitorCheckout: ReviewCheckout? {
-        inspector == .projectHealth && !reviewing && scenePhase == .active ? terminal.reviewContext.checkout : nil
+    private var healthContext: HealthContext {
+        let review = terminal.reviewContext
+        let scope: ProjectHealthSessions.Scope?
+        if let id = terminal.selectedID {
+            scope = review.sessionID == id && review.checkout != nil ? .session(id) : nil
+        } else {
+            scope = .launch
+        }
+        return HealthContext(scope: scope, connection: terminal.connectionID, review: review)
     }
 
-    private var reminderCheckout: ReviewCheckout? {
-        let checkout = terminal.reviewContext.checkout
-        return scenePhase == .active && acceptsInput && projectHealth.checkout == checkout ? checkout : nil
+    private var healthEntry: ProjectHealthSessions.Entry? {
+        appliedHealthContext == healthContext ? healthSessions.active : nil
     }
 
-    private var projectHealthInspector: some View {
+    private var projectHealth: ProjectHealthController? { healthEntry?.controller }
+    private var healthActivation: UUID? { healthEntry.map { _ in healthSessions.activation } }
+
+    private var projectHealthMonitorActivation: UUID? {
+        inspector == .projectHealth && !reviewing && scenePhase == .active && projectHealth?.checkout != nil
+            ? healthActivation : nil
+    }
+
+    private var reminderActivation: UUID? {
+        scenePhase == .active && acceptsInput && projectHealth?.checkout != nil ? healthActivation : nil
+    }
+
+    private func clearHealthRoute() {
+        pendingAuditPrompt = nil
+        auditPromptID = nil
+        auditPrompt = nil
+        featureRecheck = nil
+        healthReviewContext = nil
+    }
+
+    private func openProjectHealth() {
+        guard let healthEntry, healthEntry.controller.checkout != nil else { return }
+        reviewing = false
+        healthEntry.isOpen = true
+        featureRecheck = nil
+        inspector = .projectHealth
+    }
+
+    private func closeProjectHealth() {
+        inspector = nil
+    }
+
+    private func projectHealthInspector(_ projectHealth: ProjectHealthController, activation: UUID) -> some View {
         let context = terminal.reviewContext
         let checkout = context.checkout
-        let active = { terminal.reviewContext == context && inspector == .projectHealth && !reviewing }
+        let active = { healthActivation == activation && inspector == .projectHealth && !reviewing }
         let history = checkout.map { checkout in
             ProjectHealthHistoryView(controller: projectHealth, checkout: checkout, current: active,
                 observedRun: verification.completed[context], runCurrent: { verification.completed[context]?.id == $0 },
                 recheck: { request, finding in
+                    guard active() else { return }
                     let candidates = projectHealth.history.scope(request, version: 1, now: .distantPast).findings
                         .filter { $0.resolution == nil }.prefix(12).map(\.id)
                     showAuditPrompt(request, finding: nil, historicalFinding: finding, resolutionCandidates: candidates)
                 },
-                handoff: { showAuditPrompt($0, finding: nil, handoff: $1) }, feature: {
+                handoff: { if active() { showAuditPrompt($0, finding: nil, handoff: $1) } }, feature: {
                     guard active() else { return }
                     featureRecheck = $0
-                    fromHealthVerification = true
-                    inspector = .verification
+                    inspector = .healthVerification
                 })
         }
         return ProjectHealthInspector(controller: projectHealth, checkout: checkout,
             isCurrent: active,
-            prompt: { showAuditPrompt($0, finding: $1) },
-            improve: showImprovementPrompt,
-            reaudit: { showAuditPrompt($0, finding: nil, focusedFinding: $1) },
+            prompt: { if active() { showAuditPrompt($0, finding: $1) } },
+            improve: { if active() { showImprovementPrompt($0, endpoint: $1) } },
+            reaudit: { if active() { showAuditPrompt($0, finding: nil, focusedFinding: $1) } },
             history: history,
             openProfile: {
+                guard active() else { return }
                 if let context = selection.wrappedValue {
                     librarySelections[context]?.showingCheatSheet = false
                     librarySelections[context]?.backToResults()
                 }
                 inspector = .library
             },
-            review: { toggleReview(fromHealth: true) },
+            review: { if active() { toggleReview(fromHealth: true) } },
             pendingGitChange: healthGitChangePending,
-            close: {
-                inspector = nil
-                auditPrompt = nil
-                auditPromptID = nil
-            })
+            close: { if active() { closeProjectHealth() } })
     }
 
     private var healthGitChangePending: Bool {
@@ -570,7 +653,7 @@ struct WorkspaceView: View {
     }
 
     private func auditPreviewCurrent(_ preview: AuditPrompt) -> Bool {
-        guard inspector == .projectHealth && !reviewing && auditPromptID == preview.id
+        guard let projectHealth, inspector == .projectHealth && !reviewing && auditPromptID == preview.id
             && ((preview.finding == nil && preview.improvement == nil) || projectHealth.request?.id == preview.request.id)
             && terminal.reviewContext.checkout.map(LibraryCheckout.init) == LibraryCheckout(preview.request.checkout.checkout)
             && preview.launch.handoff.isCurrent()
@@ -587,14 +670,12 @@ struct WorkspaceView: View {
     }
 
     private func showImprovementPrompt(_ item: ProjectImprovement, endpoint: ProjectImprovement.Endpoint) {
-        let context = terminal.reviewContext
-        let connection = terminal.connectionID
+        guard let projectHealth, let activation = healthActivation else { return }
         let current = {
-            terminal.reviewContext == context && terminal.connectionID == connection
-                && inspector == .projectHealth && !reviewing && !healthGitChangePending
+            healthActivation == activation && inspector == .projectHealth && !reviewing && !healthGitChangePending
         }
         Task {
-            guard await projectHealth.checkImprovement(item, endpoint: endpoint, current: current) else { return }
+            guard await projectHealth.checkImprovement(item, endpoint: endpoint, current: current), current() else { return }
             showAuditPrompt(item.request, finding: nil, improvement: item, endpoint: endpoint)
         }
     }
@@ -605,13 +686,14 @@ struct WorkspaceView: View {
         handoff: ProjectHealthHandoff? = nil, resolutionCandidates: [String] = [])
     {
         let context = terminal.reviewContext
-        guard let checkout = context.checkout, LibraryCheckout(checkout) == LibraryCheckout(request.checkout.checkout) else { return }
-        let connection = terminal.connectionID
+        guard let activation = healthActivation, let checkout = context.checkout,
+            LibraryCheckout(checkout) == LibraryCheckout(request.checkout.checkout)
+        else { return }
         let libraryCheckout = LibraryCheckout(checkout)
         let requiresSelectedWorkspace = improvement != nil || focusedFinding != nil || historicalFinding != nil || handoff != nil
         let launch = SkillLaunch(checkout: libraryCheckout, issue: nil, taskTitle: checkout.name,
             handoff: GuardedPromptHandoff(chat: terminal.skillChat) {
-                terminal.connectionID == connection && terminal.reviewContext == context
+                healthActivation == activation
                     && (!requiresSelectedWorkspace || !healthGitChangePending)
             })
         let preview = AuditPrompt(request: request, finding: finding, launch: launch,
@@ -636,6 +718,7 @@ struct WorkspaceView: View {
     }
 
     private func checkAuditPrompt(_ preview: AuditPrompt, current: () -> Bool) async -> Bool {
+        guard let projectHealth else { return false }
         if let item = preview.improvement, let endpoint = preview.endpoint {
             return await projectHealth.checkImprovement(item, endpoint: endpoint, current: current)
         }
@@ -645,7 +728,7 @@ struct WorkspaceView: View {
 
     private func activateAuditPrompt(_ preview: AuditPrompt) {
         if preview.activatesAudit {
-            projectHealth.activate(preview.request, focusedOn: preview.focusedID)
+            projectHealth?.activate(preview.request, focusedOn: preview.focusedID)
         }
     }
 
@@ -671,8 +754,8 @@ struct WorkspaceView: View {
             guard auditPreviewCurrent(preview) else { return }
             if added {
                 activateAuditPrompt(preview)
-            } else {
-                projectHealth.message = projectHealth.message ?? "The prompt could not be inserted. Check the terminal and prepare it again."
+            } else if let projectHealth, projectHealth.message == nil {
+                projectHealth.message = "The prompt could not be inserted. Check the terminal and prepare it again."
             }
         }
     }
@@ -1207,6 +1290,7 @@ struct WorkspaceView: View {
                 .labelStyle(.titleAndIcon)
         } else {
             if terminal.isSplit {
+                let compactPicker = toolbarWidth == .narrow || (toolbarWidth == .regular && showsResume)
                 let count = Binding(get: { terminal.isSplit ? terminal.panes.count : 1 }, set: {
                     if $0 == 1 {
                         if terminal.isSplit { terminal.toggleSplit() }
@@ -1221,8 +1305,8 @@ struct WorkspaceView: View {
                     }
                 }
                 .labelsHidden().pickerStyle(.segmented)
-                .controlSize(toolbarWidth == .narrow ? .small : .regular)
-                .frame(width: toolbarWidth == .narrow ? 152 : 192)
+                .controlSize(compactPicker ? .small : .regular)
+                .frame(width: compactPicker ? 144 : 192)
                 .help("Show a single terminal (⌘D) or choose the number of panes")
                 .disabled(terminal.operation != nil)
             } else {
@@ -1246,6 +1330,15 @@ struct WorkspaceView: View {
             .help("View your GitHub pull requests")
             .accessibilityLabel("Pull Requests")
             .accessibilityValue(inspector == .pullRequests ? "Shown" : "Hidden")
+            Button("Health", systemImage: "heart.text.square") {
+                if inspector == .projectHealth { closeProjectHealth() }
+                else { openProjectHealth() }
+            }
+            .labelStyle(toolbarLabel)
+            .help(inspector == .projectHealth ? "Hide Project Health" : "Show Project Health")
+            .accessibilityLabel("Project Health")
+            .accessibilityValue(inspector == .projectHealth ? "Shown" : "Hidden")
+            .disabled(inspector != .projectHealth && projectHealth?.checkout == nil)
             Button("Review", systemImage: "doc.text.magnifyingglass") { toggleReview() }
                 .labelStyle(toolbarLabel).help("Review uncommitted work (⇧⌘R)")
         }
@@ -1542,7 +1635,9 @@ extension WorkspaceView {
             return .command(command)
         case .runSkill:
             return skillInserting ? nil : .command(command)
-        case .analyzeProject, .verification:
+        case .analyzeProject:
+            return projectHealth?.checkout == nil ? nil : .command(command)
+        case .verification:
             return terminal.reviewContext.checkout == nil ? nil : .command(command)
         case .reviewPanel:
             return reviewing && session != nil ? .paneAction(command, paneID) : nil
@@ -1644,12 +1739,9 @@ extension WorkspaceView {
         case .command(.verification):
             reviewing = false
             featureRecheck = nil
-            fromHealthVerification = false
             inspector = .verification
         case .command(.analyzeProject):
-            reviewing = false
-            projectHealth.select(terminal.reviewContext.checkout)
-            inspector = .projectHealth
+            openProjectHealth()
         case .command:
             break
         case .repositorySession(let task):

@@ -14,6 +14,10 @@ final class TerminalController {
         let plan: LaunchPlan
         let workflowStep: WorkflowStep?
     }
+    struct SessionStart: Equatable {
+        let id: UUID
+        let checkout: ReviewCheckout
+    }
     enum Operation: String {
         case choosing = "Opening repository"
         case fetching = "Fetching origin"
@@ -47,6 +51,8 @@ final class TerminalController {
     var latestFromOrigin = false
     private(set) var task: WorkspaceTask = .explore
     private(set) var sessions: [WorkspaceSession] = []
+    private var undiscoveredSessionIDs: Set<UUID> = []
+    private(set) var lastSessionStart: SessionStart?
     private(set) var sessionBranches: [UUID: String] = [:]
     @ObservationIgnored private var branchRead: Task<Void, Never>?
     @ObservationIgnored private var inventoryDate: ContinuousClock.Instant?
@@ -415,6 +421,7 @@ final class TerminalController {
             for id in Array(specialistGaps.keys) where !keep.contains(id) {
                 discardSpecialists(for: id)
             }
+            undiscoveredSessionIDs = unknown
             sessions = live
             refreshSessionBranches()
         } catch {
@@ -455,6 +462,10 @@ final class TerminalController {
         guard request > acceptedInventoryRequests[sessionID, default: 0] else { return }
         acceptedInventoryRequests[sessionID] = request
         inventories[sessionID] = inventory
+    }
+
+    var retainedSessionIDs: Set<UUID> {
+        undiscoveredSessionIDs.union(sessions.map(\.id))
     }
 
     var observedSessions: [UUID] {
@@ -1165,6 +1176,7 @@ final class TerminalController {
     }
 
     private func remove(_ session: WorkspaceSession) {
+        undiscoveredSessionIDs.remove(session.id)
         sessions.removeAll { $0.id == session.id }
         focusedAt[session.id] = nil
         forgetActivity(session)
@@ -1180,6 +1192,9 @@ final class TerminalController {
         // Layout edits are disabled during the operation, but the user can
         // still respond in a different terminal while a launch is in flight.
         let destination = activeIndex
+        let sourceConnection = connectionID
+        let launchCheckout = selectedID == nil ? reviewContext.checkout : nil
+        lastSessionStart = nil
         refreshID = nil
         errorMessage = nil
         do {
@@ -1200,7 +1215,15 @@ final class TerminalController {
             }
             sessions.append(live)
             refreshSessionBranches()
-            if panes.indices.contains(destination) { show(live, at: destination) }
+            if panes.indices.contains(destination) {
+                if case .start = action, panes[destination].id == sourceConnection, let launchCheckout,
+                    ReviewContext(task: launchCheckout.task, repository: launchCheckout.repository,
+                        managed: launchCheckout.managed, session: live).checkout == launchCheckout
+                {
+                    lastSessionStart = SessionStart(id: live.id, checkout: launchCheckout)
+                }
+                show(live, at: destination)
+            }
             operation = nil
         } catch {
             if case .start(let request) = action {

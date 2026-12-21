@@ -5,6 +5,7 @@ import Observation
 final class ProjectHealthController {
     let git: ReviewGit
     private let clock: () -> Date
+    private let didClearHistory: (ProjectHealthController) -> Void
     private var historyStore: ProjectHealthHistory { ProjectHealthHistory(workspace: git.store) }
     private(set) var history = ProjectHealthHistory.Record()
     typealias Comparison = (scope: ProjectHealthHistory.Scope, findings: [ProjectHealthHistory.Finding])
@@ -35,9 +36,12 @@ final class ProjectHealthController {
     var message: String?
     var source: ProjectAuditSource?
 
-    init(git: ReviewGit = ReviewGit(), clock: @escaping () -> Date = Date.init) {
+    init(git: ReviewGit = ReviewGit(), clock: @escaping () -> Date = Date.init,
+        didClearHistory: @escaping (ProjectHealthController) -> Void = { _ in })
+    {
         self.git = git
         self.clock = clock
+        self.didClearHistory = didClearHistory
     }
 
     var previousScope: ProjectHealthHistory.Scope? { checkout.flatMap { history.previous(in: $0) } }
@@ -91,10 +95,17 @@ final class ProjectHealthController {
             record.importedRequests = []
             record.lastCheck = nil
         }) {
-            comparison = nil
-            comparisonRequestID = nil
-            importedComparisons = [:]
+            applyClearedHistory(history)
+            didClearHistory(self)
         }
+    }
+
+    fileprivate func applyClearedHistory(_ record: ProjectHealthHistory.Record) {
+        history = record
+        reminderDue = record.reminderPending
+        comparison = nil
+        comparisonRequestID = nil
+        importedComparisons = [:]
     }
 
     @discardableResult
@@ -277,13 +288,20 @@ final class ProjectHealthController {
         comparison?.findings[index].checks = retained.checks
     }
 
+    func deactivate() {
+        sequence = UUID()
+        busy = false
+    }
+
     func select(_ checkout: ReviewCheckout?) {
         guard self.checkout != checkout else { return }
         let sameCheckout = self.checkout.map(LibraryCheckout.init) == checkout.map(LibraryCheckout.init)
         self.checkout = checkout
-        sequence = UUID()
-        busy = false
-        if sameCheckout { return }
+        deactivate()
+        if sameCheckout {
+            refreshHistory(offerReminder: false)
+            return
+        }
         request = nil
         result = nil
         dismissed = [:]
@@ -512,6 +530,79 @@ final class ProjectHealthController {
             return .stale
         } catch {
             return .unverified
+        }
+    }
+}
+
+@MainActor @Observable
+final class ProjectHealthSessions {
+    enum Scope: Hashable {
+        case launch
+        case session(UUID)
+    }
+
+    @Observable final class Entry {
+        let controller: ProjectHealthController
+        var isOpen = false
+
+        init(controller: ProjectHealthController) {
+            self.controller = controller
+        }
+    }
+
+    private let git: ReviewGit
+    private var entries: [Scope: Entry] = [:]
+    private(set) var active: Entry?
+    private(set) var activation = UUID()
+
+    init(git: ReviewGit = ReviewGit()) { self.git = git }
+
+    func invalidate() {
+        active?.controller.deactivate()
+        activation = UUID()
+    }
+
+    func select(_ scope: Scope?, checkout: ReviewCheckout?) {
+        invalidate()
+        guard let scope else {
+            active = nil
+            return
+        }
+        let entry = entries[scope] ?? Entry(controller: ProjectHealthController(git: git, didClearHistory: { [weak self] source in
+            self?.applyClearedHistory(from: source)
+        }))
+        entries[scope] = entry
+        if entry.controller.checkout == checkout {
+            entry.controller.refreshHistory(offerReminder: false)
+        } else {
+            entry.controller.select(checkout)
+        }
+        active = entry
+    }
+
+    func transferLaunch(to id: UUID, checkout: ReviewCheckout) {
+        guard let launch = entries[.launch], launch.controller.checkout == checkout,
+            entries[.session(id)] == nil
+        else { return }
+        entries[.session(id)] = launch
+        entries[.launch] = nil
+    }
+
+    func retainSessions(_ ids: Set<UUID>) {
+        entries = entries.filter { scope, _ in
+            guard case .session(let id) = scope else { return true }
+            return ids.contains(id)
+        }
+        if let active, !entries.values.contains(where: { $0 === active }) {
+            invalidate()
+            self.active = nil
+        }
+    }
+
+    private func applyClearedHistory(from source: ProjectHealthController) {
+        guard let repository = source.checkout?.repository else { return }
+        for entry in entries.values where entry.controller !== source && entry.controller.checkout?.repository == repository {
+            entry.controller.applyClearedHistory(source.history)
         }
     }
 }

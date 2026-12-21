@@ -8,6 +8,10 @@ reasons are stored privately on this Mac for the verified main repository and
 audit scope. A change to a finding or its cited file contents makes it visible
 again.
 
+Use **Health** beside **PRs** to show or hide Project Health. While the app is
+running, each session keeps its own active audit, imported report, improvement
+checklist and panel visibility, even when sessions share a checkout.
+
 ## Keyboard walkthrough
 
 1. With a repository selected, open the Command Menu with ⌘K, type
