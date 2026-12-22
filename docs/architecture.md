@@ -601,7 +601,20 @@ controls bindings, sizing, colors and scrollback without changing the user's
 default server or config. The pane has a real controlling terminal and job
 control. Neither the renderer nor the app's tmux client owns its lifetime.
 
-`SessionManager` serializes short tmux commands off the main actor.
+`SessionManager` serializes tmux mutations and targeted checks off the main
+actor. Ordinary discovery runs its read-only tmux probes on a queue shared
+by all refreshes of one manager, with two workers. Each command has a
+two-second deadline and a 64 KiB output limit per stream. A timed-out
+session skips the fallback exit probe. Tab changes can use the manager
+while unrelated sockets are being probed. The manager checks the refresh
+generation and socket fingerprints before committing discovery changes.
+Cancellation and commit compete for the same request. A refresh that claims
+commit first can update the stale socket cache and retire hook files.
+A replaced socket is reported as unknown. If a live result's socket keeps
+the same identity but its change time moves when clients attach or detach,
+discovery retries that probe once. Further changes to the same socket or
+to another live socket during the retry cause discovery to discard the
+refresh and preserve the attached clients.
 `TerminalLaunch` is only for **new processes**. It runs `new-session -d`
 at the fitted grid and sets session-local user options in the same command
 sequence. `@agent-workspace-v1` must match the canonical socket label.
@@ -646,7 +659,8 @@ labels in the current user's private `tmux-UID` directory. Check socket type
 and owner, then query tmux with `-N` (no server creation). Only an exact
 live `workspace` with a matching marker and valid metadata is listed.
 Ignore unmarked M1 sessions, malformed records and stale sockets; never
-delete socket files. The cost is one bounded query per candidate. Client
+delete socket files. Discovery makes one bounded query per candidate and
+may make a second, unfiltered query to confirm a hook session's exit. Client
 counts are snapshots of tmux connections, not evidence of agent progress.
 See the [manual M1 attach instructions](../README.md#use-the-same-pane-in-another-terminal).
 

@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-// Serialize short-lived tmux commands off the main actor. Interactive clients belong to the UI.
+// Serialize tmux mutations off the main actor. Interactive clients belong to the UI.
 actor SessionManager {
     private let environment: [String: String]
     private let sockets: URL
@@ -9,18 +9,8 @@ actor SessionManager {
     private var staleSockets: [String: SocketFingerprint] = [:]
     private var pendingHookRetirements: [String: (session: WorkspaceSession, identity: DirectoryID)] = [:]
 
-    private struct SocketFingerprint: Equatable {
-        let identity: DirectoryID
-        let changeSeconds: Int
-        let changeNanoseconds: Int
-
-        init?(_ info: stat) {
-            guard info.st_mode & S_IFMT == S_IFSOCK, info.st_uid == getuid() else { return nil }
-            identity = DirectoryID(stat: info)
-            changeSeconds = info.st_ctimespec.tv_sec
-            changeNanoseconds = info.st_ctimespec.tv_nsec
-        }
-    }
+    private let discovery: SessionDiscovery
+    private var discoveryRequest: SessionDiscoveryRequest?
     private let activityStore: AgentActivityStore
     let store: WorkspaceStore
     let git: GitClient
@@ -28,8 +18,9 @@ actor SessionManager {
     init(
         environment: [String: String] = TerminalLaunch.appEnvironment(),
         store: WorkspaceStore = WorkspaceStore(), git: GitClient = GitClient(),
-        agentHelper: URL? = Bundle.main.executableURL
+        agentHelper: URL? = Bundle.main.executableURL, discoveryDidProbe: (@Sendable (String) -> Void)? = nil
     ) {
+        discovery = SessionDiscovery(didProbe: discoveryDidProbe)
         self.environment = environment
         self.store = store
         self.git = git
@@ -52,73 +43,133 @@ actor SessionManager {
             .sorted()
     }
 
-    func discover(previous: [WorkspaceSession] = []) throws -> [WorkspaceSession] {
-        try discoverWithGaps(previous: previous).sessions
+    private func invalidateDiscovery() {
+        discoveryRequest?.cancel()
+        discoveryRequest = nil
     }
 
-    func discoverWithGaps(previous: [WorkspaceSession]) throws -> (sessions: [WorkspaceSession], unknown: Set<UUID>) {
-        let sockets = try candidates()
-        let names = Set(sockets)
-        staleSockets = staleSockets.filter { names.contains($0.key) }
-        var unknown = Set(sockets.compactMap(WorkspaceSession.socketID))
-        var exited = Set<UUID>()
-        var gaps: [String: DirectoryID] = [:]
-        var timedOut = Set<String>()
-        let live = try sockets.compactMap { socket -> WorkspaceSession? in
-            do {
-                staleSockets[socket] = nil
-                let path = self.sockets.appendingPathComponent(socket).path
-                let before = (try? fileInfo(path)).flatMap(SocketFingerprint.init)
-                gaps[socket] = before?.identity
-                guard let result = try queryResult(socket, WorkspaceSession.query) else { return nil }
-                if Self.noServer(result), let id = WorkspaceSession.socketID(socket) {
-                    let after = (try? fileInfo(path)).flatMap(SocketFingerprint.init)
-                    if let before, before == after {
-                        staleSockets[socket] = before
-                        gaps[socket] = nil
-                        if let retirement = pendingHookRetirements[socket], retirement.identity == before.identity {
-                            activityStore.retire(retirement.session)
-                        }
-                    } else if before?.identity != after?.identity {
-                        gaps[socket] = nil
-                    }
-                    unknown.remove(id)
-                    exited.insert(id)
-                    return nil
+    func discover(previous: [WorkspaceSession] = []) async throws -> [WorkspaceSession] {
+        try await discoverWithGaps(previous: previous).sessions
+    }
+
+    func discoverWithGaps(
+        previous: [WorkspaceSession], request: SessionDiscoveryRequest = SessionDiscoveryRequest()
+    ) async throws -> (sessions: [WorkspaceSession], unknown: Set<UUID>) {
+        try request.checkCancellation()
+        invalidateDiscovery()
+        discoveryRequest = request
+        defer { if discoveryRequest === request { discoveryRequest = nil } }
+
+        let names = try candidates()
+        let inputs = names.map { socket in
+            SessionDiscovery.Candidate(
+                socket: socket, path: sockets.appendingPathComponent(socket).path,
+                hookSession: pendingHookRetirements[socket] == nil
+                    ? previous.first(where: { $0.socket == socket && $0.observation == .hooks }) : nil)
+        }
+        let executable = try executable()
+        let environment = TerminalLaunch.clientEnvironment(environment)
+        var probes = try await scanDiscovery(inputs, executable: executable, environment: environment, request: request)
+
+        // tmux changes the socket mode as clients attach and detach. Re-probe a live
+        // observation once when only its change time drifted.
+        let retries = inputs.compactMap { candidate -> SessionDiscovery.Candidate? in
+            guard let probe = probes[candidate.socket], probe.session != nil,
+                let before = probe.fingerprint, let current = SocketFingerprint.read(candidate.path),
+                current.identity == before.identity, current != before
+            else { return nil }
+            return SessionDiscovery.Candidate(socket: candidate.socket, path: candidate.path, hookSession: nil)
+        }
+        if !retries.isEmpty {
+            let repeated = try await scanDiscovery(
+                retries, executable: executable, environment: environment, request: request)
+            for candidate in retries {
+                guard let reply = repeated[candidate.socket], reply.session != nil,
+                    reply.fingerprint?.identity == probes[candidate.socket]?.fingerprint?.identity
+                else {
+                    let original = probes[candidate.socket]?.fingerprint
+                    probes[candidate.socket] = SessionDiscovery.Probe(fingerprint: original)
+                    continue
                 }
-                guard let output = Self.text(result),
-                    let session = WorkspaceSession.parse(socket: socket, output: output)
-                else { return nil }
-                unknown.remove(session.id)
-                // A concurrent refresh can discard this result before the caller sees the session again.
-                if session.observation != .hooks || pendingHookRetirements[socket]?.session.matches(session) != true
-                    || previous.contains(where: { $0.observation == .hooks && $0.matches(session) })
-                {
-                    gaps[socket] = nil
-                }
-                return session
-            } catch LaunchError.timeout {
-                // One unresponsive candidate must not hide the other live sessions.
-                timedOut.insert(socket)
-                return nil
+                probes[candidate.socket] = reply
             }
         }
-        // Keep unresolved hook sessions after the caller drops them from its live list.
+
+        var unknown = Set(names.compactMap(WorkspaceSession.socketID))
+        var stale: [String: SocketFingerprint] = [:]
+        var live: [WorkspaceSession] = []
+        var exited: [String: SocketFingerprint] = [:]
+        var gaps: [String: DirectoryID] = [:]
+        var retirements: [(session: WorkspaceSession, socket: SocketFingerprint)] = []
+
+        for candidate in inputs {
+            let socket = candidate.socket
+            guard let probe = probes[socket] else { continue }
+            let current = SocketFingerprint.read(candidate.path)
+            guard let current, current == probe.fingerprint else {
+                // A second change, or one during another socket's retry, should leave attached clients alone.
+                if let current, current.identity == probe.fingerprint?.identity {
+                    if probe.session != nil { throw CancellationError() }
+                    gaps[socket] = current.identity
+                }
+                continue
+            }
+            if probe.noServer || probe.fallbackExit {
+                if probe.noServer { stale[socket] = current }
+                exited[socket] = current
+                if let id = WorkspaceSession.socketID(socket) { unknown.remove(id) }
+                if let pending = pendingHookRetirements[socket], pending.identity == current.identity {
+                    retirements.append((pending.session, current))
+                }
+                if let session = probe.session { live.append(session) }
+                continue
+            }
+            gaps[socket] = current.identity
+            guard let session = probe.session else { continue }
+            live.append(session)
+            unknown.remove(session.id)
+            // Keep a pending record until a caller has seen the recovered hook session.
+            if session.observation != .hooks || pendingHookRetirements[socket]?.session.matches(session) != true
+                || previous.contains(where: { $0.observation == .hooks && $0.matches(session) })
+            {
+                gaps[socket] = nil
+            }
+        }
+
         var pending = pendingHookRetirements.filter { gaps[$0.key] == $0.value.identity }
         for old in previous
         where old.observation == .hooks && pendingHookRetirements[old.socket] == nil
             && !live.contains(where: old.matches)
         {
-            if exited.contains(old.id) {
-                activityStore.retire(old)
-            } else if !timedOut.contains(old.socket), retireIfExited(old) {
-                unknown.remove(old.id)
+            if let fingerprint = exited[old.socket] {
+                retirements.append((old, fingerprint))
             } else if let identity = gaps[old.socket] {
                 pending[old.socket] = (old, identity)
             }
         }
+
+        guard request.claimCommit() else { throw CancellationError() }
+        staleSockets = stale
         pendingHookRetirements = pending
+        for retirement in retirements {
+            let path = sockets.appendingPathComponent(retirement.session.socket).path
+            if SocketFingerprint.read(path) == retirement.socket { activityStore.retire(retirement.session) }
+        }
         return (live, unknown)
+    }
+
+    private func scanDiscovery(
+        _ inputs: [SessionDiscovery.Candidate], executable: URL, environment: [String: String],
+        request: SessionDiscoveryRequest
+    ) async throws -> [String: SessionDiscovery.Probe] {
+        try request.checkCancellation()
+        let probes = try await withTaskCancellationHandler {
+            try await discovery.scan(inputs, executable: executable, environment: environment, request: request)
+        } onCancel: {
+            request.cancel()
+        }
+        guard discoveryRequest === request else { throw CancellationError() }
+        return probes
     }
 
     struct QuickOpenLaunchFailure: LocalizedError {
@@ -133,6 +184,7 @@ actor SessionManager {
         focusedAt: [UUID: TimeInterval],
         size: TerminalSize, observe: Bool
     ) throws -> (session: WorkspaceSession, matching: [WorkspaceSession], catalog: WorkspaceCatalog) {
+        invalidateDiscovery()
         let checked = try git.repository(at: repository.url, expecting: repository)
         try store.checkLocation(of: checked)
         let task = WorkspaceTask(repository: checked)
@@ -167,14 +219,14 @@ actor SessionManager {
                 if try fileInfo(path) == nil { continue }
                 throw uncertain
             }
-            if Self.noServer(result) {
+            if SessionDiscovery.noServer(result) {
                 guard let before, (try? fileInfo(path)).flatMap(SocketFingerprint.init) == before else {
                     throw uncertain
                 }
                 staleSockets[socket] = before
                 continue
             }
-            guard let output = Self.text(result), result.stderr.isEmpty else { throw uncertain }
+            guard let output = SessionDiscovery.text(result), result.stderr.isEmpty else { throw uncertain }
             if output.isEmpty { continue }
             if let session = WorkspaceSession.parse(socket: socket, output: output) {
                 if matches(session) { matching.append(session) }
@@ -211,6 +263,7 @@ actor SessionManager {
         task: WorkspaceTask, program: Program, plan: LaunchPlan, size: TerminalSize, observe: Bool = false,
         workflowStep: WorkflowStep? = nil
     ) throws -> WorkspaceSession {
+        invalidateDiscovery()
         guard task.belongs(to: plan.repository) else { throw WorkspaceError.changed }
         func run(_ directory: URL, tree: UUID? = nil, expected: LocalBranch? = nil) throws -> WorkspaceSession {
             try launch(
@@ -253,6 +306,7 @@ actor SessionManager {
     }
 
     func restart(_ session: WorkspaceSession, size: TerminalSize, observe: Bool) throws -> WorkspaceSession {
+        invalidateDiscovery()
         var task = session.task
         // Old panes can always be attached. A fresh process needs a verified main checkout,
         // including when the original directory is an existing managed worktree.
@@ -383,12 +437,14 @@ actor SessionManager {
     }
 
     private func update(_ session: WorkspaceSession, with arguments: [String]) throws {
+        invalidateDiscovery()
         try requireLive(session)
         guard try output(command(session.socket, arguments)) == "updated\n"
         else { throw LaunchError.unavailable }
     }
 
     func stop(_ session: WorkspaceSession) throws {
+        invalidateDiscovery()
         try requireLive(session)
         guard try output(command(session.socket, session.stopArguments)) == "stopped\n"
         else { throw LaunchError.stop }
@@ -401,7 +457,7 @@ actor SessionManager {
             let info = try? fileInfo(sockets.appendingPathComponent(session.socket).path),
             info.st_mode & S_IFMT == S_IFSOCK, info.st_uid == getuid(),
             let result = try? CommandOutput(command(session.socket, ["list-sessions"]), timeout: 2, limit: 64 * 1024),
-            Self.noServer(result)
+            SessionDiscovery.noServer(result)
         else { return false }
         activityStore.retire(session)
         return true
@@ -500,7 +556,7 @@ actor SessionManager {
     }
 
     private func query(_ socket: String, _ arguments: [String]) throws -> String? {
-        try queryResult(socket, arguments).flatMap(Self.text)
+        try queryResult(socket, arguments).flatMap(SessionDiscovery.text)
     }
 
     private func queryResult(_ socket: String, _ arguments: [String]) throws -> CommandOutput? {
@@ -509,7 +565,7 @@ actor SessionManager {
             file[.type] as? FileAttributeType == .typeSocket,
             (file[.ownerAccountID] as? NSNumber)?.uint32Value == getuid()
         else { return nil }
-        return try commandResult(command(socket, arguments))
+        return try SessionDiscovery.commandResult(command(socket, arguments))
     }
 
     private func executable() throws -> URL {
@@ -520,34 +576,12 @@ actor SessionManager {
     }
 
     private func command(_ socket: String, _ arguments: [String]) throws -> Process {
-        let process = Process()
-        process.executableURL = try executable()
-        process.environment = TerminalLaunch.clientEnvironment(environment)
-        // The absolute socket also works in Ghostty when its TMUX_TMPDIR differs.
-        process.arguments = ["-N", "-u", "-S", sockets.appendingPathComponent(socket).path] + arguments
-        return process
-    }
-
-    private static func text(_ result: CommandOutput) -> String? {
-        guard result.status == 0 else { return nil }
-        return String(data: result.stdout, encoding: .utf8)
-    }
-
-    private static func noServer(_ result: CommandOutput) -> Bool {
-        result.status == 1 && result.stdout.isEmpty && result.stderr.starts(with: "no server running on ".utf8)
+        try SessionDiscovery.command(
+            executable(), TerminalLaunch.clientEnvironment(environment), sockets.appendingPathComponent(socket).path,
+            arguments)
     }
 
     private func output(_ process: Process) throws -> String? {
-        try commandResult(process).flatMap(Self.text)
-    }
-
-    private func commandResult(_ process: Process) throws -> CommandOutput? {
-        do {
-            return try CommandOutput(process, timeout: 2, limit: 64 * 1024)
-        } catch CommandOutput.Failure.timeout {
-            throw LaunchError.timeout
-        } catch is CommandOutput.Failure {
-            return nil
-        }
+        try SessionDiscovery.commandResult(process).flatMap(SessionDiscovery.text)
     }
 }

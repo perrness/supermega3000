@@ -121,7 +121,7 @@ final class TerminalController {
     }
 
     let manager: SessionManager
-    private var refreshID: UUID?
+    private var refreshRequest: SessionDiscoveryRequest?
     @ObservationIgnored private var refreshPending = false
     @ObservationIgnored private let opened = Date()
     @ObservationIgnored private var observedSince: [UUID: Date] = [:]
@@ -209,7 +209,7 @@ final class TerminalController {
             session: selected)
     }
     var directory: URL? { launchWorkspace?.url ?? repository?.url }
-    var refreshing: Bool { refreshID != nil }
+    var refreshing: Bool { refreshRequest != nil }
     var canLaunch: Bool {
         operation == nil && phase != .connecting && !refreshing && size != nil && !needsReload && Assets.tmux != nil
     }
@@ -393,18 +393,24 @@ final class TerminalController {
         return .worktree(preview, base: base)
     }
 
+    private func invalidateRefresh() {
+        refreshRequest?.cancel()
+        refreshRequest = nil
+    }
+
     func refresh() async {
         // A client can exit while another pane is starting or changing Git state.
         guard operation == nil else {
             refreshPending = true
             return
         }
-        let request = UUID()
-        refreshID = request
-        defer { if request == refreshID { refreshID = nil } }
+        invalidateRefresh()
+        let request = SessionDiscoveryRequest()
+        refreshRequest = request
+        defer { if request === refreshRequest { invalidateRefresh() } }
         do {
-            let (live, unknown) = try await manager.discoverWithGaps(previous: sessions)
-            guard request == refreshID else { return }
+            let (live, unknown) = try await manager.discoverWithGaps(previous: sessions, request: request)
+            guard request === refreshRequest else { return }
             for (index, pane) in panes.enumerated() {
                 if let session = session(in: pane), !live.contains(where: session.matches) {
                     replacePane(at: index, with: TerminalPane())
@@ -430,8 +436,10 @@ final class TerminalController {
             undiscoveredSessionIDs = unknown
             sessions = live
             refreshSessionBranches()
+        } catch is CancellationError {
+            return
         } catch {
-            if request == refreshID {
+            if request === refreshRequest {
                 errorMessage = error.localizedDescription
                 for session in sessions { lostActivity(session) }
             }
@@ -900,7 +908,7 @@ final class TerminalController {
             focusRequest = nil
         }
         operation = .tab
-        refreshID = nil
+        invalidateRefresh()
         activityRequest = nil
         errorMessage = nil
         defer {
@@ -1048,7 +1056,7 @@ final class TerminalController {
         let attached = Set(panes.filter { $0.phase == .attached }.compactMap(\.sessionID))
         if refreshing { refreshPending = true }
         operation = .choosing
-        refreshID = nil
+        invalidateRefresh()
         catalogRequest = nil
         errorMessage = nil
 
@@ -1145,7 +1153,7 @@ final class TerminalController {
             return
         }
         operation = .marking
-        refreshID = nil
+        invalidateRefresh()
         defer { operation = nil }
         do {
             try await manager.markWorkflowStep(step, in: session)
@@ -1158,7 +1166,7 @@ final class TerminalController {
     func rename(_ session: WorkspaceSession, to name: String) async {
         guard operation == nil, sessions.contains(where: session.matches) else { return }
         operation = .marking
-        refreshID = nil
+        invalidateRefresh()
         defer { operation = nil }
         do {
             let saved = try await manager.rename(session, to: name)
@@ -1208,7 +1216,7 @@ final class TerminalController {
         let sourceConnection = connectionID
         let launchCheckout = selectedID == nil ? reviewContext.checkout : nil
         lastSessionStart = nil
-        refreshID = nil
+        invalidateRefresh()
         errorMessage = nil
         do {
             let live: WorkspaceSession
@@ -1258,7 +1266,7 @@ final class TerminalController {
     func stop(_ session: WorkspaceSession) async {
         guard operation == nil, selected?.matches(session) == true else { return }
         operation = .stopping
-        refreshID = nil
+        invalidateRefresh()
         errorMessage = nil
         do {
             try await manager.stop(session)

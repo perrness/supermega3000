@@ -278,6 +278,108 @@ struct TerminalGridTests {
         #expect(terminal.panes[1].phase == .attached)
     }
 
+    @Test func discoveryWorkersLeaveTabChangesAndInputAvailable() async throws {
+        let tmux = try PrivateTmux()
+        defer { tmux.cleanup() }
+        let first = try await tmux.startLegacy(.explore)
+        let second = try await tmux.startLegacy(.investigate)
+        let healthy = try await tmux.startLegacy(.change)
+        let gate = DiscoveryProbeGate()
+        let manager = await SessionManager(
+            environment: tmux.environment, store: tmux.manager.store, discoveryDidProbe: gate.didProbe)
+        let terminal = TerminalController(manager: manager)
+        defer { terminal.detachAll() }
+        await terminal.refresh()
+        terminal.resume(healthy, keyboard: false)
+        let connection = terminal.connectionID
+        await terminal.connect(connection, size: tmux.size) { _ in }
+        try #require(terminal.phase == .attached)
+        await terminal.refreshActivity()
+        let before = try #require(terminal.activeTab(in: healthy))
+
+        gate.arm([first.socket, second.socket])
+        let old = Task { await terminal.refresh() }
+        defer { gate.releaseAll() }
+        try await waitUntil { gate.holding == [first.socket, second.socket] }
+        try #require(terminal.refreshing)
+
+        await terminal.changeTab(.create, in: healthy)
+        try #require(gate.holding == [first.socket, second.socket])
+        let after = try #require(terminal.activeTab(in: healthy))
+        #expect(after.id != before.id)
+        #expect(terminal.allowsInteractiveInput(in: connection))
+        #expect(terminal.operation == nil)
+
+        try #require(try tmux.command(healthy.socket, healthy.nameArguments("Newer refresh")) == "updated")
+        let new = Task { await terminal.refresh() }
+        gate.release(first.socket)
+        await new.value
+        try #require(gate.holding == [second.socket])
+        #expect(gate.maximumActive == 2)
+        #expect(gate.usedSingleTwoWorkerQueue)
+        #expect(terminal.selected?.displayName == "Newer refresh")
+
+        gate.releaseAll()
+        await old.value
+        #expect(terminal.selected?.displayName == "Newer refresh")
+        #expect(terminal.activeTab(in: healthy)?.id == after.id)
+        #expect(terminal.allowsInteractiveInput(in: connection))
+    }
+
+    @Test(arguments: [false, true])
+    func discoveryKeepsClientsAttachedWhenTmuxUpdatesSocketMode(attachDuringRetry: Bool) async throws {
+        let tmux = try PrivateTmux()
+        defer { tmux.cleanup() }
+        let session = try await tmux.startLegacy(.explore)
+        let second = attachDuringRetry ? try await tmux.startLegacy(.change) : nil
+        let gate = DiscoveryProbeGate()
+        let manager = await SessionManager(
+            environment: tmux.environment, store: tmux.manager.store, discoveryDidProbe: gate.didProbe)
+        let terminal = TerminalController(manager: manager)
+        defer { terminal.detachAll() }
+        await terminal.refresh()
+        if second != nil { terminal.setPaneCount(2) }
+
+        func attach(_ session: WorkspaceSession) async throws -> UUID {
+            let socket = tmux.folder.appendingPathComponent("tmux-\(getuid())").appendingPathComponent(session.socket)
+            let before = try #require(SocketFingerprint.read(socket.path))
+            terminal.resume(session, keyboard: false)
+            let connection = terminal.connectionID
+            await terminal.connect(connection, size: tmux.size) { _ in }
+            try #require(terminal.phase == .attached)
+            try await waitUntil {
+                guard let after = SocketFingerprint.read(socket.path), after.identity == before.identity else {
+                    return false
+                }
+                return after != before
+            }
+            return connection
+        }
+
+        gate.arm([session.socket])
+        let refresh = Task { await terminal.refresh() }
+        defer { gate.releaseAll() }
+        try await waitUntil { gate.holding(session.socket, forVisit: 1) }
+        let firstConnection = try await attach(session)
+
+        if let second {
+            gate.arm([session.socket])
+            gate.release(session.socket)
+            try await waitUntil { gate.holding(session.socket, forVisit: 2) }
+            let secondConnection = try await attach(second)
+            gate.releaseAll()
+            await refresh.value
+            #expect(terminal.pane(for: secondConnection)?.phase == .attached)
+            #expect(terminal.session(in: terminal.activePane)?.id == second.id)
+        } else {
+            gate.releaseAll()
+            await refresh.value
+            #expect(terminal.selected?.clients == 1)
+        }
+        #expect(terminal.pane(for: firstConnection)?.phase == .attached)
+        #expect(terminal.pane(for: firstConnection)?.sessionID == session.id)
+    }
+
     @Test func tabChangesEndMouseGesturesAndPreserveLaterEditorFocus() async throws {
         _ = NSApplication.shared
         let tmux = try PrivateTmux()
@@ -540,7 +642,9 @@ struct TerminalGridTests {
         #expect(terminal.panes[1].id == newID && terminal.activePane === panes[0])
         await terminal.stop(selected)
         #expect(terminal.panes[0].sessionID == nil && terminal.panes[1].phase == .attached)
-        #expect(try await tmux.manager.discover().map(\.id) == [other.id])
+        // Inspect the same servers without superseding the controller's client-exit refresh.
+        let inspector = SessionManager(environment: tmux.environment)
+        #expect(try await inspector.discover().map(\.id) == [other.id])
     }
 
     @Test func newSessionsUseEmptyPanesAndFollowTheirOwnRepositoryThroughRestart() async throws {
