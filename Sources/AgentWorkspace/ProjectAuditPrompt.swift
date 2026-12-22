@@ -7,7 +7,6 @@ struct ProjectAuditPrompt: Identifiable {
     let finding: ProjectAudit.Finding?
     let launch: SkillLaunch
     var improvement: ProjectImprovement?
-    var endpoint: ProjectImprovement.Endpoint?
     var focusedFinding: ProjectAudit.Finding?
     var historicalFinding: ProjectHealthHistory.Finding?
     var handoff: ProjectHealthHandoff?
@@ -15,7 +14,7 @@ struct ProjectAuditPrompt: Identifiable {
     var focusedID: String? { focusedFinding?.id ?? historicalFinding?.id }
 
     var title: String {
-        handoff?.skill.rawValue ?? endpoint?.rawValue
+        handoff?.skill.rawValue ?? (improvement == nil ? nil : "Fix with Agent")
             ?? (focusedID != nil
                 ? "Focused Re-audit"
                 : finding == nil ? "Project Audit Request" : "Investigate Finding")
@@ -23,31 +22,30 @@ struct ProjectAuditPrompt: Identifiable {
 
     var skill: String {
         if let handoff { return handoff.skill.rawValue }
-        if let improvement, let endpoint { return improvement.skill(for: endpoint) }
+        if let improvement { return launch.selection?.entry.declaredSkillName ?? improvement.preferredSkill }
         return finding == nil ? "project-audit" : "investigate"
     }
 
-    var allowsCopy: Bool { !writes }
-    var chat: ReviewChat? { writes && !hasImplementationSkill ? nil : launch.handoff.chat }
+    var allowsCopy: Bool { improvement == nil }
+    var chat: ReviewChat? { improvement != nil && !hasFixSkill ? nil : launch.handoff.chat }
 
     var contentError: String? {
-        guard writes else { return nil }
+        guard improvement != nil else { return nil }
         guard launch.handoff.chat != nil else {
             return "Bring an eligible Codex or Copilot agent to the foreground in this checkout."
         }
-        return hasImplementationSkill ? nil : "Install an unambiguous orchestrate skill for the selected client."
+        return hasFixSkill ? nil : "Install an unambiguous \(skill) or orchestrate skill for the selected client."
     }
 
-    private var writes: Bool { endpoint == .implement }
-    private var hasImplementationSkill: Bool {
-        launch.selection?.isCompatible == true && launch.selection?.entry.declaredSkillName == skill
+    private var hasFixSkill: Bool {
+        guard let improvement, let selection = launch.selection, selection.isCompatible else { return false }
+        let name = selection.entry.declaredSkillName
+        return name == improvement.preferredSkill || name == "orchestrate"
     }
     private var activatesAudit: Bool { finding == nil && improvement == nil && handoff == nil }
 
     func compose(_ extra: String) -> String {
-        if let improvement, let endpoint {
-            return improvement.prompt(for: endpoint, using: launch.selection, additionalContext: extra)
-        }
+        if let improvement { return improvement.prompt(using: launch.selection, additionalContext: extra) }
         var instruction: String
         if let handoff {
             instruction =
@@ -82,10 +80,10 @@ struct ProjectAuditPrompt: Identifiable {
             }
             let candidates = focusedID.map { [$0] } ?? resolutionCandidates
             if !candidates.isEmpty {
-                let ids = candidates.map { ReviewPrompt.quote($0, limit: 160) }.joined(separator: ", ")
+                let ids = candidates.map { ReviewPrompt.quote($0) }.joined(separator: ",")
                 instruction +=
-                    " Explain the positive evidence for each earlier finding you can verify is resolved "
-                    + "in the relevant coverage summary. Cite its current sources and name the specific finding ID. "
+                    " For each earlier finding you verify is resolved, cite current evidence in its area's coverage "
+                    + "and include the standalone sentence '<id> is resolved.' with the exact ID. "
                     + "Earlier finding IDs: " + ids + "."
             }
         }
@@ -105,24 +103,31 @@ struct ProjectAuditPrompt: Identifiable {
         let snapshot = await Task.detached(priority: .utility) { reader.scan(checkout: checkout) }.value
         guard !Task.isCancelled, isCurrent(in: health, current: current) else { return nil }
         let provider = launch.handoff.chat?.provider
-        let matches = snapshot.entries.filter { entry in
-            entry.isSkill && entry.declaredSkillName == skill && provider.map(entry.provider.serves) == true
+        func selectedSkill(_ name: String) -> SkillPrompt? {
+            let matches = snapshot.entries.filter { entry in
+                entry.isSkill && entry.declaredSkillName == name && provider.map(entry.provider.serves) == true
+            }
+            guard matches.count == 1, let entry = matches.first else { return nil }
+            let prompt = launch.prompt(for: entry, in: snapshot)
+            return prompt.isCompatible ? prompt : nil
         }
         var configured = launch
-        configured.selection = matches.count == 1 ? matches.first.map { launch.prompt(for: $0, in: snapshot) } : nil
+        configured.selection = selectedSkill(improvement?.preferredSkill ?? skill)
+        if configured.selection == nil, improvement != nil {
+            configured.selection = selectedSkill("orchestrate")
+        }
         return Self(
-            request: request, finding: finding, launch: configured, improvement: improvement, endpoint: endpoint,
+            request: request, finding: finding, launch: configured, improvement: improvement,
             focusedFinding: focusedFinding, historicalFinding: historicalFinding, handoff: handoff,
             resolutionCandidates: resolutionCandidates)
     }
 
     func isCurrent(in health: ProjectHealthController, current: () -> Bool) -> Bool {
-        guard current(), launch.handoff.isCurrent(),
+        guard current(), launch.handoff.isCurrent(), health.checkout == request.checkout.checkout,
             (finding == nil && improvement == nil) || health.request?.id == request.id
         else { return false }
-        if let improvement, let endpoint {
-            return health.isCurrentImprovement(improvement, endpoint: endpoint)
-        }
+        if let improvement { return health.isCurrentImprovement(improvement) }
+        if let finding { return health.isCurrentFinding(finding, request: request) }
         if let handoff {
             return health.history.scope(request, version: 1, now: .distantPast).findings.contains {
                 handoff == ProjectHealthHandoff(skill: handoff.skill, finding: $0)
@@ -149,10 +154,10 @@ struct ProjectAuditPrompt: Identifiable {
     ) async -> Bool {
         let fresh: @MainActor () -> Bool = { !Task.isCancelled && isCurrent(in: health, current: current) }
         let revalidate: () async -> Bool = { await check(in: health, current: fresh) }
-        guard fresh() else { return false }
+        guard fresh(), ReviewPrompt.accepts(text) else { return false }
         let added: Bool
-        if writes {
-            guard let improvement, hasImplementationSkill, let selection = launch.selection, chat != nil else {
+        if let improvement {
+            guard hasFixSkill, let selection = launch.selection, chat != nil else {
                 return false
             }
             added = await reservations.insert(improvement) {
@@ -168,9 +173,7 @@ struct ProjectAuditPrompt: Identifiable {
     }
 
     private func check(in health: ProjectHealthController, current: () -> Bool) async -> Bool {
-        if let improvement, let endpoint {
-            return await health.checkImprovement(improvement, endpoint: endpoint, current: current)
-        }
+        if let improvement { return await health.checkImprovement(improvement, current: current) }
         return await health.checkPrompt(request, finding: finding != nil, verified: handoff != nil, current: current)
     }
 

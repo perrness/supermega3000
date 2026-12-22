@@ -40,7 +40,16 @@ struct ProjectHealthHistory: Sendable {
         }
     }
 
-    struct Scope: Codable, Sendable {
+    struct Scope: Codable, Identifiable, Sendable {
+        struct ID: Hashable {
+            let checkout: DirectoryID
+            let folder: DirectoryID
+            let path: Data
+            let version: Int
+        }
+
+        var id: ID { ID(checkout: checkout, folder: folder, path: path, version: version) }
+
         let checkout: DirectoryID
         let folder: DirectoryID
         let path: Data
@@ -58,9 +67,10 @@ struct ProjectHealthHistory: Sendable {
         }
 
         var name: String { String(decoding: path, as: UTF8.self) }
+        var resolutionCandidates: [String] { findings.filter { $0.resolution == nil }.map(\.id) }
 
         func matches(_ other: Self) -> Bool {
-            checkout == other.checkout && folder == other.folder && path == other.path && version == other.version
+            id == other.id
         }
 
         func comparison(_ result: ProjectAuditResult, focusedOn target: String?, now: Date) throws -> [Finding] {
@@ -80,7 +90,7 @@ struct ProjectHealthHistory: Sendable {
                     finding.status = finding.resolution == nil ? .stillOpen : .recurring
                     if let resolution = finding.resolution { finding.earlierResolution = resolution }
                     finding.resolution = nil
-                } else {
+                } else if finding.resolution == nil || !verified {
                     finding.status = .unknown
                 }
                 compared.append(finding)
@@ -104,9 +114,18 @@ struct ProjectHealthHistory: Sendable {
                 !report.findings.contains(where: { $0.id == finding.id })
             else { return nil }
             return report.areas.first {
-                $0.area == finding.area && $0.status == .established
-                    && $0.evidence.contains(where: { $0.path.utf8.count <= 512 })
+                $0.area == finding.area && $0.evidence.contains(where: { $0.path.utf8.count <= 512 })
+                    && ($0.status == .established || $0.status == .partial)
+                    && mentionsResolution(finding.id, in: $0.summary)
             }
+        }
+
+        private static func mentionsResolution(_ id: String, in summary: String) -> Bool {
+            let escapedID = NSRegularExpression.escapedPattern(for: id)
+            let sentence =
+                #"(?:^\s*|[.!?]\s+)"# + escapedID
+                + #" is resolved(?: through a documented manual procedure)?\.(?=\s|$)"#
+            return summary.range(of: sentence, options: .regularExpression) != nil
         }
 
         mutating func retain(_ compared: [Finding], focusedOn target: String?, now: Date) {

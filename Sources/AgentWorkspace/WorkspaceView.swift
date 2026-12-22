@@ -18,10 +18,6 @@ struct WorkspaceView: View {
         let connection: UUID
         let review: ReviewContext
     }
-    private struct HealthUpdate: Equatable {
-        let context: HealthContext
-        let start: TerminalController.SessionStart?
-    }
     private struct PullRequestContext: Equatable {
         let active: Bool
         let attached: Bool
@@ -256,8 +252,8 @@ struct WorkspaceView: View {
                         PullRequestsInspector(controller: pullRequests, session: terminal.selected)
                     }
                 } else if inspector == .projectHealth {
-                    if let projectHealth, let activation = healthActivation {
-                        projectHealthInspector(projectHealth, activation: activation).id(activation)
+                    if let healthEntry, let activation = healthActivation {
+                        projectHealthInspector(healthEntry, activation: activation).id(activation)
                     }
                 } else if let inspector,
                     inspector == .verification
@@ -351,12 +347,7 @@ struct WorkspaceView: View {
             }
             .task(id: terminal.selected?.id) { await pullRequests.selectSession(terminal.selected?.id) }
             .task(id: pullRequestContext) { await trackPullRequestCheckout(pullRequestContext) }
-            .onChange(of: HealthUpdate(context: healthContext, start: terminal.lastSessionStart), initial: true) {
-                old, update in
-                if let start = update.start, start != old.start {
-                    healthSessions.transferLaunch(to: start.id, checkout: start.checkout)
-                }
-                let context = update.context
+            .onChange(of: healthContext, initial: true) { _, context in
                 guard appliedHealthContext != context else { return }
                 clearHealthRoute()
                 healthSessions.select(context.scope, checkout: context.review.checkout)
@@ -457,6 +448,9 @@ struct WorkspaceView: View {
                     title: preview.title, text: "", chat: preview.chat,
                     isCurrent: { auditPreviewCurrent(preview) }, contentError: { _ in preview.contentError },
                     editorLabel: "Additional instructions", compose: preview.compose, allowsCopy: preview.allowsCopy,
+                    guidance: preview.improvement == nil
+                        ? nil
+                        : "Submit this request manually in the agent terminal. Review the proposed fix there and approve it explicitly before the agent makes changes.",
                     showsComposedPrompt: true,
                     insert: { text in
                         guard auditPreviewCurrent(preview) else { return }
@@ -538,19 +532,18 @@ struct WorkspaceView: View {
         inspector = nil
     }
 
-    private func projectHealthInspector(_ projectHealth: ProjectHealthController, activation: UUID) -> some View {
+    private func projectHealthInspector(_ entry: ProjectHealthSessions.Entry, activation: UUID) -> some View {
+        let projectHealth = entry.controller
         let context = terminal.reviewContext
         let checkout = context.checkout
         let active = { healthActivation == activation && inspector == .projectHealth && !reviewing }
         let history = checkout.map { checkout in
             ProjectHealthHistoryView(
-                controller: projectHealth, checkout: checkout, current: active,
+                controller: projectHealth, presentation: entry.presentation, checkout: checkout, current: active,
                 observedRun: verification.completed[context], runCurrent: { verification.completed[context]?.id == $0 },
                 recheck: { request, finding in
                     guard active() else { return }
-                    let candidates = projectHealth.history.scope(request, version: 1, now: .distantPast).findings
-                        .filter { $0.resolution == nil }.prefix(12).map(\.id)
-                    showAuditPrompt(request, finding: nil, historicalFinding: finding, resolutionCandidates: candidates)
+                    showAuditPrompt(request, finding: nil, historicalFinding: finding)
                 },
                 handoff: { if active() { showAuditPrompt($0, finding: nil, handoff: $1) } },
                 feature: {
@@ -560,10 +553,10 @@ struct WorkspaceView: View {
                 })
         }
         return ProjectHealthInspector(
-            controller: projectHealth, checkout: checkout,
+            controller: projectHealth, presentation: entry.presentation, checkout: checkout,
             isCurrent: active,
             prompt: { if active() { showAuditPrompt($0, finding: $1) } },
-            improve: { if active() { showImprovementPrompt($0, endpoint: $1) } },
+            fix: { if active() { showImprovementPrompt($0) } },
             reaudit: { if active() { showAuditPrompt($0, finding: nil, focusedFinding: $1) } },
             history: history,
             openProfile: {
@@ -585,8 +578,7 @@ struct WorkspaceView: View {
 
     private func auditContextCurrent(_ preview: ProjectAuditPrompt) -> Bool {
         inspector == .projectHealth && !reviewing && auditPromptID == preview.id
-            && terminal.reviewContext.checkout.map(LibraryCheckout.init)
-                == LibraryCheckout(preview.request.checkout.checkout)
+            && terminal.reviewContext.checkout == preview.request.checkout.checkout
     }
 
     private func auditPreviewCurrent(_ preview: ProjectAuditPrompt) -> Bool {
@@ -594,28 +586,30 @@ struct WorkspaceView: View {
         return preview.isCurrent(in: projectHealth) { auditContextCurrent(preview) }
     }
 
-    private func showImprovementPrompt(_ item: ProjectImprovement, endpoint: ProjectImprovement.Endpoint) {
-        guard let projectHealth, let activation = healthActivation else { return }
+    private func showImprovementPrompt(_ finding: ProjectAudit.Finding) {
+        guard let projectHealth, let item = projectHealth.improvement(for: finding),
+            let activation = healthActivation
+        else { return }
         let current = {
             healthActivation == activation && inspector == .projectHealth && !reviewing && !healthGitChangePending
         }
         Task {
-            guard await projectHealth.checkImprovement(item, endpoint: endpoint, current: current), current() else {
+            guard await projectHealth.checkImprovement(item, current: current), current() else {
                 return
             }
-            showAuditPrompt(item.request, finding: nil, improvement: item, endpoint: endpoint)
+            showAuditPrompt(item.request, finding: nil, improvement: item)
         }
     }
 
     private func showAuditPrompt(
         _ request: ProjectAuditRequest, finding: ProjectAudit.Finding?,
-        improvement: ProjectImprovement? = nil, endpoint: ProjectImprovement.Endpoint? = nil,
+        improvement: ProjectImprovement? = nil,
         focusedFinding: ProjectAudit.Finding? = nil, historicalFinding: ProjectHealthHistory.Finding? = nil,
-        handoff: ProjectHealthHandoff? = nil, resolutionCandidates: [String] = []
+        handoff: ProjectHealthHandoff? = nil
     ) {
         let context = terminal.reviewContext
-        guard let activation = healthActivation, let checkout = context.checkout,
-            LibraryCheckout(checkout) == LibraryCheckout(request.checkout.checkout)
+        guard let activation = healthActivation, let checkout = context.checkout, let projectHealth,
+            checkout == request.checkout.checkout
         else { return }
         let libraryCheckout = LibraryCheckout(checkout)
         let requiresSelectedWorkspace =
@@ -626,14 +620,16 @@ struct WorkspaceView: View {
                 healthActivation == activation
                     && (!requiresSelectedWorkspace || !healthGitChangePending)
             })
+        let resolutionCandidates = projectHealth.history.scope(request, version: 1, now: .distantPast)
+            .resolutionCandidates
         let preview = ProjectAuditPrompt(
             request: request, finding: finding, launch: launch,
-            improvement: improvement, endpoint: endpoint, focusedFinding: focusedFinding,
+            improvement: improvement, focusedFinding: focusedFinding,
             historicalFinding: historicalFinding,
             handoff: handoff, resolutionCandidates: resolutionCandidates)
         auditPromptID = preview.id
         Task {
-            guard let projectHealth,
+            guard
                 let ready = await preview.prepared(
                     in: projectHealth,
                     current: {
