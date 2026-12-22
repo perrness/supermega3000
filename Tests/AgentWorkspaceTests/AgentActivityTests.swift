@@ -53,7 +53,9 @@ private let permission = [
 
 @Suite(.enabled(if: PrivateTmux.available, "Requires tmux on PATH"))
 struct ObservedSessionTests {
-    private func agents(_ tmux: PrivateTmux, supported: Bool = true) async throws -> SessionManager {
+    private func agents(
+        _ tmux: PrivateTmux, supported: Bool = true, discoveryDidProbe: (@Sendable (String) -> Void)? = nil
+    ) async throws -> SessionManager {
         for program in [Program.codex, .copilot] {
             let executable = tmux.folder.appendingPathComponent(try #require(program.executable))
             let version = program == .codex ? "codex-cli 0.177.4" : "GitHub Copilot CLI 1.0.126."
@@ -75,7 +77,8 @@ struct ObservedSessionTests {
         var environment = tmux.environment
         environment["PATH"] = tmux.folder.path + ":" + (environment["PATH"] ?? "")
         environment[AgentActivityStore.route] = UUID().uuidString
-        return await SessionManager(environment: environment, store: tmux.manager.store)
+        return await SessionManager(
+            environment: environment, store: tmux.manager.store, discoveryDidProbe: discoveryDidProbe)
     }
 
     @Test func unobservedAndUnsupportedAgentsStayInteractiveWithoutRiskingALiveReplacement() async throws {
@@ -205,6 +208,61 @@ struct ObservedSessionTests {
         }
         #expect(try Data(contentsOf: unrelated) == bytes)
         #expect(try Data(contentsOf: neighborSignal) == neighborBefore)
+    }
+
+    @Test @MainActor func supersededDiscoveryCannotRetireALiveHookFile() async throws {
+        let tmux = try PrivateTmux()
+        defer { tmux.cleanup() }
+        let wrapper = tmux.folder.appendingPathComponent("tmux")
+        let marker = tmux.folder.appendingPathComponent("report-no-server")
+        let fallback = tmux.folder.appendingPathComponent("fallback-probe")
+        let realTmux = try TerminalLaunch.tmux(in: tmux.environment).path
+            .replacingOccurrences(of: "'", with: "'\\''")
+        let script = """
+            #!/bin/sh
+            if [ "$3" = -S ] && [ -f "$TMUX_TMPDIR/report-no-server" ]; then
+                if [ "$#" -gt 5 ]; then
+                    echo 'unreadable session'
+                    exit 0
+                fi
+                test "$5" = list-sessions || exit 1
+                touch "$TMUX_TMPDIR/fallback-probe" || exit 1
+                printf 'no server running on %s\\n' "$4" >&2
+                exit 1
+            fi
+            exec '\(realTmux)' "$@"
+            """
+        try Data(script.utf8).write(to: wrapper)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: wrapper.path)
+        let gate = DiscoveryProbeGate()
+        let manager = try await agents(tmux, discoveryDidProbe: gate.didProbe)
+        let fixture = try GitFixture()
+        let repo = try LocalRepository(path: fixture.repository.path)
+        let session = try await manager.start(
+            task: WorkspaceTask(repository: repo), program: .codex, plan: .checkout(repo),
+            size: tmux.size, observe: true)
+        try #require(session.observation == .hooks)
+        let support = await manager.store
+        let signal = URL(fileURLWithPath: try support.root)
+            .appendingPathComponent("Activity-v1").appendingPathComponent(session.id.uuidString)
+            .appendingPathComponent("signal.json")
+        let before = try Data(contentsOf: signal)
+
+        gate.arm([session.socket])
+        try Data().write(to: marker)
+        let old = Task { try await manager.discoverWithGaps(previous: [session]) }
+        defer { gate.releaseAll() }
+        try await waitUntil { gate.holding == [session.socket] }
+        try #require(FileManager.default.fileExists(atPath: fallback.path))
+        try FileManager.default.removeItem(at: marker)
+        let new = try await manager.discoverWithGaps(previous: [session])
+        #expect(new.unknown.isEmpty)
+        #expect(new.sessions.contains(where: session.matches))
+        try #require(gate.holding == [session.socket])
+
+        gate.releaseAll()
+        await #expect(throws: CancellationError.self) { try await old.value }
+        #expect(try Data(contentsOf: signal) == before)
     }
 
     @Test @MainActor func restoringAnInterruptedObserverRequiresFreshEvidenceNotReattachment() async throws {

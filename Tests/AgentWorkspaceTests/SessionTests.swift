@@ -99,8 +99,126 @@ struct PrivateTmux: Sendable {
     }
 }
 
+// Hold each selected discovery worker at its first result, even after cancellation.
+final class DiscoveryProbeGate: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var armed: Set<String> = []
+    private var held: Set<String> = []
+    private var released: Set<String> = []
+    private var holds: [String: Int] = [:]
+    private var active = 0
+    private var peak = 0
+    private var queueIDs: Set<ObjectIdentifier> = []
+    private var queueLimits: Set<Int> = []
+
+    func arm(_ sockets: [String]) {
+        condition.lock()
+        defer { condition.unlock() }
+        armed = Set(sockets)
+        peak = 0
+        queueIDs.removeAll()
+        queueLimits.removeAll()
+    }
+
+    var holding: Set<String> {
+        condition.lock()
+        defer { condition.unlock() }
+        return held
+    }
+
+    func holding(_ socket: String, forVisit visit: Int) -> Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        return held.contains(socket) && holds[socket] == visit
+    }
+
+    var maximumActive: Int {
+        condition.lock()
+        defer { condition.unlock() }
+        return peak
+    }
+
+    var usedSingleTwoWorkerQueue: Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        return queueIDs.count == 1 && queueLimits == [2]
+    }
+
+    func didProbe(_ socket: String) {
+        condition.lock()
+        active += 1
+        peak = max(peak, active)
+        if let queue = OperationQueue.current {
+            queueIDs.insert(ObjectIdentifier(queue))
+            queueLimits.insert(queue.maxConcurrentOperationCount)
+        } else {
+            queueLimits.insert(0)
+        }
+        defer {
+            active -= 1
+            condition.unlock()
+        }
+        guard armed.remove(socket) != nil else { return }
+        held.insert(socket)
+        holds[socket, default: 0] += 1
+        let deadline = Date().addingTimeInterval(10)
+        while !released.contains(socket) && condition.wait(until: deadline) {}
+        held.remove(socket)
+        released.remove(socket)
+    }
+
+    func release(_ socket: String) {
+        condition.lock()
+        released.insert(socket)
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    func releaseAll() {
+        condition.lock()
+        released.formUnion(held)
+        armed.removeAll()
+        condition.broadcast()
+        condition.unlock()
+    }
+}
+
 @Suite(.enabled(if: PrivateTmux.available, "Requires tmux on PATH"))
 struct SessionTests {
+    @Test @MainActor func discoveryReportsAReplacedSocketAsUnknown() async throws {
+        let tmux = try PrivateTmux()
+        defer { tmux.cleanup() }
+        let session = try await tmux.startLegacy(.explore)
+        let gate = DiscoveryProbeGate()
+        gate.arm([session.socket])
+        let manager = SessionManager(environment: tmux.environment, discoveryDidProbe: gate.didProbe)
+        let read = Task { try await manager.discoverWithGaps(previous: [session]) }
+        defer { gate.releaseAll() }
+        try await waitUntil { gate.holding == [session.socket] }
+
+        let socket = tmux.folder.appendingPathComponent("tmux-\(getuid())").appendingPathComponent(session.socket)
+        let original = try #require(SocketFingerprint.read(socket.path))
+        let server = try #require(Int32(tmux.command(session.socket, ["display-message", "-p", "#{pid}"])))
+        try #require(server > 1)
+        let oldSocket = socket.appendingPathExtension("old")
+        try FileManager.default.moveItem(at: socket, to: oldSocket)
+        defer {
+            if SocketFingerprint.read(socket.path) == nil {
+                try? FileManager.default.moveItem(at: oldSocket, to: socket)
+            }
+        }
+        try #require(kill(server, SIGUSR1) == 0)
+        try await waitUntil {
+            guard let replacement = SocketFingerprint.read(socket.path) else { return false }
+            return replacement.identity != original.identity
+        }
+        gate.releaseAll()
+        let gap = try await read.value
+        #expect(gap.sessions.isEmpty)
+        #expect(gap.unknown == [session.id])
+        #expect(try await manager.discover().contains(where: session.matches))
+    }
+
     @Test @MainActor func namesFollowIndividualPanesWithoutSwitchingOrRestartingThem() async throws {
         let tmux = try PrivateTmux()
         defer { tmux.cleanup() }
