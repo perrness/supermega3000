@@ -10,7 +10,9 @@ final class ProjectHealthController {
     private(set) var history = ProjectHealthHistory.Record()
     typealias Comparison = (scope: ProjectHealthHistory.Scope, findings: [ProjectHealthHistory.Finding])
 
-    struct ResolutionReview {
+    struct ResolutionReview: Identifiable {
+        let finding: ProjectHealthHistory.Finding
+        var id: String { finding.id }
         let requestID: String
         let coverage: ProjectAudit.Coverage
     }
@@ -215,31 +217,51 @@ final class ProjectHealthController {
         for finding: ProjectHealthHistory.Finding,
         in scope: ProjectHealthHistory.Scope
     ) -> ResolutionReview? {
-        guard finding.status == .unknown, finding.latest.fingerprint != nil, let comparison,
-            comparison.scope.matches(scope),
+        guard finding.status == .unknown, finding.resolution == nil, finding.latest.fingerprint != nil,
+            let comparison, comparison.scope.matches(scope), comparison.scope.updated == scope.updated,
+            history.scopes.contains(where: { saved in
+                saved.matches(scope) && saved.updated == scope.updated
+                    && saved.findings.contains {
+                        $0.id == finding.id && $0.latest == finding.latest && $0.resolution == nil
+                    }
+            }),
             comparison.findings.contains(where: {
-                $0.id == finding.id && $0.latest == finding.latest && $0.status == .unknown
+                $0.id == finding.id && $0.latest == finding.latest && $0.status == .unknown && $0.resolution == nil
             }), let (request, result) = activeComparisonReport(),
             let coverage = ProjectHealthHistory.Scope.resolutionCoverage(for: finding, in: result)
         else { return nil }
-        return ResolutionReview(requestID: request.id, coverage: coverage)
+        return ResolutionReview(finding: finding, requestID: request.id, coverage: coverage)
     }
 
-    func confirmResolution(
-        _ finding: ProjectHealthHistory.Finding, in scope: ProjectHealthHistory.Scope,
-        review: ResolutionReview, current: @escaping () -> Bool
+    func resolutionReviews(in comparison: Comparison) -> [ResolutionReview] {
+        comparison.findings.compactMap { resolutionReview(for: $0, in: comparison.scope) }
+    }
+
+    func confirmResolutions(
+        _ reviews: [ResolutionReview], in scope: ProjectHealthHistory.Scope, current: @escaping () -> Bool
     ) async -> Bool {
-        guard let (request, result) = activeComparisonReport(), request.id == review.requestID else { return false }
-        let coverage = review.coverage
+        let ids = Set(reviews.map(\.id))
+        guard !ids.isEmpty, ids.count == reviews.count, let (request, result) = activeComparisonReport(),
+            checkout == request.checkout.checkout
+        else { return false }
         let reviewIsCurrent = {
-            guard current(), self.comparisonRequestID == request.id,
-                let shown = self.resolutionReview(for: finding, in: scope)?.coverage
-            else { return false }
-            return shown.summary == coverage.summary && shown.evidence == coverage.evidence
+            current() && self.checkout == request.checkout.checkout && self.comparisonRequestID == request.id
+                && reviews.allSatisfy { review in
+                    guard review.requestID == request.id,
+                        let shown = self.resolutionReview(for: review.finding, in: scope)?.coverage
+                    else { return false }
+                    return shown.area == review.coverage.area && shown.status == review.coverage.status
+                        && shown.summary == review.coverage.summary && shown.evidence == review.coverage.evidence
+                }
         }
         let freshness = await perform(current: reviewIsCurrent) { git in
             Self.revalidate(request, result, git: git)
-        } apply: { _ in
+        } apply: {
+            if request.id == followUp?.request.id {
+                followUpResult?.freshness = $0
+            } else {
+                self.result?.freshness = $0
+            }
         }
         guard freshness == .verified, reviewIsCurrent() else { return false }
         let now = clock()
@@ -248,29 +270,36 @@ final class ProjectHealthController {
                 current: reviewIsCurrent,
                 { record in
                     var retained = record.scope(request, version: result.report.version, now: now)
-                    guard retained.matches(scope),
-                        let index = retained.findings.firstIndex(where: {
-                            $0.id == finding.id && $0.latest == finding.latest && $0.resolution == finding.resolution
-                        })
-                    else {
-                        throw WorkspaceError(
-                            "The earlier finding changed. Prepare a new recheck before confirming resolution.")
+                    guard retained.matches(scope), retained.updated == scope.updated else { throw resolutionConflict() }
+                    for review in reviews {
+                        let finding = review.finding
+                        guard
+                            let index = retained.findings.firstIndex(where: {
+                                $0.id == finding.id && $0.latest == finding.latest && $0.resolution == nil
+                            })
+                        else { throw resolutionConflict() }
+                        retained.findings[index].status = .resolved
+                        retained.findings[index].resolution = .init(
+                            date: now, revision: result.report.revision, citations: review.coverage.evidence)
                     }
-                    retained.findings[index].status = .resolved
-                    retained.findings[index].resolution = .init(
-                        date: now, revision: result.report.revision, citations: coverage.evidence)
                     record.retain(retained)
-                }), let comparison,
-            let saved = history.scope(request, version: result.report.version, now: now)
-                .findings.first(where: { $0.id == finding.id })
+                }), let comparison
         else { return false }
-        let rows = comparison.findings.map { $0.id == finding.id ? saved : $0 }
-        let reviewed = (scope: comparison.scope, findings: rows)
+        let saved = history.scope(request, version: result.report.version, now: now)
+        let resolutions = Dictionary(
+            uniqueKeysWithValues: saved.findings.filter { ids.contains($0.id) }.map {
+                ($0.id, $0)
+            })
+        let reviewed = (scope: saved, findings: comparison.findings.map { resolutions[$0.id] ?? $0 })
         self.comparison = reviewed
         if let first = importedComparisons[request.id] {
             importedComparisons[request.id] = ImportedComparison(fingerprint: first.fingerprint, comparison: reviewed)
         }
         return true
+    }
+
+    private func resolutionConflict() -> WorkspaceError {
+        WorkspaceError("The earlier finding changed. Prepare a new recheck before confirming resolution.")
     }
 
     func prepareRecheck(_ scope: ProjectHealthHistory.Scope, current: () -> Bool) async -> ProjectAuditRequest? {
@@ -328,14 +357,18 @@ final class ProjectHealthController {
     func deactivate() {
         sequence = UUID()
         busy = false
+        source = nil
     }
 
     func select(_ checkout: ReviewCheckout?) {
-        guard self.checkout != checkout else { return }
         let sameCheckout = self.checkout.map(LibraryCheckout.init) == checkout.map(LibraryCheckout.init)
         self.checkout = checkout
         deactivate()
-        if sameCheckout {
+        if let checkout, sameCheckout {
+            request = request?.rebound(to: checkout)
+            if let followUp, let rebound = followUp.request.rebound(to: checkout) {
+                self.followUp = (rebound, followUp.finding)
+            }
             refreshHistory(offerReminder: false)
             return
         }
@@ -367,7 +400,7 @@ final class ProjectHealthController {
 
     @discardableResult
     func activate(_ draft: ProjectAuditRequest, focusedOn finding: String? = nil) -> Bool {
-        guard checkout.map(LibraryCheckout.init) == LibraryCheckout(draft.checkout.checkout) else { return false }
+        guard checkout == draft.checkout.checkout else { return false }
         sequence = UUID()
         busy = false
         comparison = nil
@@ -392,63 +425,60 @@ final class ProjectHealthController {
     func importReport(_ bytes: Data, focused: Bool = false, current: () -> Bool) async -> Bool {
         if focused {
             guard let followUp else { return false }
-            let imported =
-                await perform(current: current) { git in
-                    let report = try followUp.request.validate(bytes, git: git)
-                    guard report.report.findings.allSatisfy({ $0.id == followUp.finding }) else {
-                        throw WorkspaceError("The focused report contains an unrelated finding.")
-                    }
-                    return report
-                } apply: {
-                    followUpResult = $0
-                    compare($0, request: followUp.request, focusedOn: followUp.finding)
-                } != nil
-            if !imported, current(), !busy, self.followUp?.request.id == followUp.request.id {
-                unknownComparison(followUp.request, focusedOn: followUp.finding)
-            }
-            return imported
+            return await perform(
+                current: current,
+                onFailure: {
+                    unknownComparison(followUp.request, focusedOn: followUp.finding)
+                }
+            ) { git in
+                let report = try followUp.request.validate(bytes, git: git)
+                guard report.report.findings.allSatisfy({ $0.id == followUp.finding }) else {
+                    throw WorkspaceError("The focused report contains an unrelated finding.")
+                }
+                return report
+            } apply: {
+                followUpResult = $0
+                compare($0, request: followUp.request, focusedOn: followUp.finding)
+            } != nil
         }
         guard let request else { return false }
-        let imported =
-            await perform(current: current) { git in
-                let report = try request.validate(bytes, git: git)
-                return (report, try ProjectHealthDecisions(workspace: git.store).load(request, report))
-            } apply: { report, reasons in
-                result = report
-                dismissed = reasons
-                improvements.reset()
-                source = nil
-                compare(report, request: request, focusedOn: nil)
-            } != nil
-        if !imported, current(), !busy, self.request?.id == request.id { unknownComparison(request, focusedOn: nil) }
-        return imported
+        return await perform(current: current, onFailure: { unknownComparison(request, focusedOn: nil) }) { git in
+            let report = try request.validate(bytes, git: git)
+            return (report, try ProjectHealthDecisions(workspace: git.store).load(request, report))
+        } apply: { report, reasons in
+            result = report
+            dismissed = reasons
+            improvements.retain(report.report.findings)
+            for id in reasons.keys { improvements.exclude(id) }
+            source = nil
+            compare(report, request: request, focusedOn: nil)
+        } != nil
     }
 
     @discardableResult
     func refresh(background: Bool = false, current: () -> Bool) async -> ProjectAuditRequest.Freshness? {
-        guard let request, let result else { return nil }
-        let focusedRequest = followUp?.request
-        let focusedResult = followUpResult
-        return await perform(background: background, current: current) { git in
-            let focusedFreshness = focusedRequest.flatMap { request in
-                focusedResult.map { Self.revalidate(request, $0, git: git) }
-            }
-            return (Self.revalidate(request, result, git: git), focusedFreshness)
+        let full = request.flatMap { request in result.map { (request, $0) } }
+        let focused = followUp.flatMap { followUp in followUpResult.map { (followUp.request, $0) } }
+        guard full != nil || focused != nil else { return nil }
+        let freshness = await perform(background: background, current: current) { git in
+            (full.map { Self.revalidate($0, $1, git: git) }, focused.map { Self.revalidate($0, $1, git: git) })
         } apply: { freshness, focusedFreshness in
             if let focusedFreshness { followUpResult?.freshness = focusedFreshness }
-            if freshness != .verified { source = nil }
-            self.result?.freshness = freshness
-            do {
-                if freshness == .verified {
-                    dismissed =
-                        try self.result.map { try ProjectHealthDecisions(workspace: git.store).load(request, $0) }
-                        ?? [:]
-                }
-            } catch {
-                dismissed = [:]
-                message = error.localizedDescription
+            if let freshness {
+                self.result?.freshness = freshness
+                if freshness != .verified { source = nil }
             }
-        }?.0
+            if freshness == .verified, let request = full?.0, let refreshed = self.result {
+                do {
+                    dismissed = try ProjectHealthDecisions(workspace: git.store).load(request, refreshed)
+                    for id in dismissed.keys { improvements.exclude(id) }
+                } catch {
+                    dismissed = [:]
+                    message = error.localizedDescription
+                }
+            }
+        }
+        return freshness?.0 ?? freshness?.1
     }
 
     func monitor(interval: Duration = .seconds(12), current: () -> Bool) async {
@@ -465,7 +495,7 @@ final class ProjectHealthController {
     func checkPrompt(_ request: ProjectAuditRequest, finding: Bool, verified: Bool = false, current: () -> Bool) async
         -> Bool
     {
-        guard checkout.map(LibraryCheckout.init) == LibraryCheckout(request.checkout.checkout) else { return false }
+        guard checkout == request.checkout.checkout else { return false }
         if finding {
             guard self.request?.id == request.id else { return false }
             return await refresh(current: current) == .verified && current() && self.request?.id == request.id
@@ -479,33 +509,30 @@ final class ProjectHealthController {
         } == true
     }
 
-    func isCurrentImprovement(_ item: ProjectImprovement, endpoint: ProjectImprovement.Endpoint) -> Bool {
-        guard checkout == item.request.checkout.checkout, request?.id == item.request.id, let result,
-            result.report.findings.contains(where: { $0 == item.finding }),
-            dismissed[item.id] == nil,
-            let selected = improvements.items.first(where: { $0.id == item.id }),
-            endpoint.readOnly || (selected.approved && selected.sameProposal(as: item))
-        else { return false }
-        return true
+    func isCurrentFinding(_ finding: ProjectAudit.Finding, request: ProjectAuditRequest) -> Bool {
+        checkout == request.checkout.checkout && self.request?.id == request.id
+            && result?.freshness == .verified && result?.report.findings.contains(finding) == true
+            && dismissed[finding.id] == nil
     }
 
-    func checkImprovement(_ item: ProjectImprovement, endpoint: ProjectImprovement.Endpoint, current: () -> Bool) async
-        -> Bool
-    {
-        guard current() else { return false }
-        guard checkout == item.request.checkout.checkout else {
-            message = "Prepare an audit in the selected task and checkout before continuing."
-            return false
-        }
-        guard isCurrentImprovement(item, endpoint: endpoint), let result else { return false }
-        let fresh = await perform(current: current) { git in
-            let freshness = Self.revalidate(item.request, result, git: git)
-            if freshness == .verified, endpoint == .implement { try item.verifyWritePaths(git: git.git) }
-            return freshness
+    func improvement(for finding: ProjectAudit.Finding) -> ProjectImprovement? {
+        guard let request, isCurrentFinding(finding, request: request) else { return nil }
+        return improvements.item(finding, request: request)
+    }
+
+    func isCurrentImprovement(_ item: ProjectImprovement) -> Bool {
+        guard isCurrentFinding(item.finding, request: item.request) else { return false }
+        return improvements.item(item.finding, request: item.request).notesRevision == item.notesRevision
+    }
+
+    func checkImprovement(_ item: ProjectImprovement, current: () -> Bool) async -> Bool {
+        guard current(), isCurrentImprovement(item), let result else { return false }
+        let fresh = await perform(current: { current() && self.isCurrentImprovement(item) }) { git in
+            Self.revalidate(item.request, result, git: git)
         } apply: {
             self.result?.freshness = $0
         }
-        return fresh == .verified && current() && isCurrentImprovement(item, endpoint: endpoint)
+        return fresh == .verified && current() && isCurrentImprovement(item)
     }
 
     func open(_ citation: ProjectAudit.Evidence, current: () -> Bool) async {
@@ -545,7 +572,8 @@ final class ProjectHealthController {
     }
 
     private func perform<Value: Sendable>(
-        background: Bool = false, current: () -> Bool, read: @escaping @Sendable (ReviewGit) throws -> Value,
+        background: Bool = false, current: () -> Bool, onFailure: () -> Void = {},
+        read: @escaping @Sendable (ReviewGit) throws -> Value,
         apply: (Value) -> Void
     ) async -> Value? {
         guard current(), !busy else { return nil }
@@ -568,7 +596,10 @@ final class ProjectHealthController {
             apply(value)
             return value
         } catch {
-            if sequence == token, current(), !Task.isCancelled { message = error.localizedDescription }
+            if sequence == token, current(), !Task.isCancelled {
+                onFailure()
+                message = error.localizedDescription
+            }
             return nil
         }
     }
@@ -605,8 +636,9 @@ final class ProjectHealthSessions {
         case session(UUID)
     }
 
-    @Observable final class Entry {
+    @MainActor @Observable final class Entry {
         let controller: ProjectHealthController
+        let presentation = ProjectHealthPresentation()
         var isOpen = false
 
         init(controller: ProjectHealthController) {
@@ -615,7 +647,8 @@ final class ProjectHealthSessions {
     }
 
     private let git: ReviewGit
-    private var entries: [Scope: Entry] = [:]
+    private var entries: [LibraryCheckout: Entry] = [:]
+    private var selectedScope: Scope?
     private(set) var active: Entry?
     private(set) var activation = UUID()
 
@@ -628,43 +661,28 @@ final class ProjectHealthSessions {
 
     func select(_ scope: Scope?, checkout: ReviewCheckout?) {
         invalidate()
-        guard let scope else {
+        selectedScope = scope
+        guard scope != nil, let checkout else {
             active = nil
             return
         }
+        let key = LibraryCheckout(checkout)
         let entry =
-            entries[scope]
+            entries[key]
             ?? Entry(
                 controller: ProjectHealthController(
                     git: git,
-                    didClearHistory: { [weak self] source in
-                        self?.applyClearedHistory(from: source)
-                    }))
-        entries[scope] = entry
-        if entry.controller.checkout == checkout {
-            entry.controller.refreshHistory(offerReminder: false)
-        } else {
-            entry.controller.select(checkout)
-        }
+                    didClearHistory: { [weak self] source in self?.applyClearedHistory(from: source) }))
+        entries[key] = entry
+        entry.controller.select(checkout)
         active = entry
     }
 
-    func transferLaunch(to id: UUID, checkout: ReviewCheckout) {
-        guard let launch = entries[.launch], launch.controller.checkout == checkout,
-            entries[.session(id)] == nil
-        else { return }
-        entries[.session(id)] = launch
-        entries[.launch] = nil
-    }
-
     func retainSessions(_ ids: Set<UUID>) {
-        entries = entries.filter { scope, _ in
-            guard case .session(let id) = scope else { return true }
-            return ids.contains(id)
-        }
-        if let active, !entries.values.contains(where: { $0 === active }) {
+        if case .session(let id) = selectedScope, !ids.contains(id) {
             invalidate()
-            self.active = nil
+            active = nil
+            selectedScope = nil
         }
     }
 

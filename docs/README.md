@@ -9,7 +9,7 @@ change to review, go straight to [running checks](#run-checks).
 | Choose my skills and client | **⇧⌘I** → [Library](#set-up-library) |
 | Work on an existing issue | **⌘K** → [Run Skill](#launch-a-skill) |
 | Find a useful improvement | **⌘K** → [Analyze Project](#audit-a-project) |
-| Act on a finding | **Project Health** → [Improve Project](#implement-one-finding) |
+| Act on a finding | **Project Health** → [Fix with Agent](#fix-one-finding-with-an-agent) |
 | Run tests and inspect failures | **⌘K** → [Open Verification](#run-checks) |
 | Check acceptance criteria | **Review → Guide** → [Map Requirements](#review-each-requirement) |
 | Prevent a repeat mistake | Select lines in **Review** → **⇧⌘L** → [Prevent Recurrence](#prevent-a-repeat-mistake) |
@@ -79,26 +79,20 @@ worktree starts from a Git revision and leaves uncommitted edits behind.
 If you switch branches or edit the checkout, prepare a fresh audit before
 acting on stale findings.
 
-## Implement one finding
+## Fix one finding with an agent
 
-Suppose the audit finds that retrying a publish request can create a
-duplicate. Start with one acceptance check, such as “Two concurrent requests
-for the same post call the publisher once.”
-
-1. Choose **Select** on the finding. In **Improve Project**, reorder the
-   checklist or **Exclude** anything you want to leave for later.
-2. Fill in dependencies and unresolved decisions. Use **Generate Plan** to
-   review a proposal before editing. Architecture and instruction findings
-   can use `architecture-review` and `simplify-instructions`.
-3. For a shared change, enter the approved proposal and each exact
-   repository-relative file path on its own line. Check **Approve this
-   proposal and these paths**, choose **Implement…**, then review and
-   submit the prompt. For a personal setting, **Open Local-Only Profile**
-   takes you back to Library without changing project files.
-4. Use **Review Checkout** to compare the diff with the approved paths.
-   Those paths are instructions to the agent. When the agent finishes or
-   you cancel its work, choose **Release Implementation** to free the
+1. Choose **Fix with Agent** on a verified finding. Add optional notes under
+   **Details**. Use **More → Add to Checklist** to save a finding for later.
+2. Preview the request, insert it into the active Codex or Copilot chat and
+   submit it manually. Review the agent’s read-only investigation and proposal.
+3. Approve the proposed change explicitly in that chat before the agent edits
+   files or runs checks. Use **Review Checkout** to inspect the resulting diff.
+   When the work finishes or you cancel it, choose **Release…** to free the
    checkout for another handoff.
+
+Sessions in the same checkout share the current audit and checklist while the
+app is running. **Review Pending…** lets you inspect and confirm resolutions
+from a verified recheck.
 
 See [Project Health](project-health.md) for a disposable smoke-test example.
 
@@ -189,15 +183,17 @@ check in Verification and compare its result with the original selection.
 
 ## Recheck later
 
-Use **Re-audit** on an improvement and load the saved report with **Import
-Focused JSON** → **Import Saved Report**. For older work, open **Project
+Use **More → Recheck Finding** and load the saved report with **Import
+Focused JSON → Import Saved Report**. For older work, open **Project
 Health → Audit History and Reminders**. Recheck a finding, a feature or the
 previous scope. Use **Link Observed Check** to compare a failing case with a
 later run.
 
-An absent finding stays unknown until a complete recheck provides relevant
-coverage and you confirm the evidence in **Review Resolution**. Set a
-reminder for every 7 or 30 days, snooze for a day, or leave reminders off.
+A complete, verified recheck can show an absent finding as **Pending
+confirmation** when cited coverage explicitly identifies it as resolved.
+Use **Review Pending…** to inspect the evidence and confirm the findings
+you select. Set a reminder for every 7 or 30 days, snooze for a day, or
+leave reminders off.
 Reminders prompt you to start a check. They never run commands automatically.
 See [audit history and reminders](roadmap.md#m8m12-local-workflow).
 

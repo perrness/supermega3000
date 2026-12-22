@@ -35,7 +35,7 @@ and [M6 verification](../.agent/m6-design.md).
 | --- | --- |
 | **M8 · Library** | Select the project's local profile and preferred skills. Preview a skill request for the active Codex or Copilot tab, or copy it for the terminal. Review installation and upstream updates from the trusted skills source. |
 | **M9 · Project Health** | Open Analyze Project, prepare a read-only audit for the checkout or a subdirectory, and import the returned Project Audit v1 JSON. Review coverage and cited findings. Dismiss a finding with a local reason when appropriate. |
-| **M10 · Improve Project** | Select a finding and review its proposed scope, acceptance check and Git workspace. Prepare investigation, planning or implementation as separate actions. Review the resulting diff before publication. |
+| **M10 · Improve Project** | Open Fix with Agent from a verified finding. Review the read-only proposal and approve changes in the agent chat. Review the resulting diff before publication. |
 | **M11 · Verification and Guided Review** | Select the relevant feature journey, review its exact checks and execute them explicitly. Inspect observed JUnit cases, artifacts and checkout provenance. In Guided Review, link exact execution evidence to the applicable requirement. |
 | **M12 · Follow-up** | Recheck a finding, feature journey or the previous audit scope. Compare local evidence over time and review a selected maintenance or prevention prompt when a gap comes back. |
 
@@ -44,10 +44,11 @@ Previous Scope** prepares an audit for the earlier verified checkout and
 scope. Expand a saved finding and use **Recheck Finding** to prepare a
 focused prompt for that ID. After copying or inserting the prompt,
 submit it in the terminal and use **Import Focused JSON** → **Import Saved Report**.
-When a complete, verified recheck omits a finding with established, cited
-coverage, use **Review Resolution** to inspect the coverage summary and
-citations. Confirm that they demonstrate resolution of that specific finding.
-Until confirmed, an absent finding is shown as unknown. A change to the finding or its cited inputs makes a
+When a complete, verified recheck omits a finding, a cited coverage summary
+can mark it **Pending confirmation** with the standalone sentence
+`<id> is resolved.`. Use **Review Pending…** to inspect evidence and confirm
+one or several specific findings. An omission without that evidence leaves
+the finding unknown. A change to the finding or its cited inputs makes a
 dismissed finding visible again.
 
 **Recheck Feature** opens Verification. Select one journey and use

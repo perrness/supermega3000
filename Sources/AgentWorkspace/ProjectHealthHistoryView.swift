@@ -11,11 +11,11 @@ struct ProjectHealthHistoryView: View {
     private struct ResolutionSelection: Identifiable {
         let id = UUID()
         let scope: ProjectHealthHistory.Scope
-        let finding: ProjectHealthHistory.Finding
-        let review: ProjectHealthController.ResolutionReview
+        let reviews: [ProjectHealthController.ResolutionReview]
     }
 
     let controller: ProjectHealthController
+    let presentation: ProjectHealthPresentation
     let checkout: ReviewCheckout
     let current: () -> Bool
     let observedRun: VerificationRun?
@@ -24,15 +24,28 @@ struct ProjectHealthHistoryView: View {
     let handoff: (ProjectAuditRequest, ProjectHealthHandoff) -> Void
     let feature: (ProjectHealthJourney?) -> Void
 
-    @State private var expanded = false
     @State private var clearing = false
     @State private var selection: CheckSelection?
     @State private var detail: ReviewRequirementEvidence.Case?
     @State private var resolution: ResolutionSelection?
     @State private var resolutionError: String?
+    @State private var selectedResolutions: Set<String> = []
 
     var body: some View {
-        DisclosureGroup("Audit History and Reminders", isExpanded: $expanded) {
+        VStack(alignment: .leading, spacing: 6) {
+            if let comparison = controller.comparison {
+                let reviews = controller.resolutionReviews(in: comparison)
+                if !reviews.isEmpty {
+                    Button("Review \(reviews.count) Pending…") { openReview(reviews, scope: comparison.scope) }
+                        .disabled(controller.busy)
+                }
+            }
+            historyControls
+        }
+    }
+
+    private var historyControls: some View {
+        DisclosureGroup("Audit History and Reminders", isExpanded: presentation.expansion(.history, current: current)) {
             VStack(alignment: .leading, spacing: 8) {
                 Picker(
                     "Reminder",
@@ -72,9 +85,8 @@ struct ProjectHealthHistoryView: View {
             }
             .padding(.top, 6)
         }
-        .onAppear { expanded = controller.reminderDue || controller.comparison != nil }
-        .onChange(of: controller.reminderDue) { _, due in if due { expanded = true } }
-        .onChange(of: controller.comparison?.scope.updated) { if controller.comparison != nil { expanded = true } }
+        .onAppear(perform: openHistoryByDefault)
+        .onChange(of: controller.reminderDue) { openHistoryByDefault() }
         .confirmationDialog("Clear local audit and check comparison history for this profile?", isPresented: $clearing)
         {
             Button("Clear History", role: .destructive) { controller.clearHistory(current: current) }
@@ -128,29 +140,41 @@ struct ProjectHealthHistoryView: View {
             scope.checkout == LibraryCheckout(checkout).directory
         }
         return ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
+            LazyVStack(alignment: .leading, spacing: 8) {
                 if let comparison {
-                    Text(verbatim: "Latest comparison · " + comparison.scope.name).font(.subheadline.bold())
-                    if comparison.findings.isEmpty { Text("No comparable findings for this recheck.").font(.caption) }
-                    rows(comparison.findings, scope: comparison.scope)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(verbatim: "Latest comparison · " + comparison.scope.name).font(.subheadline.bold())
+                        if comparison.findings.isEmpty {
+                            Text("No comparable findings for this recheck.").font(.caption)
+                        }
+                    }.id(ProjectHealthPresentation.Anchor.heading)
+                    rows(comparison.findings, scope: comparison.scope, isComparison: true)
                 }
-                ForEach(scopes.indices, id: \.self) { index in
-                    let scope = scopes[index]
-                    DisclosureGroup {
+                ForEach(scopes) { scope in
+                    DisclosureGroup(isExpanded: presentation.expansion(.scope(scope.id), current: current)) {
                         Button("Recheck Scope") { prepare(scope, finding: nil) }.disabled(controller.busy)
-                        rows(scope.findings, scope: scope)
+                        rows(scope.findings, scope: scope, isComparison: false)
                     } label: {
                         Text(verbatim: "Saved scope \(scope.name) · \(scope.updated.formatted())").font(.caption)
-                    }
+                    }.id(ProjectHealthPresentation.Anchor.scope(scope.id))
                 }
-            }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .scrollTargetLayout()
         }
-        .frame(maxHeight: 260)
+        .scrollPosition(id: presentation.scroll(\.historyAnchor, current: current))
+        .frame(maxHeight: 180)
     }
 
-    private func rows(_ findings: [ProjectHealthHistory.Finding], scope: ProjectHealthHistory.Scope) -> some View {
+    private func rows(_ findings: [ProjectHealthHistory.Finding], scope: ProjectHealthHistory.Scope, isComparison: Bool)
+        -> some View
+    {
         ForEach(findings) { finding in
-            DisclosureGroup {
+            let review = isComparison ? controller.resolutionReview(for: finding, in: scope) : nil
+            DisclosureGroup(
+                isExpanded: presentation.expansion(
+                    .finding(scope.id, finding.id, comparison: isComparison), current: current)
+            ) {
                 evidence(finding.latest, label: "Latest finding evidence")
                 if let prior = finding.prior { evidence(prior, label: "Earlier finding evidence") }
                 if let resolved = finding.resolution { evidence(resolved, label: "Resolution evidence") }
@@ -162,26 +186,26 @@ struct ProjectHealthHistoryView: View {
                 }
                 checks(finding)
                 ViewThatFits {
-                    HStack { findingActions(finding, scope: scope) }
-                    VStack(alignment: .leading) { findingActions(finding, scope: scope) }
+                    HStack { findingActions(finding, scope: scope, review: review) }
+                    VStack(alignment: .leading) { findingActions(finding, scope: scope, review: review) }
                 }.disabled(controller.busy)
             } label: {
                 Text(
-                    verbatim: finding.status.rawValue + " · " + finding.id
+                    verbatim: (review == nil ? finding.status.rawValue : "Pending confirmation") + " · " + finding.id
                         + (finding.changed ? " · Changed evidence" : ""))
-            }
+            }.id(
+                isComparison
+                    ? ProjectHealthPresentation.Anchor.finding(finding.id) : .savedFinding(scope.id, finding.id))
         }
     }
 
-    @ViewBuilder private func findingActions(_ finding: ProjectHealthHistory.Finding, scope: ProjectHealthHistory.Scope)
-        -> some View
-    {
+    @ViewBuilder private func findingActions(
+        _ finding: ProjectHealthHistory.Finding, scope: ProjectHealthHistory.Scope,
+        review: ProjectHealthController.ResolutionReview?
+    ) -> some View {
         Button("Recheck Finding") { prepare(scope, finding: finding) }
-        if let review = controller.resolutionReview(for: finding, in: scope) {
-            Button("Review Resolution…") {
-                resolutionError = nil
-                resolution = .init(scope: scope, finding: finding, review: review)
-            }
+        if let review {
+            Button("Review Resolution…") { openReview([review], scope: scope, selected: [review.id]) }
         }
         if finding.latest.fingerprint != nil, let run = observedRun,
             run.plan.source != nil, !run.plan.journeys.isEmpty
@@ -202,42 +226,78 @@ struct ProjectHealthHistoryView: View {
         }
     }
 
+    private func openHistoryByDefault() {
+        if current(), controller.reminderDue { presentation.openHistoryByDefault() }
+    }
+
+    private func openReview(
+        _ reviews: [ProjectHealthController.ResolutionReview], scope: ProjectHealthHistory.Scope,
+        selected: Set<String> = []
+    ) {
+        guard current() else { return }
+        resolutionError = nil
+        selectedResolutions = selected
+        resolution = .init(scope: scope, reviews: reviews)
+    }
+
     private func reviewResolution(_ selection: ResolutionSelection) -> some View {
-        let coverage = selection.review.coverage
-        return VStack(alignment: .leading, spacing: 12) {
-            Text("Review Finding Resolution").font(.headline)
-            Text(verbatim: selection.finding.id).font(.subheadline.monospaced())
-            Text("Confirm only if the cited coverage shows that this specific finding is resolved.")
-            ScrollView {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(coverage.area.title).bold()
-                    Text(verbatim: coverage.summary)
-                    ForEach(Array(coverage.evidence.enumerated()), id: \.offset) { _, citation in
-                        Text(verbatim: citation.label).monospaced()
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .textSelection(.enabled)
+        VStack(alignment: .leading, spacing: 12) {
+            Text(selection.reviews.count == 1 ? "Review Finding Resolution" : "Review Pending Resolutions")
+                .font(.headline)
+            Text("Select the findings whose coverage and citations demonstrate resolution.")
+            if selection.reviews.count > 1 {
+                HStack {
+                    Button("Select All") { selectedResolutions = Set(selection.reviews.map(\.id)) }
+                        .disabled(selectedResolutions.count == selection.reviews.count)
+                    Button("Deselect All") { selectedResolutions = [] }
+                        .disabled(selectedResolutions.isEmpty)
+                }.disabled(controller.busy)
             }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(selection.reviews) { review in
+                        Toggle(
+                            isOn: Binding(
+                                get: { selectedResolutions.contains(review.id) },
+                                set: {
+                                    if $0 {
+                                        selectedResolutions.insert(review.id)
+                                    } else {
+                                        selectedResolutions.remove(review.id)
+                                    }
+                                })
+                        ) { Text(verbatim: review.id).monospaced() }
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(review.coverage.area.title).bold()
+                            Text(verbatim: review.coverage.summary)
+                            ForEach(Array(review.coverage.evidence.enumerated()), id: \.offset) { _, citation in
+                                Text(verbatim: citation.label).monospaced()
+                            }
+                        }.textSelection(.enabled)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.disabled(controller.busy)
             if let resolutionError { Text(verbatim: resolutionError).foregroundStyle(.red) }
             HStack {
                 Spacer()
                 Button("Cancel") { resolution = nil }.keyboardShortcut(.cancelAction)
-                Button("Confirm Resolution") {
+                Button(selection.reviews.count == 1 ? "Confirm Resolution" : "Confirm Selected") {
+                    let selected = selection.reviews.filter { selectedResolutions.contains($0.id) }
+                    let active = { current() && resolution?.id == selection.id }
                     Task {
-                        if await controller.confirmResolution(
-                            selection.finding, in: selection.scope, review: selection.review,
-                            current: { current() && resolution?.id == selection.id })
-                        {
+                        let confirmed = await controller.confirmResolutions(
+                            selected, in: selection.scope, current: active)
+                        guard active() else { return }
+                        if confirmed {
                             resolution = nil
-                        } else if resolution?.id == selection.id {
+                        } else {
                             resolutionError =
                                 controller.message ?? "The report or finding changed. Reopen the comparison."
                         }
                     }
-                }.disabled(controller.busy || !current())
+                }.disabled(controller.busy || !current() || selectedResolutions.isEmpty)
             }
-        }.padding(20).frame(width: 560, height: 360)
+        }.padding(20).frame(width: 600, height: 420)
     }
 
     private func prepare(_ scope: ProjectHealthHistory.Scope, finding: ProjectHealthHistory.Finding?) {

@@ -75,6 +75,11 @@ struct ProjectAudit: Codable, Sendable {
     var evidence: Set<Evidence> { Set(areas.flatMap(\.evidence) + findings.flatMap(\.evidence)) }
     var incomplete: Bool { truncated || !gaps.isEmpty || areas.contains { $0.status == .unknown } }
 
+    var focusedSummary: String {
+        if let finding = findings.first { return finding.impact }
+        return incomplete ? "No matching finding returned. Inspection was incomplete." : "No matching finding returned."
+    }
+
     static func decode(_ bytes: Data) throws -> Self {
         let invalid = WorkspaceError("The report does not match the Project Audit v1 format.")
         guard bytes.count <= limit else { throw WorkspaceError("The report exceeds 65,536 bytes.") }

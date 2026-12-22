@@ -72,6 +72,23 @@ struct ProjectAuditRequest: Identifiable, Sendable {
         }
     }
 
+    private init(id: String, scope: String, checkout: ProjectAuditCheckout, reportURL: URL?) {
+        self.id = id
+        self.scope = scope
+        self.checkout = checkout
+        self.reportURL = reportURL
+    }
+
+    func rebound(to selected: ReviewCheckout) -> Self? {
+        guard LibraryCheckout(checkout.checkout) == LibraryCheckout(selected) else { return nil }
+        return Self(
+            id: id, scope: scope,
+            checkout: ProjectAuditCheckout(
+                checkout: selected, scope: checkout.scope, revision: checkout.revision, branch: checkout.branch,
+                digest: checkout.digest, complete: checkout.complete, workingPaths: checkout.workingPaths),
+            reportURL: reportURL)
+    }
+
     var instruction: String {
         let revision = checkout.revision.map { ReviewPrompt.quote($0) } ?? "null"
         let delivery: String

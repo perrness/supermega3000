@@ -10,6 +10,7 @@ struct ReviewPromptEditor: View {
     var compose: (String) -> String = { $0 }
     var copyWhenStale = false
     var allowsCopy = true
+    var guidance: String? = nil
     var showsComposedPrompt = false
     let insert: (String) -> Void
     let copy: (String) -> Void
@@ -26,7 +27,7 @@ struct ReviewPromptEditor: View {
         let valid = printable && error == nil
         VStack(alignment: .leading, spacing: 12) {
             Text(verbatim: title).font(.headline)
-            Text("Edit the prompt before inserting it. Submit it manually in your agent’s terminal.")
+            Text(guidance ?? "Edit the prompt before inserting it. Submit it manually in your agent’s terminal.")
                 .foregroundStyle(.secondary)
             if showsComposedPrompt {
                 ScrollView {

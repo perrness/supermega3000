@@ -1,12 +1,52 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+@MainActor @Observable
+final class ProjectHealthPresentation {
+    enum Expansion: Hashable {
+        case history, improvement, dismissed, setup, coverage
+        case scope(ProjectHealthHistory.Scope.ID)
+        case finding(ProjectHealthHistory.Scope.ID, String, comparison: Bool)
+        case details(String, String)
+    }
+
+    enum Anchor: Hashable {
+        case heading, improvement, dismissed, setup, coverage, focused
+        case finding(String), scope(ProjectHealthHistory.Scope.ID), savedFinding(ProjectHealthHistory.Scope.ID, String)
+    }
+
+    private var expanded: [Expansion: Bool] = [:]
+    var historyAnchor: Anchor?
+    var reportAnchor: Anchor?
+
+    func isExpanded(_ section: Expansion) -> Bool { expanded[section] == true }
+
+    func openHistoryByDefault() {
+        if expanded[.history] == nil { expanded[.history] = true }
+    }
+
+    func expansion(_ section: Expansion, current: @escaping () -> Bool) -> Binding<Bool> {
+        Binding(get: { self.isExpanded(section) }, set: { if current() { self.expanded[section] = $0 } })
+    }
+
+    func scroll(_ anchor: ReferenceWritableKeyPath<ProjectHealthPresentation, Anchor?>, current: @escaping () -> Bool)
+        -> Binding<Anchor?>
+    {
+        Binding(
+            get: { self[keyPath: anchor] },
+            set: { value in
+                if current(), let value { self[keyPath: anchor] = value }
+            })
+    }
+}
+
 struct ProjectHealthInspector: View {
-    @Bindable var controller: ProjectHealthController
+    let controller: ProjectHealthController
+    let presentation: ProjectHealthPresentation
     let checkout: ReviewCheckout?
     let isCurrent: () -> Bool
     let prompt: (ProjectAuditRequest, ProjectAudit.Finding?) -> Void
-    let improve: (ProjectImprovement, ProjectImprovement.Endpoint) -> Void
+    let fix: (ProjectAudit.Finding) -> Void
     let reaudit: (ProjectAuditRequest, ProjectAudit.Finding) -> Void
     let history: ProjectHealthHistoryView?
     let openProfile: () -> Void
@@ -16,7 +56,6 @@ struct ProjectHealthInspector: View {
 
     @ViewState private var scope = ""
     @ViewState private var importTarget: ProjectAuditImportTarget?
-    @ViewState private var improving = false
     @ViewState private var reservations = ProjectImprovementReservations.shared
     @ViewState private var releasing = false
     @ViewState private var dismissal: ProjectAudit.Finding?
@@ -25,7 +64,7 @@ struct ProjectHealthInspector: View {
     @FocusState private var reasonFocused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("Project Health").font(.headline)
                 Spacer()
@@ -33,61 +72,21 @@ struct ProjectHealthInspector: View {
                 Button("Close Project Health", systemImage: "xmark", action: close).labelStyle(.iconOnly)
             }
             if let checkout {
-                Text(verbatim: ReviewFile.display(checkout.path)).font(.caption).textSelection(.enabled)
-                TextField("Subdirectory for next audit (optional)", text: $scope)
-                    .accessibilityLabel("Repository-relative subdirectory").focused($scopeFocused)
                 HStack {
-                    Button("Prepare Audit") { prepare() }
-                        .keyboardShortcut(.return, modifiers: [.command, .shift])
-                    if let request = controller.request {
-                        Button("Import JSON") {
-                            importTarget = ProjectAuditImportTarget(request: request, focused: false)
-                        }
-                        .keyboardShortcut("i", modifiers: [.control, .command])
+                    Text(verbatim: checkout.name).lineLimit(1).help(checkout.path)
+                    Spacer()
+                    if let freshness = controller.result?.freshness ?? controller.followUpResult?.freshness {
+                        Text(freshness == .verified ? "Verified" : freshness == .stale ? "Stale" : "Unverified")
+                            .help(freshness.message)
                     }
-                    if let followUp = controller.followUp {
-                        Button("Import Focused JSON") {
-                            importTarget = ProjectAuditImportTarget(request: followUp.request, focused: true)
-                        }
-                    }
-                    if controller.result != nil {
-                        Button("Refresh", systemImage: "arrow.clockwise") {
-                            Task { await controller.refresh(current: isCurrent) }
-                        }.labelStyle(.iconOnly)
-                    }
-                }
-                .disabled(controller.busy)
-                if let request = controller.request {
-                    Text(
-                        verbatim:
-                            "Active request scope \(ReviewFile.display(request.scope)) · HEAD \(request.checkout.revision ?? "unavailable")"
-                    )
-                    .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                }
+                }.font(.caption).foregroundStyle(.secondary)
+                importControls
                 if let message = controller.message {
-                    Text(verbatim: message).foregroundStyle(.red).textSelection(.enabled)
+                    Text(verbatim: message).font(.caption).foregroundStyle(.red).textSelection(.enabled)
                 }
-                if let reservation = reservations.reservation(for: checkout) {
-                    Text(verbatim: "Implementation reserved for \(reservation.finding)")
-                    HStack {
-                        Button("Review Checkout", action: review)
-                        if reservation.inserted {
-                            Button("Release Implementation…") { releasing = true }
-                                .confirmationDialog("Release implementation reservation?", isPresented: $releasing) {
-                                    Button("Release") {
-                                        guard isCurrent() else { return }
-                                        reservations.release(reservation, in: checkout)
-                                    }
-                                } message: {
-                                    Text(
-                                        "Finish or cancel the request in the agent terminal before releasing. Release allows another implementation in this checkout."
-                                    )
-                                }
-                        }
-                    }
-                }
-                if let history { history.id(LibraryCheckout(checkout)) }
-                if let result = controller.result { report(result) }
+                if let reservation = reservations.reservation(for: checkout) { reserved(reservation, in: checkout) }
+                report
+                if let history { history }
             } else {
                 ContentUnavailableView("No Verified Checkout Selected", systemImage: "folder")
             }
@@ -96,14 +95,7 @@ struct ProjectHealthInspector: View {
         .padding(14)
         .onAppear {
             scope = controller.request?.scope == "." ? "" : controller.request?.scope ?? ""
-            scopeFocused = true
-        }
-        .onChange(of: checkout.map(LibraryCheckout.init)) {
-            scope = ""
-            importTarget = nil
-            dismissal = nil
-            improving = false
-            releasing = false
+            if controller.request == nil { scopeFocused = true }
         }
         .sheet(item: $importTarget) { target in
             ProjectAuditImportSheet(
@@ -123,12 +115,13 @@ struct ProjectHealthInspector: View {
             }
             .padding(20).frame(width: 440).task { reasonFocused = true }
         }
-        .sheet(item: $controller.source) { source in
+        .sheet(item: Binding(get: { controller.source }, set: { if isCurrent() { controller.source = $0 } })) {
+            source in
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Text(verbatim: source.citation.label).font(.headline)
                     Spacer()
-                    Button("Close") { controller.source = nil }.keyboardShortcut(.cancelAction)
+                    Button("Close") { if isCurrent() { controller.source = nil } }.keyboardShortcut(.cancelAction)
                 }
                 ScrollView([.horizontal, .vertical]) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -140,8 +133,140 @@ struct ProjectHealthInspector: View {
                         }
                     }.textSelection(.enabled)
                 }
+            }.padding(20).frame(minWidth: 560, minHeight: 300)
+        }
+    }
+
+    private func reserved(_ reservation: ProjectImprovementReservations.Reservation, in checkout: ReviewCheckout)
+        -> some View
+    {
+        VStack(alignment: .leading, spacing: 4) {
+            if reservation.inserted {
+                Text(verbatim: "Fix reserved · \(reservation.finding)").font(.caption.bold())
+                Text("The prompt was inserted in the original agent chat.").font(.caption)
+            } else {
+                Text(verbatim: "Preparing fix · \(reservation.finding)").font(.caption.bold())
             }
-            .padding(20).frame(minWidth: 560, minHeight: 300)
+            ViewThatFits {
+                HStack { reservationActions(reservation, in: checkout) }
+                VStack(alignment: .leading) { reservationActions(reservation, in: checkout) }
+            }
+        }
+        .confirmationDialog("Release the fix reservation?", isPresented: $releasing) {
+            Button("Release") {
+                if isCurrent() { reservations.release(reservation, in: checkout) }
+            }
+        } message: {
+            Text(
+                "If the request is still active, finish or cancel it in the original agent chat before releasing this checkout."
+            )
+        }
+    }
+
+    @ViewBuilder private func reservationActions(
+        _ reservation: ProjectImprovementReservations.Reservation, in checkout: ReviewCheckout
+    ) -> some View {
+        Button("Review Checkout", action: review)
+        if reservation.inserted { Button("Release…") { releasing = true } }
+    }
+
+    private var report: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 10) {
+                if let result = controller.result, let request = controller.request {
+                    let open = result.report.findings.filter { controller.dismissed[$0.id] == nil }
+                    let dismissed = result.report.findings.filter { controller.dismissed[$0.id] != nil }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("\(open.count) open findings").font(.subheadline.bold())
+                        if result.freshness != .verified { Text(result.freshness.message).font(.caption) }
+                        if result.report.incomplete { Text("Inspection was incomplete.").font(.caption) }
+                    }.id(ProjectHealthPresentation.Anchor.heading)
+                    if pendingGitChange {
+                        Text("Open and audit the destination checkout before starting a fix.").font(.caption)
+                    }
+                    ForEach(open) { finding in
+                        findingRow(finding, request: request, verified: result.freshness == .verified)
+                            .id(ProjectHealthPresentation.Anchor.finding(finding.id))
+                    }
+                    if !dismissed.isEmpty {
+                        DisclosureGroup(
+                            "Dismissed (\(dismissed.count))",
+                            isExpanded: presentation.expansion(.dismissed, current: isCurrent)
+                        ) {
+                            ForEach(dismissed) { finding in
+                                findingRow(finding, request: request, verified: result.freshness == .verified)
+                            }
+                        }.id(ProjectHealthPresentation.Anchor.dismissed)
+                    }
+                    DisclosureGroup(
+                        "Checklist (\(controller.improvements.ids.count))",
+                        isExpanded: presentation.expansion(.improvement, current: isCurrent)
+                    ) {
+                        ProjectImprovementView(controller: controller, isCurrent: isCurrent, openProfile: openProfile)
+                    }.id(ProjectHealthPresentation.Anchor.improvement)
+                    coverage(result).id(ProjectHealthPresentation.Anchor.coverage)
+                }
+                if let followUp = controller.followUp {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: "Focused audit · \(followUp.finding)").font(.subheadline.bold())
+                        if let result = controller.followUpResult {
+                            Text(result.freshness.message).font(.caption)
+                            Text(verbatim: result.report.focusedSummary)
+                            if result.report.incomplete && !result.report.findings.isEmpty {
+                                Text("Inspection was incomplete.").font(.caption)
+                            }
+                            reportGaps(result.report)
+                        }
+                    }.id(ProjectHealthPresentation.Anchor.focused)
+                }
+                if let checkout {
+                    if controller.request == nil {
+                        auditSetup(for: checkout)
+                    } else {
+                        DisclosureGroup("Audit Setup", isExpanded: presentation.expansion(.setup, current: isCurrent)) {
+                            auditSetup(for: checkout)
+                        }.id(ProjectHealthPresentation.Anchor.setup)
+                    }
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading).scrollTargetLayout()
+        }.scrollPosition(id: presentation.scroll(\.reportAnchor, current: isCurrent))
+    }
+
+    private func auditSetup(for checkout: ReviewCheckout) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(verbatim: ReviewFile.display(checkout.path)).font(.caption).textSelection(.enabled)
+            if let request = controller.request {
+                Text(
+                    verbatim:
+                        "Scope \(ReviewFile.display(request.scope)) · HEAD \(request.checkout.revision ?? "unavailable")"
+                )
+                .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            TextField("Subdirectory (optional)", text: $scope)
+                .accessibilityLabel("Repository-relative subdirectory").focused($scopeFocused)
+            Button("Prepare Audit") { prepare() }.keyboardShortcut(.return, modifiers: [.command, .shift])
+        }.disabled(controller.busy)
+    }
+
+    private var importControls: some View {
+        ViewThatFits {
+            HStack { imports }
+            VStack(alignment: .leading, spacing: 6) { imports }
+        }.disabled(controller.busy)
+    }
+
+    @ViewBuilder private var imports: some View {
+        if let request = controller.request {
+            Button("Import JSON") { importTarget = .init(request: request, focused: false) }
+                .keyboardShortcut("i", modifiers: [.control, .command])
+        }
+        if let followUp = controller.followUp {
+            Button("Import Focused JSON") { importTarget = .init(request: followUp.request, focused: true) }
+        }
+        if controller.result != nil || controller.followUpResult != nil {
+            Button("Refresh", systemImage: "arrow.clockwise") {
+                Task { await controller.refresh(current: isCurrent) }
+            }.labelStyle(.iconOnly)
         }
     }
 
@@ -154,128 +279,108 @@ struct ProjectHealthInspector: View {
 
     private func dismiss(_ finding: ProjectAudit.Finding) {
         let reason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !reason.isEmpty else { return }
+        guard !reason.isEmpty, let request = controller.request,
+            controller.isCurrentFinding(finding, request: request)
+        else { return }
         dismissal = nil
         Task { await controller.decide(reason, finding: finding, current: isCurrent) }
     }
 
-    private func report(_ result: ProjectAuditResult) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                Text(result.freshness.message).foregroundStyle(.secondary)
-                if result.freshness == .unverified && !result.evidenceCovered {
-                    Text("Some cited paths were outside the prepared working-tree snapshot.")
-                        .foregroundStyle(.secondary)
-                }
-                if !result.report.findings.isEmpty {
-                    DisclosureGroup("Improve Project", isExpanded: $improving) {
-                        if let checkout {
-                            ProjectImprovementView(
-                                controller: controller, checkout: checkout, isCurrent: isCurrent,
-                                pendingGitChange: pendingGitChange, improve: improve, reaudit: reaudit,
-                                openProfile: openProfile, review: review)
-                        }
-                    }
-                }
-                if result.report.findings.isEmpty {
-                    Text(
-                        result.report.incomplete
-                            ? "No findings returned. Inspection was incomplete."
-                            : "No findings returned."
-                    ).font(.headline)
-                } else {
-                    Text("Findings").font(.headline)
-                    ForEach(result.report.areas) { coverage in
-                        let findings = result.report.findings.filter {
-                            $0.area == coverage.area && controller.dismissed[$0.id] == nil
-                        }
-                        if !findings.isEmpty {
-                            Text(coverage.area.title).font(.subheadline.bold())
-                            ForEach(findings) { finding in
-                                findingDetails(finding, verified: result.freshness == .verified)
-                            }
-                        }
-                    }
-                    let dismissed = result.report.findings.filter { controller.dismissed[$0.id] != nil }
-                    if !dismissed.isEmpty {
-                        DisclosureGroup("Dismissed (\(dismissed.count))") {
-                            ForEach(dismissed) { finding in
-                                findingDetails(finding, verified: result.freshness == .verified)
-                            }
-                        }
-                    }
-                }
-                Divider()
-                Text("Coverage").font(.headline)
-                ForEach(result.report.areas) { coverage in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("\(coverage.area.title) · \(coverage.status.rawValue)").bold()
-                        Text(verbatim: coverage.summary)
-                        citations(coverage.evidence, verified: result.freshness == .verified)
-                    }
-                }
-                if !result.report.gaps.isEmpty || result.report.truncated {
-                    Divider()
-                    Text("Evidence Gaps").font(.headline)
-                    if result.report.truncated { Text("The report was truncated at the producer’s limits.") }
-                    ForEach(Array(result.report.gaps.enumerated()), id: \.offset) { _, gap in
-                        Text(verbatim: "\(gap.area?.title ?? "Checkout"): \(gap.reason)")
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+    private func findingRow(_ finding: ProjectAudit.Finding, request: ProjectAuditRequest, verified: Bool) -> some View
+    {
+        let available = verified && !controller.busy
+        let included = controller.improvements.ids.contains(finding.id)
+        let canFix = available && !pendingGitChange && checkout.map { reservations.reservation(for: $0) == nil } == true
+        let sameFinding = {
+            isCurrent() && controller.request?.id == request.id
+                && controller.result?.report.findings.contains(finding) == true
         }
-    }
-
-    private func findingDetails(_ finding: ProjectAudit.Finding, verified: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(verbatim: "\(finding.priority.rawValue.capitalized) · \(finding.id)").bold()
-            Text(verbatim: "Impact: \(finding.impact)")
-            Text(verbatim: "Proposed action: \(finding.remedy)")
-            Text(verbatim: "Effort: \(finding.effort.rawValue)")
-            Text(verbatim: "Verification: \(finding.acceptanceCheck)")
-            citations(finding.evidence, verified: verified)
+        let current = { sameFinding() && controller.isCurrentFinding(finding, request: request) }
+        return VStack(alignment: .leading, spacing: 6) {
+            let heading = finding.id.split(separator: ".").last.map(String.init) ?? finding.id
+            Text(verbatim: heading.replacingOccurrences(of: "-", with: " ").capitalized).font(.subheadline.bold())
+            Text("\(finding.priority.rawValue.capitalized) · \(finding.area.title)")
+                .font(.caption).foregroundStyle(.secondary)
+            Text(verbatim: finding.impact).font(.callout).fixedSize(horizontal: false, vertical: true)
             if let dismissed = controller.dismissed[finding.id] {
-                Text(verbatim: "Dismissed: \(dismissed)")
+                Text(verbatim: dismissed).font(.caption).foregroundStyle(.secondary)
                 Button("Restore") { Task { await controller.decide(nil, finding: finding, current: isCurrent) } }
-                    .disabled(!verified || controller.busy)
+                    .disabled(!available)
             } else {
                 HStack {
-                    Button("Investigate") {
-                        guard let request = controller.request else { return }
-                        Task {
-                            if await controller.checkPrompt(request, finding: true, current: isCurrent) {
-                                prompt(request, finding)
-                            }
-                        }
-                    }
-                    Button("Recheck") {
-                        guard let previous = controller.request else { return }
-                        Task {
-                            if let request = await controller.prepare(previous.scope, current: isCurrent) {
-                                reaudit(request, finding)
-                            }
-                        }
-                    }
-                    Button("Dismiss…") {
-                        reason = ""
-                        dismissal = finding
-                    }
-                    if improving, let request = controller.request {
-                        let included = controller.improvements.items.contains { $0.id == finding.id }
-                        Button(included ? "Exclude" : "Select") {
+                    Button("Fix with Agent") { fix(finding) }.buttonStyle(.borderedProminent).disabled(!canFix)
+                    Menu("More", systemImage: "ellipsis.circle") {
+                        Button("Investigate") { if current() { prompt(request, finding) } }.disabled(!available)
+                        Button(included ? "Remove from Checklist" : "Add to Checklist") {
+                            guard current() else { return }
                             if included {
                                 controller.improvements.exclude(finding.id)
                             } else {
-                                controller.improvements.include(finding, from: request)
+                                controller.improvements.include(finding.id)
+                            }
+                        }.disabled(!available)
+                        Button("Recheck Finding") {
+                            Task {
+                                if let draft = await controller.prepare(request.scope, current: sameFinding) {
+                                    reaudit(draft, finding)
+                                }
                             }
                         }
+                        Button("Dismiss…") {
+                            guard current() else { return }
+                            reason = ""
+                            dismissal = finding
+                        }.disabled(!available)
+                    }.menuStyle(.borderlessButton).fixedSize().disabled(controller.busy)
+                }
+            }
+            DisclosureGroup(
+                "Details", isExpanded: presentation.expansion(.details(request.id, finding.id), current: isCurrent)
+            ) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: "\(finding.priority.rawValue.capitalized) · \(finding.id)").font(
+                        .caption.monospaced())
+                    Text(verbatim: finding.remedy)
+                    Text(verbatim: "Verification · \(finding.acceptanceCheck)")
+                    citations(finding.evidence, verified: verified)
+                    if controller.dismissed[finding.id] == nil {
+                        TextField(
+                            "Optional notes for the agent",
+                            text: Binding(
+                                get: { controller.improvements.notes(for: finding.id) },
+                                set: { if current() { controller.improvements.setNotes($0, for: finding.id) } }),
+                            axis: .vertical
+                        )
+                        .lineLimit(1...4).disabled(!verified)
                     }
-                }.disabled(!verified || controller.busy)
+                }.font(.caption).padding(.top, 4)
             }
         }
         .padding(8).frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    private func coverage(_ result: ProjectAuditResult) -> some View {
+        DisclosureGroup("Coverage", isExpanded: presentation.expansion(.coverage, current: isCurrent)) {
+            if result.freshness == .unverified && !result.evidenceCovered {
+                Text("Some cited paths were outside the prepared working-tree snapshot.")
+            }
+            ForEach(result.report.areas) { coverage in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("\(coverage.area.title) · \(coverage.status.rawValue)").bold()
+                    Text(verbatim: coverage.summary)
+                    citations(coverage.evidence, verified: result.freshness == .verified)
+                }.font(.caption).padding(.vertical, 4)
+            }
+            reportGaps(result.report)
+        }
+    }
+
+    @ViewBuilder private func reportGaps(_ report: ProjectAudit) -> some View {
+        if report.truncated { Text("The report was truncated at the producer’s limits.").font(.caption) }
+        ForEach(Array(report.gaps.enumerated()), id: \.offset) { _, gap in
+            Text(verbatim: "\(gap.area?.title ?? "Checkout") · \(gap.reason)").font(.caption)
+        }
     }
 
     private func citations(_ evidence: [ProjectAudit.Evidence], verified: Bool) -> some View {
@@ -283,9 +388,8 @@ struct ProjectHealthInspector: View {
             Button {
                 Task { await controller.open(citation, current: isCurrent) }
             } label: {
-                Text(verbatim: citation.label).font(.callout.monospaced())
-            }
-            .buttonStyle(.link).disabled(!verified || controller.busy)
+                Text(verbatim: citation.label).font(.caption.monospaced()).multilineTextAlignment(.leading)
+            }.buttonStyle(.link).disabled(!verified || controller.busy)
         }
     }
 }

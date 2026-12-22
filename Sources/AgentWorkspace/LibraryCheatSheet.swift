@@ -59,16 +59,16 @@ struct LibraryCheatSheet: View {
                 "Check the report’s coverage and open a citation. Prepare a fresh audit if the checkout changes before you act.",
             ], example: Example(destination: "Analyze Project scope field", text: "Sources/AgentWorkspace")),
         Topic(
-            title: "Implement an audit finding", route: "Project Health → Improve Project",
+            title: "Fix an audit finding", route: "Project Health → Fix with Agent",
             steps: [
-                "Select a finding, exclude unrelated items and fill in Dependencies and Unresolved decisions. Enter None where applicable. Use Generate Plan to review the approach.",
-                "Open Shared Repository Change. Enter the Approved proposal and the exact repository-relative write paths, one per line. Approve both and choose Implement… to prepare the prompt.",
-                "Check the diff with Review Checkout. When the agent finishes or you cancel, choose Release Implementation.",
+                "On a verified finding, choose Fix with Agent. Use Details for optional notes or the More menu to add the finding to the checklist.",
+                "Preview and insert the prompt, then submit it in the active agent terminal. Review the read-only proposal and approve changes explicitly in the chat.",
+                "Inspect the diff with Review Checkout. When the agent finishes or you cancel, release the fix reservation.",
             ],
             example: Example(
-                destination: "Approved proposal in Shared Repository Change",
+                destination: "Optional notes under Details",
                 text:
-                    "Deduplicate concurrent publish requests for the same post. Add a regression test that verifies the publisher is called once."
+                    "A retry for the same post should only publish once. Include a regression check for concurrent requests."
             )),
         Topic(
             title: "Run verification checks", route: "\(menu) → Open Verification",
@@ -118,9 +118,9 @@ struct LibraryCheatSheet: View {
         Topic(
             title: "Recheck a finding", route: "Project Health → Audit History and Reminders",
             steps: [
-                "Choose Re-audit on an improvement or Recheck Finding in history. Open Import Focused JSON and choose Import Saved Report. For Recheck Scope or Recheck Previous Scope, open Import JSON.",
+                "Choose More → Recheck Finding on a report or Recheck Finding in history. Open Import Focused JSON and choose Import Saved Report. For Recheck Scope or Recheck Previous Scope, open Import JSON.",
                 "Recheck Feature opens Verification. Choose a journey and use Run Relevant to preview its checks.",
-                "Run a recipe journey with a captured JUnit case to use Link Observed Check. Confirm the result in Review Resolution after checking coverage.",
+                "Use Review Pending to select and confirm resolutions after reading the coverage and citations. Use Link Observed Check to attach a captured JUnit case.",
                 "Reminders prompt you to start a new check. Schedule one from history if you want to revisit the finding.",
             ]),
         Topic(

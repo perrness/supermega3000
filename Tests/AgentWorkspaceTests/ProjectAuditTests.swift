@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import SwiftUI
 import Testing
 
 @testable import AgentWorkspace
@@ -287,6 +289,38 @@ struct ProjectAuditPromptTests {
             reader: LibraryCatalog(home: fixture.gitFixture.root.path, environment: [:]))
     }
 
+    @Test func fullRecheckIncludesAllRetainedIDsWithinPromptLimit() throws {
+        let fixture = try AuditFixture()
+        let request = try fixture.request()
+        let ids = (1...ProjectHealthHistory.findingLimit).map { "tests.\($0)-" + String(repeating: "a", count: 151) }
+        let now = Date()
+        var history = ProjectHealthHistory.Record()
+        var scope = history.scope(request, version: 1, now: now)
+        let prior = ProjectHealthHistory.Evidence(
+            date: now, revision: request.checkout.revision, fingerprint: "earlier",
+            citations: [])
+        scope.findings = ids.map { .init(id: $0, area: .tests, status: .stillOpen, latest: prior) }
+        history.retain(scope)
+        let candidates = history.scope(request, version: 1, now: now).resolutionCandidates
+        #expect(candidates == ids)
+        scope.findings[0].status = .resolved
+        scope.findings[0].resolution = prior
+        history.retain(scope)
+        #expect(history.scope(request, version: 1, now: now).resolutionCandidates == Array(ids.dropFirst()))
+        let full = ProjectAuditPrompt(
+            request: request, finding: nil, launch: launch(in: fixture), resolutionCandidates: candidates)
+        let text = full.compose("")
+        #expect(ReviewPrompt.accepts(text))
+        #expect(ids.allSatisfy { text.contains($0) })
+        let finding = try #require(ProjectAudit.decode(fixture.original).findings.first)
+        let focused = ProjectAuditPrompt(
+            request: request, finding: nil, launch: launch(in: fixture),
+            focusedFinding: finding, resolutionCandidates: candidates)
+        let focusedText = focused.compose("")
+        #expect(focusedText.contains("Earlier finding IDs: " + ReviewPrompt.quote(finding.id)))
+        #expect(ids.allSatisfy { !focusedText.contains($0) })
+    }
+
     @Test func investigationUsesSelectedProviderAndKeepsActiveReport() async throws {
         let fixture = try AuditFixture()
         try writeSkill("investigate", to: fixture.gitFixture.repository, location: ".codex/skills")
@@ -430,7 +464,7 @@ struct ProjectAuditPromptTests {
         #expect(reachedTerminal && health.followUp == nil && health.result?.report.requestId == original.id)
     }
 
-    @Test func implementationWithIncompatibleSkillCanNeitherCopyNorInsert() async throws {
+    @Test func fixWithIncompatibleSkillCanNeitherCopyNorInsert() async throws {
         let fixture = try AuditFixture()
         try writeSkill("orchestrate", to: fixture.gitFixture.repository, location: ".codex/skills")
         let health = ProjectHealthController(git: fixture.git)
@@ -438,25 +472,17 @@ struct ProjectAuditPromptTests {
         let request = try #require(await health.prepareActive(".") { true })
         #expect(await health.importReport(try fixture.response(request)) { true })
         let finding = try #require(health.result?.report.findings.first)
-        health.improvements.include(finding, from: request)
-        var item = try #require(health.improvements.items.first)
-        item.proposal = "Add a smoke check"
-        item.dependencies = "None"
-        item.decisions = "None"
-        item.paths = "README.md"
-        health.improvements.update(item)
-        item.approved = true
-        health.improvements.update(item)
+        let item = try #require(health.improvement(for: finding))
         let chat = ReviewChat(sessionID: UUID(), provider: .copilot, isAvailable: { true }) { _, _ in
             Issue.record("An implementation with an incompatible skill reached the terminal")
             return true
         }
         let draft = ProjectAuditPrompt(
             request: request, finding: nil, launch: launch(in: fixture, chat: chat),
-            improvement: item, endpoint: .implement)
+            improvement: item)
         let preview = try #require(await draft.prepared(in: health) { true })
         #expect(!preview.allowsCopy && preview.chat == nil)
-        #expect(preview.contentError?.contains("unambiguous orchestrate skill") == true)
+        #expect(preview.contentError?.contains("unambiguous correct or orchestrate skill") == true)
         let text = preview.compose("")
         #expect(
             await !preview.copy(text, in: health, current: { true }) { _ in
@@ -518,6 +544,8 @@ struct ProjectHealthTests {
         let anotherTask = ReviewCheckout(task: .explore, repository: fixture.checkout.repository, managed: nil)
         controller.select(anotherTask)
         #expect(controller.request?.id == request.id)
+        #expect(controller.request?.checkout.checkout == anotherTask)
+        #expect(controller.request?.reportURL == request.reportURL)
         #expect(await controller.importReport(bytes, current: { true }))
         #expect(controller.result?.freshness == .unverified)
 
@@ -625,51 +653,91 @@ struct ProjectHealthTests {
     }
 
     @Test(arguments: [false, true])
-    func restoresIndependentSessionHealth(usingDifferentCheckout: Bool) async throws {
+    func restoresCheckoutHealth(usingDifferentCheckout: Bool) async throws {
         let fixture = try AuditFixture()
         let firstScope = ProjectHealthSessions.Scope.session(UUID())
         let secondScope = ProjectHealthSessions.Scope.session(UUID())
         let otherCheckout = usingDifferentCheckout ? try fixture.clone("Second session") : fixture.checkout
         let sessions = ProjectHealthSessions(git: fixture.git)
-
         sessions.select(firstScope, checkout: fixture.checkout)
         let first = try #require(sessions.active)
         first.isOpen = true
-        let firstRequest = try #require(await first.controller.prepareActive(".", current: { true }))
-        #expect(await first.controller.importReport(try fixture.response(firstRequest), current: { true }))
+        let request = try #require(await first.controller.prepareActive(".", current: { true }))
+        #expect(await first.controller.importReport(try fixture.response(request), current: { true }))
         let finding = try #require(first.controller.result?.report.findings.first)
-        first.controller.improvements.include(finding, from: firstRequest)
-
-        // Discovery can temporarily leave a selected session unresolved.
+        first.controller.improvements.include(finding.id)
+        first.controller.improvements.setNotes("Keep the local workflow", for: finding.id)
+        first.presentation.reportAnchor = .finding(finding.id)
+        first.presentation.expansion(.improvement, current: { true }).wrappedValue = true
+        let before = sessions.activation
         sessions.select(nil, checkout: otherCheckout)
         #expect(sessions.active == nil)
         sessions.select(secondScope, checkout: otherCheckout)
         let second = try #require(sessions.active)
-        #expect(!second.isOpen)
-        #expect(second.controller.result == nil)
-        #expect(second.controller.improvements.items.isEmpty)
-        let secondRequest = try #require(await second.controller.prepareActive(".", current: { true }))
-        #expect(await second.controller.importReport(try fixture.response(secondRequest), current: { true }))
-        second.controller.setCadence(.weekly, current: { true })
+        #expect(sessions.activation != before)
+        #expect((first === second) == !usingDifferentCheckout)
+        #expect(second.isOpen == !usingDifferentCheckout)
+        #expect(second.controller.improvements.ids == (usingDifferentCheckout ? [] : [finding.id]))
+        #expect(second.controller.result?.report.findings.first == (usingDifferentCheckout ? nil : finding))
+        #expect(second.presentation.reportAnchor == (usingDifferentCheckout ? nil : .finding(finding.id)))
 
         sessions.select(.launch, checkout: fixture.checkout)
-        let launch = try #require(sessions.active)
-        #expect(!launch.isOpen)
-        #expect(launch.controller.request == nil)
-
+        #expect(sessions.active === first)
         sessions.select(firstScope, checkout: fixture.checkout)
         #expect(sessions.active === first)
-        #expect(sessions.active?.isOpen == true)
-        #expect(sessions.active?.controller.request?.id == firstRequest.id)
-        #expect(sessions.active?.controller.result?.report.findings.first == finding)
-        #expect(sessions.active?.controller.improvements.items.map(\.id) == [finding.id])
-        if !usingDifferentCheckout { #expect(first.controller.history.cadence == .weekly) }
+        #expect(first.controller.request?.id == request.id)
+        #expect(first.controller.comparison != nil)
+        #expect(first.presentation.isExpanded(.improvement))
+        #expect(first.controller.improvements.notes(for: finding.id) == "Keep the local workflow")
+    }
 
-        sessions.select(secondScope, checkout: otherCheckout)
-        #expect(sessions.active === second)
-        #expect(sessions.active?.isOpen == false)
-        #expect(sessions.active?.controller.request?.id == secondRequest.id)
-        #expect(sessions.active?.controller.result != nil)
+    @Test func hostedInspectorFitsNarrowPanelAndRestoresCheckoutPresentation() async throws {
+        _ = NSApplication.shared
+        let fixture = try AuditFixture()
+        let sessions = ProjectHealthSessions(git: fixture.git)
+        let first = ProjectHealthSessions.Scope.session(UUID())
+        sessions.select(first, checkout: fixture.checkout)
+        let entry = try #require(sessions.active)
+        let controller = entry.controller
+        let request = try #require(await controller.prepareActive(".") { true })
+        #expect(await controller.importReport(try fixture.response(request)) { true })
+        let finding = try #require(controller.result?.report.findings.first)
+
+        func panel() -> some View {
+            let activation = sessions.activation
+            let current = { sessions.activation == activation }
+            return ProjectHealthInspector(
+                controller: controller, presentation: entry.presentation, checkout: fixture.checkout,
+                isCurrent: current, prompt: { _, _ in }, fix: { _ in }, reaudit: { _, _ in },
+                history: ProjectHealthHistoryView(
+                    controller: controller, presentation: entry.presentation, checkout: fixture.checkout,
+                    current: current, observedRun: nil, runCurrent: { _ in false },
+                    recheck: { _, _ in }, handoff: { _, _ in }, feature: { _ in }),
+                openProfile: {}, review: {}, pendingGitChange: false, close: {}
+            ).id(activation)
+        }
+        let host = NSHostingView(rootView: panel())
+        host.sizingOptions = .minSize
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 350, height: 450),
+            styleMask: [.resizable, .titled], backing: .buffered, defer: true)
+        window.contentView = host
+        defer { window.contentView = nil }
+        window.layoutIfNeeded()
+        #expect(host.bounds.width == 350)
+        #expect(host.fittingSize.width <= 350)
+        #expect(!entry.presentation.isExpanded(.history))
+
+        let active = sessions.activation
+        let details = entry.presentation.expansion(
+            .details(request.id, finding.id), current: { sessions.activation == active })
+        details.wrappedValue = true
+        sessions.select(.session(UUID()), checkout: fixture.checkout)
+        host.rootView = panel()
+        window.layoutIfNeeded()
+        details.wrappedValue = false
+        #expect(entry.presentation.isExpanded(.details(request.id, finding.id)))
+        #expect(host.fittingSize.width <= 350)
     }
 
     @Test func invalidatesInFlightHealthImportWhenReturningToSession() async throws {
@@ -739,59 +807,40 @@ struct ProjectHealthTests {
         #expect(!unrelated.history.importedRequests.isEmpty)
     }
 
-    @Test func retainsUnresolvedSessionsAndDropsConfirmedExits() throws {
+    @Test func launchAndExitRetainCheckoutHealthAndRebindRequests() async throws {
         let fixture = try AuditFixture()
         let id = UUID()
         let sessions = ProjectHealthSessions(git: fixture.git)
         sessions.select(.launch, checkout: fixture.checkout)
         let launch = try #require(sessions.active)
-        sessions.select(.session(id), checkout: fixture.checkout)
-        let original = try #require(sessions.active)
-        original.isOpen = true
-
-        sessions.select(nil, checkout: nil)
-        sessions.retainSessions([id])
-        sessions.select(.session(id), checkout: fixture.checkout)
-        #expect(sessions.active === original)
-        #expect(sessions.active?.isOpen == true)
-
+        launch.isOpen = true
+        let request = try #require(await launch.controller.prepareActive(".") { true })
+        #expect(await launch.controller.importReport(try fixture.response(request)) { true })
+        let finding = try #require(launch.controller.result?.report.findings.first)
+        let focused = try #require(await launch.controller.prepare(".") { true })
+        #expect(launch.controller.activate(focused, focusedOn: finding.id))
+        launch.controller.improvements.setNotes("Keep this note without selecting the finding", for: finding.id)
+        let changedTask = ReviewCheckout(task: .explore, repository: fixture.checkout.repository, managed: nil)
+        let activation = sessions.activation
+        sessions.select(.session(id), checkout: changedTask)
+        #expect(sessions.active === launch)
+        #expect(launch.controller.request?.id == request.id)
+        #expect(launch.controller.request?.reportURL == request.reportURL)
+        #expect(launch.controller.followUp?.request.id == focused.id)
+        #expect(launch.controller.followUp?.request.reportURL == focused.reportURL)
+        #expect(launch.controller.followUp?.request.checkout.checkout == changedTask)
+        let fix = try #require(launch.controller.improvement(for: finding))
+        #expect(fix.task == .explore && !fix.notes.isEmpty)
+        #expect(!launch.controller.activate(request))
+        #expect(
+            !(await launch.controller.importReport(try fixture.response(request)) { sessions.activation == activation })
+        )
         sessions.retainSessions([])
         #expect(sessions.active == nil)
-        sessions.select(.session(id), checkout: fixture.checkout)
-        #expect(sessions.active !== original)
         sessions.select(.launch, checkout: fixture.checkout)
         #expect(sessions.active === launch)
-    }
-
-    @Test func transfersPreparedLaunchAuditOnceWhileAnotherSessionIsFocused() async throws {
-        let fixture = try AuditFixture()
-        let clone = try fixture.clone("Different checkout")
-        let sessions = ProjectHealthSessions(git: fixture.git)
-        sessions.select(.launch, checkout: fixture.checkout)
-        let launch = try #require(sessions.active)
-        launch.isOpen = true
-        let request = try #require(await launch.controller.prepareActive(".", current: { true }))
-
-        let otherID = UUID()
-        sessions.transferLaunch(to: otherID, checkout: clone)
-        sessions.select(.session(otherID), checkout: clone)
-        let focused = try #require(sessions.active)
-        #expect(focused.controller.request == nil)
-        let activation = sessions.activation
-
-        let newID = UUID()
-        sessions.transferLaunch(to: newID, checkout: fixture.checkout)
-        #expect(sessions.active === focused)
-        #expect(sessions.activation == activation)
-
-        sessions.select(.session(newID), checkout: fixture.checkout)
-        #expect(sessions.active === launch)
-        #expect(sessions.active?.controller.request?.id == request.id)
-        #expect(sessions.active?.isOpen == true)
-
-        sessions.select(.launch, checkout: fixture.checkout)
-        #expect(sessions.active !== launch)
-        #expect(sessions.active?.controller.request == nil)
+        #expect(launch.controller.request?.checkout.checkout == fixture.checkout)
+        #expect(launch.isOpen)
     }
 
     @Test func rejectsOldAndLateResponsesAcrossClones() async throws {
@@ -817,6 +866,24 @@ struct ProjectHealthTests {
         #expect(replacement?.id != request.id)
         #expect(await !controller.importReport(bytes, current: { true }))
         #expect(controller.result == nil)
+    }
+
+    @Test func restoredSnapshotRestoresDismissalsOnTheFirstRefresh() async throws {
+        let fixture = try AuditFixture()
+        let controller = ProjectHealthController(git: fixture.git)
+        controller.select(fixture.checkout)
+        let request = try #require(await controller.prepareActive(".") { true })
+        #expect(await controller.importReport(try fixture.response(request)) { true })
+        let finding = try #require(controller.result?.report.findings.first)
+        await controller.decide("Already tracked", finding: finding) { true }
+        let path = fixture.gitFixture.repository.appendingPathComponent("README.md")
+        let original = try Data(contentsOf: path)
+        try (original + Data("\nTemporary change\n".utf8)).write(to: path)
+        #expect(await controller.refresh { true } == .stale)
+        try original.write(to: path)
+        #expect(await controller.refresh { true } == .verified)
+        #expect(controller.dismissed[finding.id] == "Already tracked")
+        #expect(controller.improvement(for: finding) == nil)
     }
 
     @Test func decisionsPersistPrivatelyAndChangedFindingsResurface() async throws {
@@ -879,38 +946,6 @@ struct ProjectImprovementTests {
     private let smokeID = "runtime-verification.cli-smoke-test"
     private let workflow = ".github/workflows/checks.yml"
 
-    @Test func planAndLocalProfileKeepProjectReadOnly() async throws {
-        let fixture = try AuditFixture()
-        let controller = ProjectHealthController(git: fixture.git)
-        controller.select(fixture.checkout)
-        let request = try #require(await controller.prepareActive(".", current: { true }))
-        #expect(await controller.importReport(try fixture.response(request), current: { true }))
-        let finding = try #require(controller.result?.report.findings.first)
-        #expect(controller.improvements.items.isEmpty)
-        controller.improvements.include(finding, from: request)
-        let item = try #require(controller.improvements.items.first)
-        let chat = ReviewChat(sessionID: UUID(), isAvailable: { true }) { text, current in
-            #expect(current())
-            #expect(text.contains("Stop after delivering"))
-            #expect(text.hasPrefix("Use the orchestrate skill."))
-            #expect(text.contains("Keep this request read-only") && text.contains("workspace choice is Current"))
-            #expect(text.contains(finding.id) && text.contains(finding.acceptanceCheck))
-            #expect(text.contains(fixture.checkout.task.id))
-            return true
-        }
-        let handoff = GuardedPromptHandoff(chat: chat, isCurrent: { true })
-        #expect(
-            await handoff.insert(item.prompt(for: .plan, using: nil, additionalContext: "")) {
-                await controller.checkImprovement(item, endpoint: .plan, current: { true })
-            })
-        #expect(!item.canImplement)
-        let profiles = LibraryProfileStore(support: fixture.gitFixture.support)
-        let local = LibraryCheckout(fixture.checkout)
-        _ = try profiles.update(local) { $0.client = .codex }
-        #expect(try profiles.profile(for: local)?.client == .codex)
-        #expect(try fixture.gitFixture.git("status", "--porcelain", "--untracked-files=all").isEmpty)
-    }
-
     @Test func selectedSmokeCheckInExistingWorktree() async throws {
         let fixture = try AuditFixture()
         let repo = fixture.gitFixture
@@ -921,8 +956,10 @@ struct ProjectImprovementTests {
         let primaryStatus = try repo.git("status", "--porcelain")
         let local = tree.url.appendingPathComponent("local-notes")
         try Data("keep my notes\n".utf8).write(to: local)
-        let controller = ProjectHealthController(git: fixture.git)
-        controller.select(checkout)
+        let sessions = ProjectHealthSessions(git: fixture.git)
+        let originalSession = UUID()
+        sessions.select(.session(originalSession), checkout: checkout)
+        let controller = try #require(sessions.active?.controller)
         let request = try #require(await controller.prepareActive(".", current: { true }))
         let bytes = try fixture.response(request) { json in
             guard let findings = json["findings"] as? [[String: Any]], let smoke = findings.first else { return }
@@ -937,26 +974,25 @@ struct ProjectImprovementTests {
         let smoke = try #require(findings.first { $0.id == smokeID })
         let unselected = try #require(findings.first { $0.id.hasSuffix(".unselected") })
         let dismissed = try #require(findings.first { $0.id.hasSuffix(".z-dismissed") })
-        controller.improvements.include(smoke, from: request)
-        controller.improvements.include(unselected, from: request)
+        controller.improvements.include(smoke.id)
+        controller.improvements.include(unselected.id)
         controller.improvements.move(unselected.id, by: -1)
-        #expect(controller.improvements.items.map(\.id) == [unselected.id, smokeID])
+        #expect(controller.improvements.ids == [unselected.id, smokeID])
         controller.improvements.exclude(unselected.id)
         await controller.decide("Tracked separately", finding: dismissed, current: { true })
-        var item = try #require(controller.improvements.items.first)
-        item.dependencies = "Python 3, already provided by the job"
-        item.decisions = "None"
-        item.proposal = "Add a CI step asserting the CLI output."
-        item.paths = workflow
-        controller.improvements.update(item)
-        item.approved = true
-        controller.improvements.update(item)
-        let checkedItem = item
+        controller.improvements.exclude(smoke.id)
+        controller.improvements.setNotes("Use the existing workflow", for: smoke.id)
+        let checkedItem = try #require(controller.improvement(for: smoke))
         try writeSkill("orchestrate", to: repo.root)
         let reservations = ProjectImprovementReservations()
         var insertedPrompt: String?
         let chat = ReviewChat(sessionID: UUID(), provider: .codex, isAvailable: { true }) { text, current in
             guard current() else { return false }
+            #expect(
+                await !reservations.insert(checkedItem) {
+                    Issue.record("A competing fix entered the reserved checkout")
+                    return true
+                })
             insertedPrompt = text
             return true
         }
@@ -965,7 +1001,7 @@ struct ProjectImprovementTests {
             handoff: GuardedPromptHandoff(chat: chat, isCurrent: { true }),
             reader: LibraryCatalog(home: repo.root.path, environment: [:]))
         let draft = ProjectAuditPrompt(
-            request: request, finding: nil, launch: launch, improvement: checkedItem, endpoint: .implement)
+            request: request, finding: nil, launch: launch, improvement: checkedItem)
         let preview = try #require(await draft.prepared(in: controller) { true })
         let text = preview.compose("")
         #expect(!preview.allowsCopy)
@@ -978,13 +1014,26 @@ struct ProjectImprovementTests {
         let prompt = try #require(insertedPrompt)
         #expect(prompt == text && prompt.hasPrefix("$orchestrate "))
         #expect(prompt.contains(tree.task.id) && prompt.contains(tree.path) && prompt.contains(smokeID))
-        #expect(prompt.contains(workflow) && prompt.contains(smoke.acceptanceCheck))
+        #expect(prompt.contains(smoke.acceptanceCheck) && prompt.contains("Use the existing workflow"))
+        #expect(prompt.contains("Stop and wait for explicit approval"))
         #expect(!prompt.contains(unselected.id) && !prompt.contains(dismissed.id))
         let reservation = try #require(reservations.reservation(for: checkout))
         #expect(reservation.inserted && reservation.finding == smokeID)
         #expect(await !preview.insert(text, in: controller, reservations: reservations) { true })
 
-        // Local stand-in for the explicitly submitted agent instruction.
+        let secondSession = UUID()
+        sessions.select(.session(secondSession), checkout: checkout)
+        sessions.retainSessions([secondSession])
+        #expect(sessions.active?.controller === controller)
+        #expect(reservations.reservation(for: checkout) == reservation)
+        let competingItem = try #require(controller.improvement(for: unselected))
+        #expect(
+            await !reservations.insert(competingItem) {
+                Issue.record("The second session acquired the reserved checkout")
+                return true
+            })
+
+        // Local stand-in for implementation after explicit approval in the chat.
         let file = tree.url.appendingPathComponent(workflow)
         let command = #"test "$(python3 greet.py)" = "Hello, world""#
         let original = try String(contentsOf: file, encoding: .utf8)
@@ -1009,7 +1058,7 @@ struct ProjectImprovementTests {
         await review.open(context)
         #expect(review.primaryCheckout == checkout)
         #expect(Set(review.snapshot?.files.map(\.name) ?? []) == Set([workflow, "local-notes"]))
-        #expect(await !controller.checkImprovement(checkedItem, endpoint: .implement, current: { true }))
+        #expect(await !controller.checkImprovement(checkedItem, current: { true }))
         #expect(controller.result?.freshness == .stale)
         #expect(reservations.reservation(for: checkout) == reservation)
         reservations.release(reservation, in: checkout)
@@ -1032,199 +1081,129 @@ struct ProjectImprovementTests {
                         let index = areas.firstIndex(where: { $0["area"] as? String == "runtime-verification" })
                     else { return }
                     areas[index]["status"] = "established"
-                    areas[index]["summary"] = "The job now asserts the documented CLI output."
+                    areas[index]["summary"] = "The job now asserts the documented CLI output. \(smokeID) is resolved."
                     areas[index]["evidence"] = [["path": workflow, "line": 10]]
                     json["areas"] = areas
                 }, focused: true, current: { true }))
         #expect(controller.followUpResult?.freshness == .verified)
         #expect(controller.followUpResult?.report.findings.isEmpty == true)
         #expect(controller.result?.report.findings.map(\.id) == findings.map(\.id))
-        #expect(controller.improvements.items.map(\.id) == [smokeID])
+        #expect(controller.improvements.ids.isEmpty)
+        #expect(controller.improvements.notes(for: smokeID) == "Use the existing workflow")
         await controller.refresh(current: { true })
         #expect(controller.dismissed[dismissed.id] == "Tracked separately")
     }
 
-    @Test func verifiesWritePathsAndCancelsReservationBeforePaste() async throws {
+    enum LateChange: CaseIterable {
+        case session, dismissal, notes
+    }
+
+    @Test(arguments: LateChange.allCases)
+    func lateChangeRejectsPasteAndReleasesReservation(_ change: LateChange) async throws {
         let fixture = try AuditFixture()
-        let controller = ProjectHealthController(git: fixture.git)
-        controller.select(fixture.checkout)
-        let request = try #require(await controller.prepareActive(".", current: { true }))
-        #expect(await controller.importReport(try fixture.response(request), current: { true }))
-        let finding = try #require(controller.result?.report.findings.first)
-        controller.improvements.include(finding, from: request)
-        var draft = try #require(controller.improvements.items.first)
-        draft.proposal = "Add the smoke check"
-        draft.dependencies = "None"
-        draft.decisions = "None"
-        draft.approved = true
-        for unsafe in ["../file", "README.md\nREADME.md", "/tmp/path", ".git/config", "README.md\n"] {
-            draft.paths = unsafe
-            #expect(!draft.canImplement)
-        }
-        let outside = fixture.gitFixture.root.appendingPathComponent("out")
-        let alias = fixture.gitFixture.repository.appendingPathComponent("alias")
-        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: false)
-        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: outside)
-        draft.paths = "alias/unsafe"
-        #expect(throws: WorkspaceError.self) { try draft.verifyWritePaths(git: fixture.git.git) }
-        draft.paths = "alias/\u{0301}unsafe"
-        #expect(throws: WorkspaceError.self) { try draft.verifyWritePaths(git: fixture.git.git) }
-        draft.paths = "README.md"
-        try draft.verifyWritePaths(git: fixture.git.git)
-        let item = draft
-        let reservations = ProjectImprovementReservations()
+        try writeSkill("correct", to: fixture.gitFixture.root)
+        let sessions = ProjectHealthSessions(git: fixture.git)
         let checkout = fixture.checkout
-        var pasted = false
-        let chat = ReviewChat(sessionID: UUID(), isAvailable: { true }) { _, _ in
-            pasted = true
-            return true
-        }
-        let pending = Task {
-            await reservations.insert(item) {
-                let handoff = GuardedPromptHandoff(chat: chat, isCurrent: { !Task.isCancelled })
-                return await handoff.insert(item.instruction(for: .implement)) {
-                    try? await Task.sleep(for: .seconds(5))
-                    return true
-                }
-            }
-        }
-        while reservations.reservation(for: checkout) == nil { await Task.yield() }
-        if let reservation = reservations.reservation(for: checkout) {
-            reservations.release(reservation, in: checkout)
-        }
-        #expect(await !reservations.insert(item) { true })
-        pending.cancel()
-        #expect(await !pending.value && !pasted)
-        #expect(reservations.reservation(for: checkout) == nil)
-        let failed = GuardedPromptHandoff(
-            chat: ReviewChat(sessionID: UUID(), isAvailable: { true }) { _, _ in false },
-            isCurrent: { true })
-        #expect(await !reservations.insert(item) { await failed.insert(item.instruction(for: .implement)) { true } })
-        #expect(reservations.reservation(for: checkout) == nil)
-    }
-
-    @Test func rejectIgnoredAndNestedWriteTargets() throws {
-        let fixture = try AuditFixture()
-        let base = fixture.gitFixture.repository
-        let ignored = base.appendingPathComponent("ignored")
-        let nested = ignored.appendingPathComponent("nested")
-        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
-        try fixture.gitFixture.git("init", "-q", at: nested)
-        try Data("keep private".utf8).write(to: ignored.appendingPathComponent("settings"))
-        let request = try fixture.request()
-        let finding = try #require(ProjectAudit.decode(fixture.original).findings.first)
-        var draft = ProjectImprovement(
-            finding: finding, request: request, dependencies: "None", decisions: "None",
-            proposal: "Write a test", approved: true)
-        for path in ["ignored/settings", "ignored/new", "ignored/nested/new"] {
-            draft.paths = path
-            #expect(throws: WorkspaceError.self) { try draft.verifyWritePaths(git: fixture.git.git) }
-        }
-        let visible = base.appendingPathComponent("nested")
-        try FileManager.default.createDirectory(at: visible, withIntermediateDirectories: false)
-        try fixture.gitFixture.git("init", "-q", at: visible)
-        draft.paths = "nested/new"
-        #expect(throws: WorkspaceError.self) { try draft.verifyWritePaths(git: fixture.git.git) }
-        draft.paths = ":new-test.py"
-        try draft.verifyWritePaths(git: fixture.git.git)
-        draft.paths = "README.md"
-        try draft.verifyWritePaths(git: fixture.git.git)
-    }
-
-    enum LateSelection: CaseIterable {
-        case revoke, exclude, edit
-    }
-
-    @Test(arguments: LateSelection.allCases)
-    func lateSelectionChangeRejectsPasteAndReleasesReservation(_ change: LateSelection) async throws {
-        let fixture = try AuditFixture()
-        try writeSkill("orchestrate", to: fixture.gitFixture.repository)
-        let controller = ProjectHealthController(git: fixture.git)
-        let checkout = fixture.checkout
-        controller.select(checkout)
-        let request = try #require(await controller.prepareActive(".", current: { true }))
-        #expect(await controller.importReport(try fixture.response(request), current: { true }))
+        sessions.select(.session(UUID()), checkout: checkout)
+        let controller = try #require(sessions.active?.controller)
+        let activation = sessions.activation
+        let active: @MainActor () -> Bool = { sessions.activation == activation }
+        let request = try #require(await controller.prepareActive(".", current: active))
+        #expect(await controller.importReport(try fixture.response(request), current: active))
         let finding = try #require(controller.result?.report.findings.first)
-        controller.improvements.include(finding, from: request)
-        var draft = try #require(controller.improvements.items.first)
-        draft.dependencies = "None"
-        draft.decisions = "None"
-        draft.proposal = "Add a smoke check"
-        draft.paths = workflow
-        controller.improvements.update(draft)
-        draft.approved = true
-        controller.improvements.update(draft)
-        let item = draft
-        let libraryCheckout = LibraryCheckout(checkout)
-        let reader = LibraryCatalog(home: fixture.gitFixture.root.path, environment: [:])
-        var reachedForeground = false
-        var pasted = false
+        let item = try #require(controller.improvement(for: finding))
+        var reachedTerminal = false
         let chat = ReviewChat(sessionID: UUID(), provider: .codex, isAvailable: { true }) { _, current in
             try #require(current())
-            reachedForeground = true
-            await Task.yield()
-            var updated = item
+            reachedTerminal = true
             switch change {
-            case .revoke:
-                updated.approved = false
-                controller.improvements.update(updated)
-            case .exclude:
-                controller.improvements.exclude(item.id)
-            case .edit:
-                updated.paths = "README.md"
-                controller.improvements.update(updated)
+            case .session:
+                sessions.select(.session(UUID()), checkout: checkout)
+            case .dismissal:
+                await controller.decide("Tracked separately", finding: finding, current: active)
+            case .notes:
+                controller.improvements.setNotes("Changed", for: finding.id)
+                controller.improvements.setNotes("", for: finding.id)
             }
-            guard current() else { return false }
-            pasted = true
-            return true
+            return current()
         }
         let launch = SkillLaunch(
-            checkout: libraryCheckout, issue: nil, taskTitle: "Current task",
-            handoff: GuardedPromptHandoff(chat: chat, isCurrent: { true }), reader: reader)
-        let draftPrompt = ProjectAuditPrompt(
-            request: request, finding: nil, launch: launch, improvement: item, endpoint: .implement)
-        let preview = try #require(await draftPrompt.prepared(in: controller) { true })
+            checkout: LibraryCheckout(checkout), issue: nil, taskTitle: "Current task",
+            handoff: GuardedPromptHandoff(chat: chat, isCurrent: active),
+            reader: LibraryCatalog(home: fixture.gitFixture.root.path, environment: [:]))
+        let draft = ProjectAuditPrompt(request: request, finding: nil, launch: launch, improvement: item)
+        let preview = try #require(await draft.prepared(in: controller, current: active))
         let text = preview.compose("")
-        #expect(text.hasPrefix("$orchestrate "))
+        #expect(text.hasPrefix("$correct "))
         let reservations = ProjectImprovementReservations()
-        #expect(await !preview.insert(text, in: controller, reservations: reservations) { true })
-        #expect(reachedForeground && !pasted)
+        #expect(await !preview.insert(text, in: controller, reservations: reservations, current: active))
+        #expect(reachedTerminal)
         #expect(reservations.reservation(for: checkout) == nil)
     }
 
-    @Test(arguments: [ProjectAudit.Area.packageBoundaries, .instructions, .recurringWorkarounds])
-    func specialistPlanAndFallbackPrompts(_ area: ProjectAudit.Area) throws {
+    @Test(arguments: [Program.codex, .copilot])
+    func selectsProviderCompatibleSpecialistOrFallback(_ provider: Program) async throws {
         let fixture = try AuditFixture()
-        let request = try fixture.request()
-        let evidence = try #require(ProjectAudit.decode(fixture.original).findings.first?.evidence)
-        let finding = ProjectAudit.Finding(
-            id: "\(area.rawValue).sample", area: area, priority: .medium,
-            evidence: evidence, impact: "Evidence backed impact", remedy: "A proposed action",
-            effort: .small, acceptanceCheck: "A concrete check")
-        let item = ProjectImprovement(finding: finding, request: request)
-        let expected =
-            area == .packageBoundaries
-            ? "architecture-review"
-            : area == .instructions ? "simplify-instructions" : "orchestrate"
-        try writeSkill(expected, to: fixture.gitFixture.repository)
-        let checkout = LibraryCheckout(fixture.checkout)
-        let reader = LibraryCatalog(home: fixture.gitFixture.root.path, environment: [:])
-        let entry = try #require(reader.scan(checkout: checkout).entries.first { $0.title == expected })
-        let skill = SkillPrompt(entry: entry, checkout: checkout, issue: nil, provider: .codex, conflicts: [])
-        let plan = item.prompt(for: .plan, using: skill, additionalContext: "Consider nested rules")
-        #expect(plan.hasPrefix("$" + expected + " "))
-        #expect(plan.contains(finding.id) && plan.contains(finding.acceptanceCheck))
-        #expect(plan.contains("read-only") && plan.contains("Stop after delivering the plan"))
-        let fallback = item.prompt(for: .investigate, using: nil, additionalContext: "")
-        #expect(fallback.hasPrefix("Use the \(expected) skill."))
-        #expect(fallback.contains("workspace choice is Current") && fallback.contains("Keep this request read-only"))
-        #expect(fallback.contains("Stop after reporting evidence"))
-        #expect(item.skill(for: .implement) == "orchestrate")
+        let repo = fixture.gitFixture.repository
+        let location = provider == .codex ? ".codex/skills" : ".github/skills"
+        try writeSkill("correct", to: repo, location: location)
+        try writeSkill("orchestrate", to: repo, location: location)
+        let controller = ProjectHealthController(git: fixture.git)
+        controller.select(fixture.checkout)
+        let request = try #require(await controller.prepareActive(".") { true })
+        #expect(await controller.importReport(try fixture.response(request)) { true })
+        let finding = try #require(controller.result?.report.findings.first)
+        let item = try #require(controller.improvement(for: finding))
+        let chat = ReviewChat(sessionID: UUID(), provider: provider, isAvailable: { true }) { _, current in current() }
+        let launch = SkillLaunch(
+            checkout: LibraryCheckout(fixture.checkout), issue: nil, taskTitle: "Current task",
+            handoff: GuardedPromptHandoff(chat: chat, isCurrent: { true }),
+            reader: LibraryCatalog(home: fixture.gitFixture.root.path, environment: [:]))
+        let draft = ProjectAuditPrompt(request: request, finding: nil, launch: launch, improvement: item)
+        let specialist = try #require(await draft.prepared(in: controller) { true })
+        #expect(specialist.launch.selection?.entry.declaredSkillName == "correct")
+        #expect(specialist.compose("").contains("Stop and wait for explicit approval in this chat"))
+        let duplicate = try writeSkill("correct", to: repo)
+        let ambiguous = try #require(await draft.prepared(in: controller) { true })
+        #expect(ambiguous.launch.selection?.entry.declaredSkillName == "orchestrate")
+        try FileManager.default.removeItem(at: duplicate.deletingLastPathComponent())
+        try FileManager.default.removeItem(at: repo.appendingPathComponent(location + "/correct"))
+        let fallback = try #require(await draft.prepared(in: controller) { true })
+        #expect(fallback.launch.selection?.entry.declaredSkillName == "orchestrate")
+        #expect(fallback.compose("").contains("Only after explicit approval"))
     }
+
 }
 
 @MainActor
 struct ProjectHealthHistoryTests {
+    @Test(arguments: [false, true])
+    func focusedOmissionRetainsItsIncompleteInspectionDetails(truncated: Bool) async throws {
+        let fixture = try AuditFixture()
+        let controller = ProjectHealthController(git: fixture.git)
+        controller.select(fixture.checkout)
+        let full = try #require(await controller.prepareActive(".") { true })
+        #expect(await controller.importReport(try fixture.response(full)) { true })
+        let finding = try #require(controller.result?.report.findings.first)
+        let focused = try #require(await controller.prepare(".") { true })
+        #expect(controller.activate(focused, focusedOn: finding.id))
+        let report = try fixture.response(focused) { json in
+            json["findings"] = []
+            json["truncated"] = truncated
+            if !truncated {
+                json["gaps"] = [["area": finding.area.rawValue, "reason": "The runtime was unavailable."]]
+            }
+        }
+        #expect(await controller.importReport(report, focused: true) { true })
+        let focusedResult = try #require(controller.followUpResult)
+        #expect(focusedResult.freshness == .verified)
+        #expect(focusedResult.report.focusedSummary == "No matching finding returned. Inspection was incomplete.")
+        #expect(focusedResult.report.truncated == truncated)
+        #expect(focusedResult.report.gaps.map(\.reason) == (truncated ? [] : ["The runtime was unavailable."]))
+        #expect(controller.result?.report.incomplete == false)
+        #expect(controller.result?.report.findings.first == finding)
+    }
+
     @Test func comparesVerifiedReportsAcrossRestartAndOnlyClosesTheFocusedFinding() async throws {
         let fixture = try AuditFixture()
         var time = Date(timeIntervalSince1970: 10_000)
@@ -1291,16 +1270,18 @@ struct ProjectHealthHistoryTests {
             if let index = areas.firstIndex(where: { ($0["area"] as? String) == finding.area.rawValue }) {
                 areas[index]["status"] = "established"
                 areas[index]["summary"] =
-                    "The smoke-check command now invokes the CLI and asserts its output for \(finding.id)."
+                    "The smoke-check command now invokes the CLI and asserts its output. \(finding.id) is resolved."
             }
             json["areas"] = areas
         }
         #expect(await restarted.importReport(resolved, focused: true) { true })
+        #expect(restarted.request == nil)
+        #expect(await restarted.refresh { true } == .verified)
         #expect(restarted.comparison?.findings.map(\.status) == [.unknown])
         let compared = try #require(restarted.comparison)
         let candidate = try #require(compared.findings.first)
         let coverage = try #require(restarted.resolutionReview(for: candidate, in: compared.scope))
-        #expect(await restarted.confirmResolution(candidate, in: compared.scope, review: coverage) { true })
+        #expect(await restarted.confirmResolutions([coverage], in: compared.scope) { true })
         #expect(restarted.comparison?.findings.map(\.status) == [.resolved])
         #expect(await restarted.importReport(resolved, focused: true) { true })
         #expect(restarted.comparison?.findings.map(\.status) == [.resolved])
@@ -1352,67 +1333,79 @@ struct ProjectHealthHistoryTests {
         #expect(!metadata.contains(finding.acceptanceCheck))
     }
 
-    @Test func reviewerConfirmsOnlyTheSelectedGapUsingCurrentCoverage() async throws {
+    @Test func bulkResolutionRevalidatesEverySelectedFindingBeforeWriting() async throws {
         let fixture = try AuditFixture()
         let controller = ProjectHealthController(git: fixture.git)
         controller.select(fixture.checkout)
         let initial = try fixture.request()
         let finding = try #require(ProjectAudit.decode(fixture.original).findings.first)
-        let other = "runtime-verification.second-check"
+        let secondID = "runtime-verification.second-check"
+        let thirdID = "runtime-verification.workspace-smoke"
         let first = try fixture.response(initial) { json in
-            let original = (json["findings"] as? [[String: Any]]) ?? []
+            guard let original = (json["findings"] as? [[String: Any]])?.first else { return }
             json["findings"] =
-                original
-                + original.map { item in
-                    item.merging(["id": other, "impact": "The CLI error path lacks a run check."]) { _, new in new }
+                [original]
+                + [secondID, thirdID].map { id in
+                    original.merging(["id": id]) { _, new in new }
                 }
         }
         #expect(controller.activate(initial))
         #expect(await controller.importReport(first) { true })
 
-        func recheck(_ summary: String) async throws -> Bool {
+        func recheck(_ summary: String, status: String) async throws -> Data {
             let request = try #require(await controller.prepare(".") { true })
             let bytes = try fixture.response(request) { json in
                 json["findings"] = []
                 var areas = (json["areas"] as? [[String: Any]]) ?? []
                 if let index = areas.firstIndex(where: { ($0["area"] as? String) == finding.area.rawValue }) {
-                    areas[index]["status"] = "established"
+                    areas[index]["status"] = status
                     areas[index]["summary"] = summary
                 }
                 json["areas"] = areas
             }
-            guard controller.activate(request) else { return false }
-            return await controller.importReport(bytes) { true }
+            #expect(controller.activate(request))
+            #expect(await controller.importReport(bytes) { true })
+            return bytes
         }
 
-        #expect(
-            try await recheck("The documented CLI command still lacks a smoke check for \(finding.id) and \(other)."))
-        #expect(controller.comparison?.findings.map(\.status) == [.unknown, .unknown])
-
+        _ = try await recheck(
+            "The CLI still lacks a check for \(finding.id). \(secondID) is not resolved. prefix.\(thirdID) is resolved.",
+            status: "established")
         let negative = try #require(controller.comparison)
-        let negativeCandidate = try #require(negative.findings.first { $0.id == finding.id })
-        let negativeCoverage = try #require(controller.resolutionReview(for: negativeCandidate, in: negative.scope))
-        #expect(negativeCoverage.coverage.summary.contains("still lacks"))
+        #expect(controller.resolutionReviews(in: negative).isEmpty)
+        #expect(negative.findings.allSatisfy { $0.status == .unknown })
 
-        #expect(try await recheck("README now documents the executable CLI smoke check for \(finding.id)."))
-        let positive = try #require(controller.comparison)
-        let candidate = try #require(positive.findings.first { $0.id == finding.id })
-        let coverage = try #require(controller.resolutionReview(for: candidate, in: positive.scope))
-        #expect(
-            !(await controller.confirmResolution(negativeCandidate, in: negative.scope, review: negativeCoverage) {
-                true
-            }))
-        #expect(controller.comparison?.findings.map(\.status) == [.unknown, .unknown])
-        #expect(await controller.confirmResolution(candidate, in: positive.scope, review: coverage) { true })
-        #expect(controller.comparison?.findings.first { $0.id == finding.id }?.status == .resolved)
-        #expect(controller.comparison?.findings.first { $0.id == other }?.status == .unknown)
-        #expect(controller.previousScope?.findings.first { $0.id == other }?.status == .new)
-        let second = try #require(controller.comparison?.findings.first { $0.id == other })
-        let secondCoverage = try #require(controller.resolutionReview(for: second, in: positive.scope))
+        let positive = try await recheck(
+            "README documents the replacement. \(finding.id) is resolved. \(secondID) is resolved. "
+                + "\(thirdID) is resolved through a documented manual procedure.", status: "partial")
+        let compared = try #require(controller.comparison)
+        let reviews = controller.resolutionReviews(in: compared)
+        #expect(reviews.map(\.id) == [finding.id, secondID, thirdID])
+        #expect(compared.findings.allSatisfy { $0.status == .unknown })
+        #expect(!(await controller.confirmResolutions(reviews, in: compared.scope) { false }))
+
+        let store = ProjectHealthHistory(workspace: fixture.git.store)
+        let before = try store.load(fixture.checkout)
+        _ = try store.update(fixture.checkout) { $0.scopes[0].findings.removeAll { $0.id == secondID } }
+        #expect(!(await controller.confirmResolutions(reviews, in: compared.scope) { true }))
+        #expect(try store.load(fixture.checkout).scopes[0].findings.allSatisfy { $0.resolution == nil })
+        #expect(controller.comparison?.findings.allSatisfy { $0.status == .unknown } == true)
+        _ = try store.update(fixture.checkout) { $0 = before }
+
+        let subset = reviews.filter { $0.id != secondID }
+        #expect(await controller.confirmResolutions(subset, in: compared.scope) { true })
+        #expect(await controller.importReport(positive) { true })
+        let replay = try #require(controller.comparison)
+        #expect(replay.findings.filter { $0.status == .resolved }.map(\.id) == [finding.id, thirdID])
+        let pending = controller.resolutionReviews(in: replay)
+        #expect(pending.map(\.id) == [secondID])
         try Data("working tree changed".utf8).write(
             to: fixture.gitFixture.repository.appendingPathComponent("README.md"))
-        #expect(!(await controller.confirmResolution(second, in: positive.scope, review: secondCoverage) { true }))
-        #expect(controller.previousScope?.findings.first { $0.id == other }?.status == .new)
+        #expect(!(await controller.confirmResolutions(pending, in: replay.scope) { true }))
+        #expect(controller.resolutionReviews(in: replay).isEmpty)
+        let reopened = ProjectHealthController(git: fixture.git)
+        reopened.select(fixture.checkout)
+        #expect(reopened.previousScope?.findings.filter { $0.status == .resolved }.map(\.id) == [finding.id, thirdID])
     }
 
     @Test func incompleteMissingEvidenceFailedImportChangedScopeAndCloneDoNotClose() async throws {
