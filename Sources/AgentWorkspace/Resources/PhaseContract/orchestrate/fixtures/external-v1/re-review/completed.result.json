@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "kind": "external_phase_result",
+  "identity": {
+    "taskId": "task-42",
+    "workflowRunId": "wf-7",
+    "stageId": "review-2",
+    "attemptId": "attempt-1"
+  },
+  "phase": "review",
+  "input": {
+    "checkout": "display-name",
+    "baseRevision": "4945286fcc057229e8c0e9d78ac9006edafa05fa",
+    "revision": "4945286fcc057229e8c0e9d78ac9006edafa05fa",
+    "changeId": "3baf75ce884746c426cafdff7e0a3ed3a52b4d70fb6dbf94bc754be4273a868a",
+    "changeState": "changed"
+  },
+  "status": "completed",
+  "report": "# Review\n\nF-1 is fixed. F-2 is withdrawn because D-1 settles it. F-3 is a new test gap.\n",
+  "decisions": [],
+  "blockers": [],
+  "definition": null,
+  "change": null,
+  "review": {
+    "requiredRole": "reviewer",
+    "verdict": "approve_with_comments",
+    "findings": [
+      {
+        "id": "F-1",
+        "status": "resolved",
+        "statusReason": "A name of three spaces is rejected on this input.",
+        "severity": "high",
+        "confidence": "high",
+        "title": "Blank names are accepted",
+        "anchors": [
+          {
+            "path": "app.py",
+            "line": 5
+          }
+        ],
+        "failure": "valid_display_name(\"   \") returns True, so an account can be saved with an invisible name.",
+        "remediation": "Reject names that contain only whitespace."
+      },
+      {
+        "id": "F-2",
+        "status": "withdrawn",
+        "statusReason": "Decision D-1 counts spaces, so this is agreed behavior.",
+        "severity": "low",
+        "confidence": "medium",
+        "title": "Spaces count toward the limit",
+        "anchors": [
+          {
+            "path": "app.py",
+            "line": 5
+          }
+        ],
+        "failure": "A 38-character name with three trailing spaces is rejected.",
+        "remediation": "Trim the name before measuring it."
+      },
+      {
+        "id": "F-3",
+        "status": "open",
+        "statusReason": "No test exercises 41 characters.",
+        "severity": "medium",
+        "confidence": "high",
+        "title": "Upper boundary is untested",
+        "anchors": [
+          {
+            "path": "test_app.py",
+            "line": 12
+          }
+        ],
+        "failure": "Raising the limit to 50 by mistake would pass every current test.",
+        "remediation": "Add a test that rejects 41 characters."
+      }
+    ],
+    "questions": [],
+    "verificationGaps": [
+      {
+        "acceptanceId": null,
+        "reason": "The interactive form was not exercised."
+      }
+    ]
+  }
+}

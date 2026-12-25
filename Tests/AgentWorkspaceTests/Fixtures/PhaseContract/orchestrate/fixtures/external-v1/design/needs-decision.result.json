@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "kind": "external_phase_result",
+  "identity": {
+    "taskId": "task-42",
+    "workflowRunId": "wf-7",
+    "stageId": "design",
+    "attemptId": "attempt-1"
+  },
+  "phase": "design",
+  "input": {
+    "checkout": "display-name",
+    "baseRevision": "4945286fcc057229e8c0e9d78ac9006edafa05fa",
+    "revision": "4945286fcc057229e8c0e9d78ac9006edafa05fa",
+    "changeId": "cced28c6dc3f99c2396a5eaad732bf6b28142335892b1cd0e6af6cdb53f5ccfa",
+    "changeState": "clean"
+  },
+  "status": "needs_decision",
+  "report": "# Design\n\nThe limit belongs in `valid_display_name`. The brief does not say how to count combining characters, and stored names depend on the answer.\n",
+  "decisions": [
+    {
+      "id": "D-1",
+      "question": "Should the limit count code points or visible characters?",
+      "options": [
+        "Code points",
+        "Visible characters"
+      ],
+      "recommendation": "Code points, as today"
+    }
+  ],
+  "blockers": [],
+  "definition": null,
+  "change": null,
+  "review": null
+}

@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "runId": "implement-form-2",
+  "checkout": "display-name",
+  "revision": "4945286fcc057229e8c0e9d78ac9006edafa05fa",
+  "changeId": "6842ca7df10554ecae09529503fafc52abfb2b8dca1747a0811da4adc6290f52",
+  "changeState": "changed",
+  "snapshotScope": {
+    "scheme": "git-inputs-v1",
+    "paths": [
+      "app.py",
+      "test_app.py"
+    ]
+  },
+  "startedAt": "2026-12-20T12:50:10.000Z",
+  "endedAt": "2026-12-20T12:50:11.000Z",
+  "endSnapshot": {
+    "checkout": "display-name",
+    "revision": "4945286fcc057229e8c0e9d78ac9006edafa05fa",
+    "changeId": "6842ca7df10554ecae09529503fafc52abfb2b8dca1747a0811da4adc6290f52",
+    "changeState": "changed"
+  },
+  "invocations": {
+    "suite": {
+      "argv": [
+        "./tools/form-driver",
+        "display-name"
+      ],
+      "cwd": ".",
+      "startedAt": "2026-12-20T12:50:10.100Z",
+      "endedAt": "2026-12-20T12:50:10.900Z",
+      "exitCode": null,
+      "matchedCount": null
+    }
+  },
+  "results": [
+    {
+      "id": "display-name.form",
+      "outcome": "manual",
+      "expected": "valid_display_name returns True for 40 characters",
+      "observed": "The form accepted 40 characters and saved the name.",
+      "invocationIds": [
+        "suite"
+      ],
+      "artifacts": []
+    }
+  ],
+  "cleanup": {
+    "status": "notNeeded",
+    "details": "The check created no resources."
+  },
+  "gaps": []
+}

@@ -1,0 +1,54 @@
+#!/bin/sh
+# Stands in for Codex. Each test links to it and passes its scenario as the prompt.
+LOG=$(cd "$CODEX_HOME/../log" && pwd -P)
+case "$1" in
+--version)
+    if [ -e "$LOG/hold" ]; then touch "$LOG/holding"; exec sleep 30; fi
+    echo "codex-cli $(cat "$LOG/version")"
+    exit ;;
+debug)
+    [ "$*" = 'debug models --bundled' ] || exit 9
+    echo '{"models":[{"slug":"m1","supported_reasoning_levels":[{"effort":"high"},{"effort":"ultra"},{"effort":"persistent"}]}]}'
+    exit ;;
+esac
+printf '%s\n' "$$" > "$LOG/pid"
+for argument; do printf '%s\0' "$argument"; done > "$LOG/argv"
+env > "$LOG/env"
+ls "$(dirname "$(printf '%s' "$*" | sed -n 's/.*-o \(.*\) -$/\1/p')")" > "$LOG/files"
+cat > "$LOG/stdin"
+cwd=$(pwd -P) model= effort= access= payload= roots=
+while [ $# -gt 0 ]; do
+    case "$1" in
+    --model) model=$2 ;;
+    --effort) effort=$2 ;;
+    --sandbox) access=$2 ;;
+    -o) payload=$2 ;;
+    sandbox_workspace_write.writable_roots=*) roots=${1#*=} ;;
+    esac
+    shift
+done
+session=$(printf '01a2adde-1544-72e1-8235-%012d' $$)
+emit() { printf '%s\n' "$1"; }
+policy() {
+    if [ "$access" = read-only ]; then printf '{"type":"read-only"}'; else
+        printf '{"type":"workspace-write","writable_roots":%s,"network_access":false,' "$roots"
+        printf '"exclude_tmpdir_env_var":true,"exclude_slash_tmp":true}'
+    fi
+}
+context() {
+    printf '{"type":"turn_context","payload":{"cwd":"%s","model":"%s","effort":"%s",' "$cwd" "$model" "$effort"
+    printf '"approval_policy":"never","sandbox_policy":%s}}\n' "$(policy)"
+}
+record() {
+    folder="$CODEX_HOME/sessions/$(date +%Y/%m/%d)"
+    mkdir -p "$folder"
+    rollout="$folder/rollout-$(date +%Y-%m-%dT%H-%M-%S)-$session.jsonl"
+    printf '{"type":"session_meta","payload":{"id":"%s"}}\n' "$session" > "$rollout"
+    context >> "$rollout"
+}
+begin() { emit "{\"type\":\"thread.started\",\"thread_id\":\"$session\"}"; emit '{"type":"turn.started"}'; }
+message() { emit "{\"type\":\"item.completed\",\"item\":{\"id\":\"i\",\"type\":\"agent_message\",\"text\":\"$1\"}}"; }
+complete() { emit '{"type":"turn.completed","usage":{"input_tokens":1}}'; }
+start() { record; begin; }
+finish() { message "$1"; printf %s "$1" > "$payload"; complete; }
+. "$LOG/stdin"

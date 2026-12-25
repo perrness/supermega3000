@@ -1,0 +1,636 @@
+{
+  "version": 1,
+  "contractVersion": 1,
+  "schemas": [
+    {
+      "path": "../../schemas/external-assignment-v1.schema.json",
+      "sha256": "5e48a5602f8975b53138613d4fbc54666bf551ff29da6a02334cdc35e07124a6"
+    },
+    {
+      "path": "../../schemas/external-result-v1.schema.json",
+      "sha256": "4cd5a539ad414a31b7cd7880933fe868ba0ff3e7ddb98d4f8a2890036cc4938b"
+    },
+    {
+      "path": "../../schemas/external-observation-v1.schema.json",
+      "sha256": "b8ef85b9bcea0d21e507f9d6cd2b4767b45760f079da925a51ed3296ef5a3d07"
+    }
+  ],
+  "cases": [
+    {
+      "id": "plan",
+      "assignment": "plan/assignment.json",
+      "result": "plan/completed.result.json",
+      "observation": "plan/observation.json",
+      "evidence": null,
+      "schemaValid": true,
+      "valid": true,
+      "reason": null,
+      "acceptance": {
+        "AC-1": "unmet",
+        "AC-2": "unmet"
+      }
+    },
+    {
+      "id": "unknown-field",
+      "assignment": "plan/assignment.json",
+      "result": "plan/unknown-field.result.json",
+      "observation": "plan/observation.json",
+      "evidence": null,
+      "schemaValid": false,
+      "valid": false,
+      "reason": "schema_violation",
+      "acceptance": {
+        "AC-1": "unmet",
+        "AC-2": "unmet"
+      }
+    },
+    {
+      "id": "missing-result",
+      "assignment": "plan/assignment.json",
+      "result": "plan/missing.result.json",
+      "observation": "plan/observation.json",
+      "evidence": null,
+      "schemaValid": null,
+      "valid": false,
+      "reason": "missing_result",
+      "acceptance": {
+        "AC-1": "unmet",
+        "AC-2": "unmet"
+      }
+    },
+    {
+      "id": "malformed-json",
+      "assignment": "plan/assignment.json",
+      "result": "plan/malformed.result.json",
+      "observation": "plan/observation.json",
+      "evidence": null,
+      "schemaValid": null,
+      "valid": false,
+      "reason": "malformed_json",
+      "acceptance": {
+        "AC-1": "unmet",
+        "AC-2": "unmet"
+      }
+    },
+    {
+      "id": "missing-field",
+      "assignment": "plan/assignment.json",
+      "result": "plan/missing-field.result.json",
+      "observation": "plan/observation.json",
+      "evidence": null,
+      "schemaValid": false,
+      "valid": false,
+      "reason": "schema_violation",
+      "acceptance": {
+        "AC-1": "unmet",
+        "AC-2": "unmet"
+      }
+    },
+    {
+      "id": "unsupported-version",
+      "assignment": "plan/assignment.json",
+      "result": "plan/unsupported-version.result.json",
+      "observation": "plan/observation.json",
+      "evidence": null,
+      "schemaValid": false,
+      "valid": false,
+      "reason": "unsupported_version",
+      "acceptance": {
+        "AC-1": "unmet",
+        "AC-2": "unmet"
+      }
+    },
+    {
+      "id": "completed-without-payload",
+      "assignment": "plan/assignment.json",
+      "result": "plan/without-payload.result.json",
+      "observation": "plan/observation.json",
+      "evidence": null,
+      "schemaValid": true,
+      "valid": false,
+      "reason": "status_inconsistent",
+      "acceptance": {
+        "AC-1": "unmet",
+        "AC-2": "unmet"
+      }
+    },
+    {
+      "id": "wrong-attempt",
+      "assignment": "plan/assignment.json",
+      "result": "plan/wrong-attempt.result.json",
+      "observation": "plan/observation.json",
+      "evidence": null,
+      "schemaValid": true,
+      "valid": false,
+      "reason": "identity_mismatch",
+      "acceptance": {
+        "AC-1": "unmet",
+        "AC-2": "unmet"
+      }
+    },
+    {
+      "id": "wrong-input",
+      "assignment": "plan/assignment.json",
+      "result": "plan/wrong-input.result.json",
+      "observation": "plan/observation.json",
+      "evidence": null,
+      "schemaValid": true,
+      "valid": false,
+      "reason": "input_mismatch",
+      "acceptance": {
+        "AC-1": "unmet",
+        "AC-2": "unmet"
+      }
+    },
+    {
+      "id": "duplicate-acceptance-id",
+      "assignment": "plan/assignment.json",
+      "result": "plan/duplicate-id.result.json",
+      "observation": "plan/observation.json",
+      "evidence": null,
+      "schemaValid": true,
+      "valid": false,
+      "reason": "duplicate_id",
+      "acceptance": {
+        "AC-1": "unmet",
+        "AC-2": "unmet"
+      }
+    },
+    {
+      "id": "acceptance-reworded",
+      "assignment": "plan/assignment.json",
+      "result": "plan/acceptance-reworded.result.json",
+      "observation": "plan/observation.json",
+      "evidence": null,
+      "schemaValid": true,
+      "valid": false,
+      "reason": "acceptance_mismatch",
+      "acceptance": {
+        "AC-1": "unmet",
+        "AC-2": "unmet"
+      }
+    },
+    {
+      "id": "unsafe-path",
+      "assignment": "plan/assignment.json",
+      "result": "plan/unsafe-path.result.json",
+      "observation": "plan/observation.json",
+      "evidence": null,
+      "schemaValid": true,
+      "valid": false,
+      "reason": "unsafe_path",
+      "acceptance": {
+        "AC-1": "unmet",
+        "AC-2": "unmet"
+      }
+    },
+    {
+      "id": "empty-id",
+      "assignment": "plan/assignment.json",
+      "result": "plan/empty-id.result.json",
+      "observation": "plan/observation.json",
+      "evidence": null,
+      "schemaValid": false,
+      "valid": false,
+      "reason": "schema_violation",
+      "acceptance": {
+        "AC-1": "unmet",
+        "AC-2": "unmet"
+      }
+    },
+    {
+      "id": "plan-without-result-ids",
+      "assignment": "plan/assignment.json",
+      "result": "plan/without-result-ids.result.json",
+      "observation": "plan/observation.json",
+      "evidence": null,
+      "schemaValid": true,
+      "valid": false,
+      "reason": "status_inconsistent",
+      "acceptance": {
+        "AC-1": "unmet",
+        "AC-2": "unmet"
+      }
+    },
+    {
+      "id": "role-does-not-fit-phase",
+      "assignment": "plan/wrong-role.assignment.json",
+      "result": null,
+      "observation": null,
+      "evidence": null,
+      "schemaValid": null,
+      "valid": false,
+      "reason": "invalid_assignment",
+      "acceptance": {
+        "AC-1": "unmet",
+        "AC-2": "unmet"
+      }
+    },
+    {
+      "id": "design-needs-decision",
+      "assignment": "design/assignment.json",
+      "result": "design/needs-decision.result.json",
+      "observation": "plan/observation.json",
+      "evidence": null,
+      "schemaValid": true,
+      "valid": true,
+      "reason": null,
+      "acceptance": {
+        "AC-1": "unmet",
+        "AC-2": "unmet"
+      }
+    },
+    {
+      "id": "implementation-without-revision",
+      "assignment": "implementation/without-revision.assignment.json",
+      "result": null,
+      "observation": null,
+      "evidence": null,
+      "schemaValid": null,
+      "valid": false,
+      "reason": "invalid_assignment",
+      "acceptance": {
+        "AC-1": "unmet",
+        "AC-2": "unmet"
+      }
+    },
+    {
+      "id": "empty-snapshot-scope",
+      "assignment": "implementation/empty-scope.assignment.json",
+      "result": null,
+      "observation": null,
+      "evidence": null,
+      "schemaValid": null,
+      "valid": false,
+      "reason": "invalid_assignment",
+      "acceptance": {
+        "AC-1": "unmet",
+        "AC-2": "unmet"
+      }
+    },
+    {
+      "id": "missing-approval",
+      "assignment": "implementation/unapproved.assignment.json",
+      "result": null,
+      "observation": null,
+      "evidence": null,
+      "schemaValid": null,
+      "valid": false,
+      "reason": "missing_approval",
+      "acceptance": {
+        "AC-1": "unmet",
+        "AC-2": "unmet"
+      }
+    },
+    {
+      "id": "implementation",
+      "assignment": "implementation/assignment.json",
+      "result": "implementation/completed.result.json",
+      "observation": "implementation/observation.json",
+      "evidence": "implementation/evidence",
+      "schemaValid": true,
+      "valid": true,
+      "reason": null,
+      "acceptance": {
+        "AC-1": "met",
+        "AC-2": "met"
+      }
+    },
+    {
+      "id": "implementation-blocked-with-partial-edits",
+      "assignment": "implementation/assignment.json",
+      "result": "implementation/blocked.result.json",
+      "observation": "implementation/partial.observation.json",
+      "evidence": null,
+      "schemaValid": true,
+      "valid": true,
+      "reason": null,
+      "acceptance": {
+        "AC-1": "unmet",
+        "AC-2": "unmet"
+      }
+    },
+    {
+      "id": "changed-paths-mismatch",
+      "assignment": "implementation/assignment.json",
+      "result": "implementation/changed-paths-mismatch.result.json",
+      "observation": "implementation/observation.json",
+      "evidence": "implementation/evidence",
+      "schemaValid": true,
+      "valid": false,
+      "reason": "changed_paths_mismatch",
+      "acceptance": {
+        "AC-1": "unmet",
+        "AC-2": "unmet"
+      }
+    },
+    {
+      "id": "path-out-of-scope",
+      "assignment": "implementation/assignment.json",
+      "result": "implementation/out-of-scope.result.json",
+      "observation": "implementation/out-of-scope.observation.json",
+      "evidence": "implementation/evidence",
+      "schemaValid": true,
+      "valid": false,
+      "reason": "path_out_of_scope",
+      "acceptance": {
+        "AC-1": "unmet",
+        "AC-2": "unmet"
+      }
+    },
+    {
+      "id": "evidence-stale",
+      "assignment": "implementation/assignment.json",
+      "result": "implementation/completed.result.json",
+      "observation": "implementation/later-edit.observation.json",
+      "evidence": "implementation/evidence",
+      "schemaValid": true,
+      "valid": false,
+      "reason": "evidence_stale",
+      "acceptance": {
+        "AC-1": "unmet",
+        "AC-2": "unmet"
+      }
+    },
+    {
+      "id": "evidence-zero-match",
+      "assignment": "implementation/assignment.json",
+      "result": "implementation/zero-match.result.json",
+      "observation": "implementation/observation.json",
+      "evidence": "implementation/evidence",
+      "schemaValid": true,
+      "valid": false,
+      "reason": "evidence_zero_match",
+      "acceptance": {
+        "AC-1": "unmet",
+        "AC-2": "met"
+      }
+    },
+    {
+      "id": "evidence-missing",
+      "assignment": "implementation/assignment.json",
+      "result": "implementation/evidence-missing.result.json",
+      "observation": "implementation/observation.json",
+      "evidence": "implementation/evidence",
+      "schemaValid": true,
+      "valid": false,
+      "reason": "evidence_missing",
+      "acceptance": {
+        "AC-1": "met",
+        "AC-2": "unmet"
+      }
+    },
+    {
+      "id": "evidence-not-passed",
+      "assignment": "implementation/assignment.json",
+      "result": "implementation/evidence-not-passed.result.json",
+      "observation": "implementation/observation.json",
+      "evidence": "implementation/evidence",
+      "schemaValid": true,
+      "valid": false,
+      "reason": "evidence_not_passed",
+      "acceptance": {
+        "AC-1": "unmet",
+        "AC-2": "met"
+      }
+    },
+    {
+      "id": "evidence-without-assigned-result-id",
+      "assignment": "implementation/unplanned.assignment.json",
+      "result": "implementation/completed.result.json",
+      "observation": "implementation/observation.json",
+      "evidence": "implementation/evidence",
+      "schemaValid": true,
+      "valid": true,
+      "reason": null,
+      "acceptance": {
+        "AC-1": "met",
+        "AC-2": "pending_confirmation"
+      }
+    },
+    {
+      "id": "evidence-missing-without-assigned-result-id",
+      "assignment": "implementation/unplanned.assignment.json",
+      "result": "implementation/evidence-missing.result.json",
+      "observation": "implementation/observation.json",
+      "evidence": "implementation/evidence",
+      "schemaValid": true,
+      "valid": false,
+      "reason": "evidence_missing",
+      "acceptance": {
+        "AC-1": "met",
+        "AC-2": "unmet"
+      }
+    },
+    {
+      "id": "manual-evidence",
+      "assignment": "implementation/manual.assignment.json",
+      "result": "implementation/manual.result.json",
+      "observation": "implementation/observation.json",
+      "evidence": "implementation/evidence",
+      "schemaValid": true,
+      "valid": true,
+      "reason": null,
+      "acceptance": {
+        "AC-1": "pending_confirmation",
+        "AC-2": "met"
+      }
+    },
+    {
+      "id": "manual-evidence-without-artifact",
+      "assignment": "implementation/manual.assignment.json",
+      "result": "implementation/manual-without-artifact.result.json",
+      "observation": "implementation/observation.json",
+      "evidence": "implementation/evidence",
+      "schemaValid": true,
+      "valid": false,
+      "reason": "evidence_missing",
+      "acceptance": {
+        "AC-1": "unmet",
+        "AC-2": "met"
+      }
+    },
+    {
+      "id": "repair-disputed",
+      "assignment": "repair/assignment.json",
+      "result": "repair/disputed.result.json",
+      "observation": "repair/observation.json",
+      "evidence": "repair/evidence",
+      "schemaValid": true,
+      "valid": true,
+      "reason": null,
+      "acceptance": {
+        "AC-1": "met",
+        "AC-2": "met"
+      }
+    },
+    {
+      "id": "dispute-without-anchor",
+      "assignment": "repair/assignment.json",
+      "result": "repair/dispute-without-anchor.result.json",
+      "observation": "repair/observation.json",
+      "evidence": "repair/evidence",
+      "schemaValid": true,
+      "valid": false,
+      "reason": "dispute_without_evidence",
+      "acceptance": {
+        "AC-1": "met",
+        "AC-2": "met"
+      }
+    },
+    {
+      "id": "review",
+      "assignment": "review/assignment.json",
+      "result": "review/first.result.json",
+      "observation": "review/observation.json",
+      "evidence": null,
+      "schemaValid": true,
+      "valid": true,
+      "reason": null,
+      "acceptance": {
+        "AC-1": "unmet",
+        "AC-2": "unmet"
+      }
+    },
+    {
+      "id": "review-blocked-for-high-risk",
+      "assignment": "review/assignment.json",
+      "result": "review/blocked-for-high-risk.result.json",
+      "observation": "review/observation.json",
+      "evidence": null,
+      "schemaValid": true,
+      "valid": true,
+      "reason": null,
+      "acceptance": {
+        "AC-1": "unmet",
+        "AC-2": "unmet"
+      }
+    },
+    {
+      "id": "review-of-absent-file",
+      "assignment": "review/assignment.json",
+      "result": "review/absent-file.result.json",
+      "observation": "review/observation.json",
+      "evidence": null,
+      "schemaValid": true,
+      "valid": true,
+      "reason": null,
+      "acceptance": {
+        "AC-1": "unmet",
+        "AC-2": "unmet"
+      }
+    },
+    {
+      "id": "finding-without-anchor",
+      "assignment": "review/assignment.json",
+      "result": "review/finding-without-anchor.result.json",
+      "observation": "review/observation.json",
+      "evidence": null,
+      "schemaValid": false,
+      "valid": false,
+      "reason": "schema_violation",
+      "acceptance": {
+        "AC-1": "unmet",
+        "AC-2": "unmet"
+      }
+    },
+    {
+      "id": "review-of-unknown-input",
+      "assignment": "review/unknown-input.assignment.json",
+      "result": null,
+      "observation": null,
+      "evidence": null,
+      "schemaValid": null,
+      "valid": false,
+      "reason": "invalid_assignment",
+      "acceptance": {
+        "AC-1": "unmet",
+        "AC-2": "unmet"
+      }
+    },
+    {
+      "id": "reviewer-role-insufficient",
+      "assignment": "review/assignment.json",
+      "result": "review/role-insufficient.result.json",
+      "observation": "review/observation.json",
+      "evidence": null,
+      "schemaValid": true,
+      "valid": false,
+      "reason": "reviewer_role_insufficient",
+      "acceptance": {
+        "AC-1": "unmet",
+        "AC-2": "unmet"
+      }
+    },
+    {
+      "id": "verdict-inconsistent",
+      "assignment": "review/assignment.json",
+      "result": "review/verdict-inconsistent.result.json",
+      "observation": "review/observation.json",
+      "evidence": null,
+      "schemaValid": true,
+      "valid": false,
+      "reason": "verdict_inconsistent",
+      "acceptance": {
+        "AC-1": "unmet",
+        "AC-2": "unmet"
+      }
+    },
+    {
+      "id": "input-changed-during-review",
+      "assignment": "review/assignment.json",
+      "result": "review/first.result.json",
+      "observation": "review/changed.observation.json",
+      "evidence": null,
+      "schemaValid": true,
+      "valid": false,
+      "reason": "input_changed",
+      "acceptance": {
+        "AC-1": "unmet",
+        "AC-2": "unmet"
+      }
+    },
+    {
+      "id": "re-review",
+      "assignment": "re-review/assignment.json",
+      "result": "re-review/completed.result.json",
+      "observation": "re-review/observation.json",
+      "evidence": "repair/evidence",
+      "schemaValid": true,
+      "valid": true,
+      "reason": null,
+      "acceptance": {
+        "AC-1": "met",
+        "AC-2": "met"
+      }
+    },
+    {
+      "id": "finding-unaccounted",
+      "assignment": "re-review/assignment.json",
+      "result": "re-review/finding-unaccounted.result.json",
+      "observation": "re-review/observation.json",
+      "evidence": "repair/evidence",
+      "schemaValid": true,
+      "valid": false,
+      "reason": "finding_unaccounted",
+      "acceptance": {
+        "AC-1": "met",
+        "AC-2": "met"
+      }
+    },
+    {
+      "id": "new-finding-not-open",
+      "assignment": "re-review/assignment.json",
+      "result": "re-review/new-finding-not-open.result.json",
+      "observation": "re-review/observation.json",
+      "evidence": "repair/evidence",
+      "schemaValid": true,
+      "valid": false,
+      "reason": "finding_unaccounted",
+      "acceptance": {
+        "AC-1": "met",
+        "AC-2": "met"
+      }
+    }
+  ]
+}

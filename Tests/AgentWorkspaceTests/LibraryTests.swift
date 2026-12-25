@@ -809,6 +809,65 @@ struct LibraryTests {
         #expect(browser.profile?.client == .copilot)
         #expect(try profiles.profile(for: checkout)?.client == .copilot)
     }
+
+    @Test func skillSnapshotKeepsExactFilesAndIgnoresLaterEdits() throws {
+        let fixture = LibraryFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let base = "home/.agents/skills/sample/"
+        let main = try fixture.write(base + "SKILL.md", text: "---\nname: sample\n---\nUse references/a.md\n")
+        let reference = try fixture.write(base + "references/a.md", text: "a\r\n")
+        _ = try fixture.write(base + "scripts/run.py", text: "print()")
+        _ = try fixture.write(base + ".hidden", text: "no")
+        _ = try fixture.write(base + "scripts/__pycache__/run.pyc", text: "no")
+        func entry() throws -> LibraryEntry {
+            try #require(fixture.catalog.scan(checkout: nil).entries.first { $0.isSkill })
+        }
+        let original = try entry()
+        let snapshot = try LibraryCatalog.snapshot(original)
+        #expect(snapshot.name == "sample")
+        #expect(snapshot.source == main.path)
+        #expect(snapshot.files.map(\.path) == ["SKILL.md", "references/a.md", "scripts/run.py"])
+        #expect(snapshot.files[1].data == Data("a\r\n".utf8))
+        #expect(snapshot == (try LibraryCatalog.snapshot(original)))
+
+        try Data("changed".utf8).write(to: reference)
+        #expect(snapshot.files[1].data == Data("a\r\n".utf8))
+        let edited = try LibraryCatalog.snapshot(original)
+        #expect(edited.sha256 != snapshot.sha256)
+        try Data("# Other".utf8).write(to: main)
+        #expect(throws: WorkspaceError.stale) { try LibraryCatalog.snapshot(original) }
+        #expect(try LibraryCatalog.snapshot(entry()).instructions == "# Other")
+    }
+
+    @Test func skillSnapshotRejectsWhatItCannotCopyExactly() throws {
+        func problem(_ change: (LibraryFixture, String) throws -> Void) throws -> String? {
+            let fixture = LibraryFixture()
+            defer { try? FileManager.default.removeItem(at: fixture.root) }
+            let base = "home/.agents/skills/sample/"
+            _ = try fixture.write(base + "SKILL.md")
+            try change(fixture, base)
+            let entry = try #require(fixture.catalog.scan(checkout: nil).entries.first { $0.isSkill })
+            do { _ = try LibraryCatalog.snapshot(entry) } catch { return error.localizedDescription }
+            return nil
+        }
+        let link = try problem { try $0.link($1 + "link.md", to: $0.write("elsewhere.md")) }
+        #expect(link?.contains("without links") == true)
+        let folder = try problem { fixture, base in
+            _ = try fixture.write("elsewhere/a.md")
+            try fixture.link(base + "folder", to: fixture.root.appendingPathComponent("elsewhere"))
+        }
+        #expect(folder != nil)
+        #expect(try problem { _ = try $0.write($1 + "a\nb.md") }?.contains("unsupported characters") == true)
+        #expect(try problem { _ = try $0.write($1 + "a\u{1}b.md") }?.contains("unsupported characters") == true)
+        let large = String(repeating: "a", count: 256 * 1024)
+        #expect(try problem { _ = try $0.write($1 + "a.md", text: large) } == nil)
+        #expect(try problem { _ = try $0.write($1 + "a.md", text: large + "a") }?.contains("exceeds") == true)
+        let total = try problem { for name in 0..<4 { _ = try $0.write($1 + "\(name).md", text: large) } }
+        #expect(total?.contains("1 MiB") == true)
+        #expect(try problem { for name in 0..<63 { _ = try $0.write($1 + "\(name).md") } } == nil)
+        let count = try problem { for name in 0..<64 { _ = try $0.write($1 + "\(name).md") } }
+        #expect(count?.contains("64 files") == true)
+    }
 }
 
 private struct SlowReader: LibraryReading {

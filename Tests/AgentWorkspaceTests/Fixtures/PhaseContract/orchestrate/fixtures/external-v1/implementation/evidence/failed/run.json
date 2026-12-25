@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "runId": "implement-failed-1",
+  "checkout": "display-name",
+  "revision": "4945286fcc057229e8c0e9d78ac9006edafa05fa",
+  "changeId": "6842ca7df10554ecae09529503fafc52abfb2b8dca1747a0811da4adc6290f52",
+  "changeState": "changed",
+  "snapshotScope": {
+    "scheme": "git-inputs-v1",
+    "paths": [
+      "app.py",
+      "test_app.py"
+    ]
+  },
+  "startedAt": "2026-12-20T12:50:10.000Z",
+  "endedAt": "2026-12-20T12:50:11.000Z",
+  "endSnapshot": {
+    "checkout": "display-name",
+    "revision": "4945286fcc057229e8c0e9d78ac9006edafa05fa",
+    "changeId": "6842ca7df10554ecae09529503fafc52abfb2b8dca1747a0811da4adc6290f52",
+    "changeState": "changed"
+  },
+  "invocations": {
+    "suite": {
+      "argv": [
+        "python3",
+        "-B",
+        "-m",
+        "unittest",
+        "-v",
+        "test_app"
+      ],
+      "cwd": ".",
+      "startedAt": "2026-12-20T12:50:10.100Z",
+      "endedAt": "2026-12-20T12:50:10.900Z",
+      "exitCode": 1,
+      "matchedCount": 3
+    }
+  },
+  "results": [
+    {
+      "id": "test_app.DisplayNameTest.test_accepts_40",
+      "outcome": "failed",
+      "expected": "valid_display_name returns True for 40 characters",
+      "observed": "valid_display_name returned False",
+      "invocationIds": [
+        "suite"
+      ],
+      "artifacts": [
+        {
+          "path": "suite.txt",
+          "provenance": "runnerReport"
+        }
+      ]
+    },
+    {
+      "id": "test_app.DisplayNameTest.test_rejects_empty",
+      "outcome": "passed",
+      "expected": "valid_display_name returns False for an empty string",
+      "observed": "Runner reported ok for the exact test",
+      "invocationIds": [
+        "suite"
+      ],
+      "artifacts": [
+        {
+          "path": "suite.txt",
+          "provenance": "runnerReport"
+        }
+      ]
+    }
+  ],
+  "cleanup": {
+    "status": "notNeeded",
+    "details": "The check created no resources."
+  },
+  "gaps": []
+}

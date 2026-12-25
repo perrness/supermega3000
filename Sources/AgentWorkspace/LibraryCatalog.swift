@@ -243,6 +243,37 @@ struct LibraryCatalog: LibraryReading {
         return (path, data)
     }
 
+    // Copies a skill for an agent run. Unlike a Library scan, this fails on anything it can't represent exactly.
+    static func snapshot(_ entry: LibraryEntry) throws -> SkillSnapshot {
+        guard let folder = verifiedSkillFolder(entry) else { throw WorkspaceError.stale }
+        var files: [SkillSnapshot.File] = []
+        var bytes = 0
+        var budget = 512
+        func collect(_ directory: Directory, _ prefix: String, depth: Int) throws {
+            for name in try directory.names(budget: &budget, strict: true) where name != "__pycache__" {
+                let path = prefix + name
+                guard let info = directory.info(name) else { throw WorkspaceError.stale }
+                if info.st_mode & S_IFMT == S_IFDIR {
+                    guard depth < 8, let child = Directory(at: directory, name: name) else {
+                        throw WorkflowError("Could not open \(path) in the skill.")
+                    }
+                    try collect(child, path + "/", depth: depth + 1)
+                    continue
+                }
+                guard files.count < 64 else { throw WorkflowError("A skill can have up to 64 files in an agent run.") }
+                let data = try directory.read(name, limit: 256 * 1024)
+                bytes += data.count
+                guard bytes <= 1024 * 1024 else {
+                    throw WorkflowError("A skill can have up to 1 MiB of files in an agent run.")
+                }
+                files.append(.init(path: path, data: data))
+            }
+        }
+        try collect(folder, "", depth: 0)
+        guard verifiedSkillFolder(entry)?.identity == folder.identity else { throw WorkspaceError.stale }
+        return try SkillSnapshot(name: entry.title, source: entry.sourcePath, files: files)
+    }
+
     private static func verifiedSkillFolder(_ entry: LibraryEntry) -> Directory? {
         guard entry.isSkill else { return nil }
         let folder: Directory?
@@ -430,7 +461,8 @@ struct LibraryCatalog: LibraryReading {
             return text
         }
 
-        func names(budget: inout Int) throws -> [String] {
+        // Leaves out hidden files. Other names that can't be shown are also left out, or fail when strict.
+        func names(budget: inout Int, strict: Bool = false) throws -> [String] {
             let copy = openat(fd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
             guard copy >= 0 else { throw WorkflowError("could not list folder") }
             guard let stream = fdopendir(copy) else {
@@ -455,9 +487,12 @@ struct LibraryCatalog: LibraryReading {
                 budget -= 1
                 count += 1
                 if let name, name.utf8.first != 46,
-                    (try? WorkflowText.check(name, limit: Int(NAME_MAX), field: "Filename")) != nil
+                    (try? WorkflowText.check(name, limit: Int(NAME_MAX), field: "Filename")) != nil,
+                    !strict || !name.contains(where: \.isNewline)
                 {
                     names.append(name)
+                } else if strict, entry.pointee.d_name.0 != 46 {
+                    throw WorkflowError("A filename in the skill contains unsupported characters.")
                 }
             }
         }

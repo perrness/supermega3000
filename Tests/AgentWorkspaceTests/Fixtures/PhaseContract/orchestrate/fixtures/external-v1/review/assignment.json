@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "kind": "external_phase_assignment",
+  "identity": {
+    "taskId": "task-42",
+    "workflowRunId": "wf-7",
+    "stageId": "review-1",
+    "attemptId": "attempt-1"
+  },
+  "phase": "review",
+  "role": "reviewer",
+  "mode": "balanced",
+  "workspace": "/work/display-name",
+  "input": {
+    "checkout": "display-name",
+    "baseRevision": "4945286fcc057229e8c0e9d78ac9006edafa05fa",
+    "revision": "4945286fcc057229e8c0e9d78ac9006edafa05fa",
+    "changeId": "6842ca7df10554ecae09529503fafc52abfb2b8dca1747a0811da4adc6290f52",
+    "changeState": "changed",
+    "snapshotScope": {
+      "scheme": "git-inputs-v1",
+      "paths": [
+        "app.py",
+        "test_app.py"
+      ]
+    }
+  },
+  "brief": "# Task\n\nReview the display name change against the approved plan. The change needs a release note in CHANGELOG.md.\n",
+  "acceptance": [
+    {
+      "id": "AC-1",
+      "criterion": "Accept a 40-character display name",
+      "expected": "valid_display_name returns True for 40 characters",
+      "resultIds": [
+        "test_app.DisplayNameTest.test_accepts_40"
+      ]
+    },
+    {
+      "id": "AC-2",
+      "criterion": "Keep rejecting an empty display name",
+      "expected": "valid_display_name returns False for an empty string",
+      "resultIds": [
+        "test_app.DisplayNameTest.test_rejects_empty"
+      ]
+    }
+  ],
+  "allowedPaths": [],
+  "evidenceDirectory": null,
+  "evidence": [],
+  "priorFindings": [],
+  "approvals": []
+}

@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 
 struct WorkspaceStore: Sendable {
     private let location: URL
@@ -133,25 +134,47 @@ struct WorkspaceStore: Sendable {
     }
 }
 
-// Verification, branch changes, and managed removal hold this advisory lock
+// Agent runs, verification, branch changes, and managed removal hold this advisory lock
 // on the checkout directory. This ties the lock to the directory identity
 // across app windows and processes.
-enum CheckoutReservation {
-    static func withExclusiveAccess<T>(_ path: String, identity: DirectoryID, _ body: () throws -> T) throws -> T {
+final class CheckoutReservation: Sendable {
+    static let busy = WorkspaceError(
+        "An agent run, verification, a branch change, or worktree removal is already using this checkout.")
+
+    private let descriptor: OSAllocatedUnfairLock<Int32?>
+
+    private init(_ descriptor: Int32) { self.descriptor = OSAllocatedUnfairLock(initialState: descriptor) }
+
+    // Returns nil when the checkout is busy. The reservation lasts until release() or app exit, even if
+    // the object is discarded, so losing track of it can't expose a checkout that is still in use.
+    static func acquire(_ path: String, identity: DirectoryID) throws -> CheckoutReservation? {
         let descriptor = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
         guard descriptor >= 0 else { throw WorkspaceError.stale }
-        defer { close(descriptor) }
+        var reserved = false
+        defer { if !reserved { close(descriptor) } }
         guard try DirectoryID(descriptor: descriptor) == identity else { throw WorkspaceError.stale }
         while flock(descriptor, LOCK_EX | LOCK_NB) == -1 {
             if errno == EINTR { continue }
-            if errno == EWOULDBLOCK {
-                throw WorkspaceError(
-                    "Verification, a branch change, or worktree removal is already using this checkout.")
-            }
+            if errno == EWOULDBLOCK { return nil }
             throw WorkspaceError("The checkout could not be reserved.")
         }
-        // A concurrent child spawn can briefly inherit this open description before exec.
-        defer { flock(descriptor, LOCK_UN) }
+        reserved = true
+        return CheckoutReservation(descriptor)
+    }
+
+    func release() {
+        descriptor.withLock { held in
+            guard let descriptor = held else { return }
+            // A concurrent child spawn can briefly inherit this open description before exec.
+            flock(descriptor, LOCK_UN)
+            close(descriptor)
+            held = nil
+        }
+    }
+
+    static func withExclusiveAccess<T>(_ path: String, identity: DirectoryID, _ body: () throws -> T) throws -> T {
+        guard let reservation = try acquire(path, identity: identity) else { throw busy }
+        defer { reservation.release() }
         return try body()
     }
 }

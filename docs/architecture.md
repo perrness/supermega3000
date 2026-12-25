@@ -910,6 +910,162 @@ This is the Launch Services equivalent of macOS `open -na Ghostty.app
 directly without shell expansion. Neither approach uses Apple Events,
 accessibility scripting, `attach -d` or provider-specific commands.
 
+## Managed agent runs
+
+`AgentRunning` runs one agent on one request and returns one result.
+`CodexRunner` is the only implementation and uses `codex exec`. Nothing in
+the app starts a run yet. There is no scheduler, resume or interface.
+
+### Request and launch
+
+A request names the run, stage and attempt, a checkout, a personal Codex role,
+an optional main skill and up to four supporting skills, a prompt, a model, an
+effort, read-only or workspace-write access, an optional output schema and a
+timeout. Problems are part of the
+result. Cancelling the Swift task stops the run.
+
+- `AgentRole` accepts only `name`, `description`, `model`,
+  `model_reasoning_effort` and `developer_instructions`. Any other setting
+  fails by name, since the run would ignore it.
+- `SkillSnapshot` copies up to 64 files and 1 MiB, with a SHA-256 for each file
+  and the whole skill. It fails on links and names it can't represent. The main
+  `SKILL.md` goes in the prompt. Its other files and every file of a supporting
+  skill are copied to `skills/<name>` in the attempt folder, so links between
+  skills resolve. The prompt names those folders. Codex loads the installed
+  copy of any skill named `$name` in a prompt, so each one is disabled for the
+  run. Links to skills are refused.
+- Checks before launch cover the Codex version (0.180.0 or later), the bundled
+  model list and its efforts, the checkout identity, and overlap between the
+  checkout and the `AgentRuns` or Codex folder. `ultra` and `persistent` are
+  refused.
+- The child gets an allowlisted environment without API keys, and its own
+  temporary folder. User configuration, rules, apps, plugins, hooks, goals, subagents,
+  memories and web search are turned off by flags.
+- Codex runs outside the sandbox and starts some programs there through PATH.
+  They must not be reached through the checkout or `AgentRuns`, where an agent
+  could change them. The runner follows every link on the way. It drops PATH
+  entries that fail this check, and refuses to start if `codex`, `node`, `git`,
+  `zsh`, `bash`, `sh`, `awk`, `env`, `sed`, `tr` or `wc` fails it. A missing one
+  is fine, except `codex`, which runs by its resolved path.
+- A workspace-write run can write to the checkout, its temporary folder and
+  `AgentRuns/<attempt>/evidence`. `AgentRunOutput.evidence` gives that path
+  before launch. Callers can't add other folders. The session record must list
+  exactly these folders, in the same order. Read-only runs get no evidence
+  folder and can't write temporary files either.
+- An agent run takes the same exclusive checkout reservation as verification,
+  branch changes and worktree removal. Read-only runs take it too.
+
+Codex accepts some unsupported settings silently. After the turn starts, the
+runner compares the working directory, model, effort, approval policy and
+sandbox in Codex's session record with the request. It stops the run on a
+mismatch, a rerouted model, or no readable record within two seconds. It
+checks every recorded turn again at the end. A session record over 64 MiB, or
+one with a line over 8 MiB, can't be checked. An otherwise successful run then
+fails as `settingsUnconfirmed`, and its payload stays on disk.
+
+Events are delivered in order on the run's own thread. A caller that blocks
+in `onEvent` delays cancellation, timeouts and settings checks.
+
+### Stopping and cleanup
+
+`OwnedProcess` launches the child in its own process group. Codex puts each
+tool command in another group, so the runner samples descendants about four
+times a second and records their PID and start time. Stopping sends SIGTERM,
+waits two seconds, then kills the group and recorded processes. A normal exit
+also removes recorded processes that remain. Only the owned group and
+processes that still match a recorded PID and start time are signalled.
+
+The runner reads the result only after those processes are gone. If it can't
+show that within five seconds, or the agent exceeded 1,024 live processes,
+cleanup is `unproven`. The checkout then stays reserved until the app exits,
+and the temporary folder is kept. The first cause of a stop is kept over later
+symptoms.
+
+### Results and saved files
+
+`finished` means that Codex exited with 0, its last turn completed, the
+settings were confirmed, no event was malformed, and the payload was
+nonempty and at most 256 KiB. An event over 1 MiB is skipped and listed in
+`gaps`, as are events Codex reports dropping. The run can still finish, so
+callers should check `gaps`. It says nothing about the content. The runner
+returns the exact bytes even if a schema was requested and they aren't JSON.
+
+Each attempt saves `request.json`, the prompt, schema, skill files, normalized
+events, the last 256 KiB of stderr, the payload and `result.json` in
+`AgentRuns/<attempt>` under the app's support folder. Files are private to the
+user. An existing attempt is never reused. Raw stdout, command output and
+reasoning are not saved. The contract's runner guide asks for raw stdout. This
+app leaves it out because it can contain command output and secrets. Events are
+limited to 4 KiB per text field and 1 MiB in total, and dropped events are
+counted.
+
+### Phase contract
+
+`PhaseContract` bundles version 1 of the external phase contract from
+`perrness/skills`, at the commit in `PhaseContract.revision`. The runner knows
+nothing about it. A caller loads the contract before launch, passes `skill` as
+a supporting skill and `resultSchema` as the output schema, and then calls
+`check` on the payload of a `finished` run. `load` fails if a bundled file
+differs from the pinned digest, or the schema uses a rule that
+`PhaseResultSchema` doesn't implement.
+
+`check` reports the first problem as `missing`, `malformed`,
+`unsupportedVersion` or `schemaViolation`. It reads strict UTF-8 JSON, refuses
+duplicate fields, and never removes code fences or prose. It matches the
+contract's Python validator with two exceptions. JSON nested more than 128
+levels deep and integers too large for a `Double` are malformed here.
+
+A conforming result becomes an `UnacceptedPhaseResult`. That proves its shape
+only. Of the contract's 44 golden cases, 7 fail this check, 5 are assignments
+to refuse before launch, and 32 conform. 21 of those 32 are still invalid,
+because they answer another attempt, misreport the changed files, lack
+evidence or break another rule that needs the assignment and checkout. Those
+checks, and refusing a bad assignment, belong to the workflow in issue #63.
+
+The tests hold unmodified copies of all fixtures and schemas, and fail if a
+copy or the bundled files drift. To move to another commit, run
+`Support/refresh-phase-contract.sh`. It refuses a changed version 1 schema
+and replaces nothing until the new copies are complete. Nothing follows the
+producer's main branch.
+
+### Limits
+
+- The live check in the README has not been performed. Sign-in, model access,
+  and whether the provider accepts the contract's schema are unverified. The
+  real Codex 0.180.0 binary was checked against a local stand-in for the API.
+- The phase skills and `verify` come from the Library, and may not match the
+  bundled contract. The workflow must check that. Installed skills also stay
+  readable on disk, so an agent can still open one.
+- The evidence folder has no size limit. An agent can put anything in it,
+  including links to other files, so readers must not follow links.
+- Both access levels can read the whole disk, including credentials. Network
+  access is off for commands, but what the agent reads can reach the provider.
+- Redaction covers events, stderr and messages in the result. It recognizes
+  common token formats and the forwarded proxy credentials. The payload,
+  prompt, skill files and the role instructions in `request.json` are saved
+  exactly as they are.
+- Tool commands inherit the environment, including proxy credentials. Codex
+  also loads `$CODEX_HOME/.env`, and tool shells read the user's shell startup
+  files. Variables from either can reach commands despite the allowlist.
+- Only Codex itself is fixed to the file that was checked. The other checked
+  tools are found again through PATH when they are used. A version manager's
+  shim can choose a tool from settings in the checkout.
+- Other programs found through PATH aren't checked, such as those the user's
+  shell startup files run. The checked tools match Codex 0.180.0, and a later
+  version may start others.
+- A tool that lives in, or is linked through, a different checkout isn't
+  detected, even if an earlier agent run could write there.
+- A process that detaches between samples can escape cleanup. Processes running
+  as another user, such as setuid tools, aren't tracked. A tmux server started
+  by the agent is stopped with it. One that was already running is left alone.
+- If the app crashes, buffered events are lost and Codex can keep running. The
+  attempt has `request.json` without `result.json`. Quitting the app doesn't
+  stop a run yet.
+- `AGENTS.md` files are read live and aren't pinned. Custom providers and
+  settings in the user's Codex configuration are ignored.
+- The bundled model list can lack models added remotely. Those are refused.
+- Saved attempts are not pruned.
+
 ## Process and environment
 
 - Use `Foundation.Process` with a real Darwin `openpty` pair for the tmux

@@ -1,0 +1,8 @@
+test_accepts_40 (test_app.DisplayNameTest.test_accepts_40) ... ok
+test_browser (test_app.DisplayNameTest.test_browser) ... skipped 'requires an interactive form'
+test_rejects_empty (test_app.DisplayNameTest.test_rejects_empty) ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.000s
+
+OK (skipped=1)

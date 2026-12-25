@@ -1,0 +1,17 @@
+test_accepts_40 (test_app.DisplayNameTest.test_accepts_40) ... FAIL
+test_browser (test_app.DisplayNameTest.test_browser) ... skipped 'requires an interactive form'
+test_rejects_empty (test_app.DisplayNameTest.test_rejects_empty) ... ok
+
+======================================================================
+FAIL: test_accepts_40 (test_app.DisplayNameTest.test_accepts_40)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "test_app.py", line 13, in test_accepts_40
+    self.assertTrue(valid_display_name("A" * 40))
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: False is not true
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.001s
+
+FAILED (failures=1, skipped=1)

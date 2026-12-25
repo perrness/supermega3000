@@ -418,7 +418,7 @@ struct VerificationTests {
         try #require(await fixture.awaitFile(ready))
 
         let occupied = WorkspaceError(
-            "Verification, a branch change, or worktree removal is already using this checkout.")
+            "An agent run, verification, a branch change, or worktree removal is already using this checkout.")
         if launch {
             await #expect(throws: occupied) {
                 try await manager.start(task: fixture.context.task, program: .shell, plan: .branch(change), size: size)
@@ -491,7 +491,7 @@ struct VerificationTests {
         try #require(await fixture.awaitFile(ready))
 
         let occupied = WorkspaceError(
-            "Verification, a branch change, or worktree removal is already using this checkout.")
+            "An agent run, verification, a branch change, or worktree removal is already using this checkout.")
         await #expect(throws: occupied) {
             try await fixture.runner.run(plan, cancellation: VerificationCancellation())
         }
@@ -504,6 +504,43 @@ struct VerificationTests {
         let later = try await fixture.runner.run(
             fixture.plan(["/bin/sh", "-c", "exit 0"]), cancellation: VerificationCancellation())
         #expect(later.invocations.first?.exitCode == 0)
+    }
+
+    @Test func heldReservationBlocksOtherUsesUntilItIsReleased() async throws {
+        let fixture = try VerificationFixture()
+        let repository = try #require(fixture.context.checkout?.repository)
+        let plan = try fixture.plan(["/bin/sh", "-c", "exit 0"])
+        let first = try #require(
+            try CheckoutReservation.acquire(repository.path, identity: repository.directory))
+        defer { first.release() }
+        #expect(try CheckoutReservation.acquire(repository.path, identity: repository.directory) == nil)
+        await #expect(throws: CheckoutReservation.busy) {
+            try await fixture.runner.run(plan, cancellation: VerificationCancellation())
+        }
+
+        first.release()
+        let second = try #require(
+            try CheckoutReservation.acquire(repository.path, identity: repository.directory))
+        // Releasing twice must not free the reservation that replaced it.
+        first.release()
+        #expect(try CheckoutReservation.acquire(repository.path, identity: repository.directory) == nil)
+        second.release()
+        let run = try await fixture.runner.run(plan, cancellation: VerificationCancellation())
+        #expect(run.invocations.first?.exitCode == 0)
+    }
+
+    @Test func reservationRejectsAReplacedCheckout() throws {
+        let fixture = try VerificationFixture()
+        let repository = try #require(fixture.context.checkout?.repository)
+        let moved = fixture.git.root.appendingPathComponent("moved")
+        try FileManager.default.moveItem(at: fixture.git.repository, to: moved)
+        #expect(throws: WorkspaceError.stale) {
+            try CheckoutReservation.acquire(repository.path, identity: repository.directory)
+        }
+        try FileManager.default.createDirectory(at: fixture.git.repository, withIntermediateDirectories: false)
+        #expect(throws: WorkspaceError.stale) {
+            try CheckoutReservation.acquire(repository.path, identity: repository.directory)
+        }
     }
 
     @Test func managedRemovalAndQuietCheckHoldTheSameExclusiveCheckoutReservation() async throws {
@@ -525,7 +562,7 @@ struct VerificationTests {
         let status = try await manager.inspect(tree)
         #expect(status.removalBlock == nil)
         let occupied = WorkspaceError(
-            "Verification, a branch change, or worktree removal is already using this checkout.")
+            "An agent run, verification, a branch change, or worktree removal is already using this checkout.")
         await #expect(throws: occupied) {
             try await manager.remove(status)
         }
