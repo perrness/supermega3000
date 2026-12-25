@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "kind": "external_phase_assignment",
+  "identity": {
+    "taskId": "task-42",
+    "workflowRunId": "wf-7",
+    "stageId": "implement",
+    "attemptId": "attempt-1"
+  },
+  "phase": "implementation",
+  "role": "implementer",
+  "mode": "autonomous",
+  "workspace": "/work/display-name",
+  "input": {
+    "checkout": "display-name",
+    "baseRevision": "4945286fcc057229e8c0e9d78ac9006edafa05fa",
+    "revision": "4945286fcc057229e8c0e9d78ac9006edafa05fa",
+    "changeId": "cced28c6dc3f99c2396a5eaad732bf6b28142335892b1cd0e6af6cdb53f5ccfa",
+    "changeState": "clean",
+    "snapshotScope": {
+      "scheme": "git-inputs-v1",
+      "paths": [
+        "app.py",
+        "test_app.py"
+      ]
+    }
+  },
+  "brief": "# Task\n\nApply the approved plan. Count spaces toward the limit (D-1).\n",
+  "acceptance": [
+    {
+      "id": "AC-1",
+      "criterion": "Accept a 40-character display name",
+      "expected": "valid_display_name returns True for 40 characters",
+      "resultIds": [
+        "display-name.form"
+      ]
+    },
+    {
+      "id": "AC-2",
+      "criterion": "Keep rejecting an empty display name",
+      "expected": "valid_display_name returns False for an empty string",
+      "resultIds": [
+        "test_app.DisplayNameTest.test_rejects_empty"
+      ]
+    }
+  ],
+  "allowedPaths": [
+    "app.py",
+    "test_app.py"
+  ],
+  "evidenceDirectory": "/work/evidence/wf-7/implement/attempt-1",
+  "evidence": [],
+  "priorFindings": [],
+  "approvals": []
+}

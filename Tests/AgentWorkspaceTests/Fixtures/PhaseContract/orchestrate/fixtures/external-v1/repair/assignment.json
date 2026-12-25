@@ -1,0 +1,100 @@
+{
+  "version": 1,
+  "kind": "external_phase_assignment",
+  "identity": {
+    "taskId": "task-42",
+    "workflowRunId": "wf-7",
+    "stageId": "repair-1",
+    "attemptId": "attempt-1"
+  },
+  "phase": "repair",
+  "role": "implementer",
+  "mode": "balanced",
+  "workspace": "/work/display-name",
+  "input": {
+    "checkout": "display-name",
+    "baseRevision": "4945286fcc057229e8c0e9d78ac9006edafa05fa",
+    "revision": "4945286fcc057229e8c0e9d78ac9006edafa05fa",
+    "changeId": "6842ca7df10554ecae09529503fafc52abfb2b8dca1747a0811da4adc6290f52",
+    "changeState": "changed",
+    "snapshotScope": {
+      "scheme": "git-inputs-v1",
+      "paths": [
+        "app.py",
+        "test_app.py"
+      ]
+    }
+  },
+  "brief": "# Task\n\nAddress the open findings within the approved plan.\n",
+  "acceptance": [
+    {
+      "id": "AC-1",
+      "criterion": "Accept a 40-character display name",
+      "expected": "valid_display_name returns True for 40 characters",
+      "resultIds": [
+        "test_app.DisplayNameTest.test_accepts_40"
+      ]
+    },
+    {
+      "id": "AC-2",
+      "criterion": "Keep rejecting an empty display name",
+      "expected": "valid_display_name returns False for an empty string",
+      "resultIds": [
+        "test_app.DisplayNameTest.test_rejects_empty"
+      ]
+    }
+  ],
+  "allowedPaths": [
+    "app.py",
+    "test_app.py"
+  ],
+  "evidenceDirectory": "/work/evidence/wf-7/repair-1/attempt-1",
+  "evidence": [],
+  "priorFindings": [
+    {
+      "finding": {
+        "id": "F-1",
+        "status": "open",
+        "statusReason": "Reproduced on this input.",
+        "severity": "high",
+        "confidence": "high",
+        "title": "Blank names are accepted",
+        "anchors": [
+          {
+            "path": "app.py",
+            "line": 5
+          }
+        ],
+        "failure": "valid_display_name(\"   \") returns True, so an account can be saved with an invisible name.",
+        "remediation": "Reject names that contain only whitespace."
+      },
+      "disposition": null
+    },
+    {
+      "finding": {
+        "id": "F-2",
+        "status": "open",
+        "statusReason": "The brief does not mention surrounding spaces.",
+        "severity": "low",
+        "confidence": "medium",
+        "title": "Spaces count toward the limit",
+        "anchors": [
+          {
+            "path": "app.py",
+            "line": 5
+          }
+        ],
+        "failure": "A 38-character name with three trailing spaces is rejected.",
+        "remediation": "Trim the name before measuring it."
+      },
+      "disposition": null
+    }
+  ],
+  "approvals": [
+    {
+      "phase": "plan",
+      "resultSha256": "b991bee363bd5e3eec59afafb0277a4b1bc2997160dc5f5301c34dc9484235a2",
+      "reference": "approval-19"
+    }
+  ]
+}

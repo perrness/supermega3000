@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "kind": "external_phase_assignment",
+  "identity": {
+    "taskId": "task-42",
+    "workflowRunId": "wf-7",
+    "stageId": "plan",
+    "attemptId": "attempt-1"
+  },
+  "phase": "plan",
+  "role": "implementer",
+  "mode": "balanced",
+  "workspace": "/work/display-name",
+  "input": {
+    "checkout": "display-name",
+    "baseRevision": "4945286fcc057229e8c0e9d78ac9006edafa05fa",
+    "revision": "4945286fcc057229e8c0e9d78ac9006edafa05fa",
+    "changeId": "cced28c6dc3f99c2396a5eaad732bf6b28142335892b1cd0e6af6cdb53f5ccfa",
+    "changeState": "clean",
+    "snapshotScope": {
+      "scheme": "git-inputs-v1",
+      "paths": [
+        "app.py",
+        "test_app.py"
+      ]
+    }
+  },
+  "brief": "# Task\n\nRaise the display name limit from 30 to 40 characters. Keep empty names invalid.\n",
+  "acceptance": [
+    {
+      "id": "AC-1",
+      "criterion": "Accept a 40-character display name",
+      "expected": null,
+      "resultIds": []
+    },
+    {
+      "id": "AC-2",
+      "criterion": "Keep rejecting an empty display name",
+      "expected": null,
+      "resultIds": []
+    }
+  ],
+  "allowedPaths": [],
+  "evidenceDirectory": null,
+  "evidence": [],
+  "priorFindings": [],
+  "approvals": []
+}

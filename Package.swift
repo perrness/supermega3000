@@ -28,6 +28,7 @@ let package = Package(
             ],
             resources: [
                 .copy("Resources/AppIcon.icns"),
+                .copy("Resources/PhaseContract"),
                 .copy("Resources/Shell"),
                 .copy("Resources/Themes"),
                 .copy("Resources/tmux.conf"),
@@ -37,7 +38,8 @@ let package = Package(
         .testTarget(
             name: "AgentWorkspaceTests", dependencies: ["AgentWorkspace"],
             resources: [
-                .copy("Fixtures/ProjectAudit"), .copy("Fixtures/Verification"), .copy("Fixtures/LibraryUpstream"),
+                .copy("Fixtures/Codex"), .copy("Fixtures/ProjectAudit"), .copy("Fixtures/Verification"),
+                .copy("Fixtures/LibraryUpstream"), .copy("Fixtures/PhaseContract"),
             ]),
         .testTarget(name: "AgentWorkspaceUpdateTests", dependencies: ["AgentWorkspaceUpdate"]),
     ]

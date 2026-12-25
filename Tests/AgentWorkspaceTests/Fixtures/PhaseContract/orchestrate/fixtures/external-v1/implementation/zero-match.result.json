@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "kind": "external_phase_result",
+  "identity": {
+    "taskId": "task-42",
+    "workflowRunId": "wf-7",
+    "stageId": "implement",
+    "attemptId": "attempt-1"
+  },
+  "phase": "implementation",
+  "input": {
+    "checkout": "display-name",
+    "baseRevision": "4945286fcc057229e8c0e9d78ac9006edafa05fa",
+    "revision": "4945286fcc057229e8c0e9d78ac9006edafa05fa",
+    "changeId": "cced28c6dc3f99c2396a5eaad732bf6b28142335892b1cd0e6af6cdb53f5ccfa",
+    "changeState": "clean"
+  },
+  "status": "completed",
+  "report": "# Implementation\n\nRaised the inclusive limit in `app.py` to 40 and added a 40-character test.\n",
+  "decisions": [],
+  "blockers": [],
+  "definition": null,
+  "change": {
+    "changedPaths": [
+      "app.py",
+      "test_app.py"
+    ],
+    "deviations": [],
+    "commands": [
+      {
+        "argv": [
+          "python3",
+          "-B",
+          "-m",
+          "unittest",
+          "-v",
+          "test_app"
+        ],
+        "exitCode": 0,
+        "summary": "Two tests passed and the interactive form test was skipped."
+      }
+    ],
+    "evidence": [
+      {
+        "acceptanceId": "AC-1",
+        "run": "zero-match/run.json",
+        "resultId": "test_app.DisplayNameTest.test_accepts_40"
+      },
+      {
+        "acceptanceId": "AC-2",
+        "run": "suite/run.json",
+        "resultId": "test_app.DisplayNameTest.test_rejects_empty"
+      }
+    ],
+    "dispositions": []
+  },
+  "review": null
+}

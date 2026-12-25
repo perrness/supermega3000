@@ -118,7 +118,7 @@ struct SpecialistOutputReader: Sendable {
 
     private static let directoryFlags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC
 
-    private static func names(in folder: String, budget: inout Int, deadline: ContinuousClock.Instant) -> [String]? {
+    static func names(in folder: String, budget: inout Int, deadline: ContinuousClock.Instant) -> [String]? {
         let descriptor = open(folder, directoryFlags)
         if descriptor < 0 { return errno == ENOENT ? [] : nil }
         guard let directory = fdopendir(descriptor) else {
@@ -142,7 +142,7 @@ struct SpecialistOutputReader: Sendable {
         return nil
     }
 
-    private static func scan(
+    static func scan(
         folder: String, file: String, previous: TranscriptRevision?, deadline: ContinuousClock.Instant,
         receive: (TranscriptRecord) -> Bool
     ) -> TranscriptEnd {
@@ -197,15 +197,15 @@ struct SpecialistOutputReader: Sendable {
     }
 }
 
-private typealias TranscriptRecord = [String: Any]
-private enum TranscriptEnd {
+typealias TranscriptRecord = [String: Any]
+enum TranscriptEnd {
     case finished(TranscriptRevision, truncated: Bool)
     case deadline
     case unchanged
     case unavailable
 }
 
-fileprivate struct TranscriptRevision: Equatable, Sendable {
+struct TranscriptRevision: Equatable, Sendable {
     private let device: dev_t
     private let inode: ino_t
     private let size: off_t

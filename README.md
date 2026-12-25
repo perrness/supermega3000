@@ -1193,6 +1193,7 @@ PATH for the agent and terminal suites.
 | Agents launched from a shell | `make test TEST_OPTIONS="--filter ShellCommandTests"` | Reports from an earlier agent disappear after exit or relaunch. |
 | Project improvements | `make test TEST_OPTIONS="--filter ProjectImprovementTests"` | Planning prompts stay read-only and include the finding and its acceptance check. |
 | Verification | `make test TEST_OPTIONS="--filter Verification"` | Checks run in the selected order, cancellation stops child processes and retries get fresh run IDs. |
+| Managed agent runs | `make test TEST_OPTIONS="--filter 'Agent(Role\|RunCapture)Tests\|CodexRunnerTests\|OwnedProcessTests\|Phase(Contract\|ResultSchema)Tests'"` | A scripted CLI gets the exact prompt and settings. Cancellation removes its commands and leaves unrelated processes running. Every golden result of the bundled phase contract gets the expected answer. |
 | Release packaging | `make release VERSION=0.1.0` | The ZIP extracts to one signed app. Both the app and installer contain arm64 and x86_64 binaries. |
 | Workspace startup and session recovery | `make run` | Follow the [workspace smoke test](#workspace-smoke-test) to confirm the original shell survives a relaunch. |
 | Native UI or live integrations | `make run` | Exercise the changed interaction using the [manual checks](#manual-checks) below. |
@@ -1270,5 +1271,13 @@ local changes, observed results and any failed or blocked steps. A successful
   a harmless request, cancellation and an approval **decline**. Compare
   actual reports with the CLI while attached and detached. Real CLI setup
   was probed, but signed-in hook delivery and approvals weren't exercised.
+
+- With authorization to use your Codex account, run
+  `AGENT_RUN_SMOKE=1 make test TEST_OPTIONS="--filter CodexSmokeTests"`. It makes
+  three real requests in disposable checkouts, one of them with the bundled
+  phase contract. Confirm that all of them ran, and that the output says each
+  forbidden write was attempted. If a model declined to try, the test doesn't
+  show that the sandbox works. This run hasn't been performed, so live sign-in,
+  model access and acceptance of the contract's schema are unverified.
 
 [Product vision](docs/product-vision.md) · [Architecture and limitations](docs/architecture.md) · [Roadmap](docs/roadmap.md)

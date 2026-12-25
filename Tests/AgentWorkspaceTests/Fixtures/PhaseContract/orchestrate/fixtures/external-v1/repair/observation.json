@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "kind": "external_phase_observation",
+  "changedPaths": [
+    "app.py"
+  ],
+  "snapshots": [
+    {
+      "checkout": "display-name",
+      "revision": "4945286fcc057229e8c0e9d78ac9006edafa05fa",
+      "changeId": "3baf75ce884746c426cafdff7e0a3ed3a52b4d70fb6dbf94bc754be4273a868a",
+      "changeState": "changed",
+      "snapshotScope": {
+        "scheme": "git-inputs-v1",
+        "paths": [
+          "app.py",
+          "test_app.py"
+        ]
+      }
+    }
+  ]
+}

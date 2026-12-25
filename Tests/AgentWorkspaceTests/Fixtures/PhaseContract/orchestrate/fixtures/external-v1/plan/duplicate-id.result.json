@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "kind": "external_phase_result",
+  "identity": {
+    "taskId": "task-42",
+    "workflowRunId": "wf-7",
+    "stageId": "plan",
+    "attemptId": "attempt-1"
+  },
+  "phase": "plan",
+  "input": {
+    "checkout": "display-name",
+    "baseRevision": "4945286fcc057229e8c0e9d78ac9006edafa05fa",
+    "revision": "4945286fcc057229e8c0e9d78ac9006edafa05fa",
+    "changeId": "cced28c6dc3f99c2396a5eaad732bf6b28142335892b1cd0e6af6cdb53f5ccfa",
+    "changeState": "clean"
+  },
+  "status": "completed",
+  "report": "# Plan\n\n1. Raise the inclusive limit in `app.py` to 40.\n2. Keep the empty-name check and run both tests.\n",
+  "decisions": [
+    {
+      "id": "D-1",
+      "question": "Should surrounding spaces count toward the limit?",
+      "options": [
+        "Count them",
+        "Trim first"
+      ],
+      "recommendation": "Count them, as today"
+    }
+  ],
+  "blockers": [],
+  "definition": {
+    "acceptance": [
+      {
+        "id": "AC-1",
+        "criterion": "Accept a 40-character display name",
+        "expected": "valid_display_name returns True for 40 characters",
+        "resultIds": [
+          "test_app.DisplayNameTest.test_accepts_40"
+        ]
+      },
+      {
+        "id": "AC-2",
+        "criterion": "Keep rejecting an empty display name",
+        "expected": "valid_display_name returns False for an empty string",
+        "resultIds": [
+          "test_app.DisplayNameTest.test_rejects_empty"
+        ]
+      },
+      {
+        "id": "AC-2",
+        "criterion": "Keep rejecting an empty display name",
+        "expected": "valid_display_name returns False for an empty string",
+        "resultIds": [
+          "test_app.DisplayNameTest.test_rejects_empty"
+        ]
+      }
+    ],
+    "paths": [
+      "app.py",
+      "test_app.py"
+    ]
+  },
+  "change": null,
+  "review": null
+}

@@ -1,0 +1,75 @@
+{
+  "version": 1,
+  "kind": "external_phase_result",
+  "identity": {
+    "taskId": "task-42",
+    "workflowRunId": "wf-7",
+    "stageId": "repair-1",
+    "attemptId": "attempt-1"
+  },
+  "phase": "repair",
+  "input": {
+    "checkout": "display-name",
+    "baseRevision": "4945286fcc057229e8c0e9d78ac9006edafa05fa",
+    "revision": "4945286fcc057229e8c0e9d78ac9006edafa05fa",
+    "changeId": "6842ca7df10554ecae09529503fafc52abfb2b8dca1747a0811da4adc6290f52",
+    "changeState": "changed"
+  },
+  "status": "completed",
+  "report": "# Repair\n\nFixed F-1. Disputed F-2, which contradicts decision D-1.\n",
+  "decisions": [],
+  "blockers": [],
+  "definition": null,
+  "change": {
+    "changedPaths": [
+      "app.py"
+    ],
+    "deviations": [],
+    "commands": [
+      {
+        "argv": [
+          "python3",
+          "-B",
+          "-m",
+          "unittest",
+          "-v",
+          "test_app"
+        ],
+        "exitCode": 0,
+        "summary": "Two tests passed and the interactive form test was skipped."
+      }
+    ],
+    "evidence": [
+      {
+        "acceptanceId": "AC-1",
+        "run": "run.json",
+        "resultId": "test_app.DisplayNameTest.test_accepts_40"
+      },
+      {
+        "acceptanceId": "AC-2",
+        "run": "run.json",
+        "resultId": "test_app.DisplayNameTest.test_rejects_empty"
+      }
+    ],
+    "dispositions": [
+      {
+        "findingId": "F-1",
+        "disposition": "fixed_claimed",
+        "explanation": "valid_display_name now returns False for a name of three spaces.",
+        "anchors": [
+          {
+            "path": "app.py",
+            "line": 5
+          }
+        ]
+      },
+      {
+        "findingId": "F-2",
+        "disposition": "disputed",
+        "explanation": "Decision D-1 in the approved plan counts spaces, and the current check measures the raw value.",
+        "anchors": []
+      }
+    ]
+  },
+  "review": null
+}

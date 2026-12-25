@@ -1,0 +1,440 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:perrness:skills:external-phase-assignment:v1",
+  "title": "External phase assignment, version 1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "kind",
+    "identity",
+    "phase",
+    "role",
+    "mode",
+    "workspace",
+    "input",
+    "brief",
+    "acceptance",
+    "allowedPaths",
+    "evidenceDirectory",
+    "evidence",
+    "priorFindings",
+    "approvals"
+  ],
+  "properties": {
+    "version": {
+      "type": "integer",
+      "enum": [
+        1
+      ]
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "external_phase_assignment"
+      ]
+    },
+    "identity": {
+      "$ref": "#/$defs/identity"
+    },
+    "phase": {
+      "type": "string",
+      "enum": [
+        "investigation",
+        "design",
+        "plan",
+        "implementation",
+        "repair",
+        "review"
+      ]
+    },
+    "role": {
+      "type": "string",
+      "enum": [
+        "investigator",
+        "designer",
+        "planner",
+        "implementer",
+        "reviewer",
+        "high-risk-reviewer"
+      ]
+    },
+    "mode": {
+      "type": "string",
+      "enum": [
+        "supervised",
+        "balanced",
+        "autonomous"
+      ]
+    },
+    "workspace": {
+      "type": "string",
+      "minLength": 1
+    },
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "checkout",
+        "baseRevision",
+        "revision",
+        "changeId",
+        "changeState",
+        "snapshotScope"
+      ],
+      "properties": {
+        "checkout": {
+          "type": "string",
+          "minLength": 1
+        },
+        "baseRevision": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revision": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "changeId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "changeState": {
+          "type": "string",
+          "enum": [
+            "clean",
+            "changed",
+            "unknown"
+          ]
+        },
+        "snapshotScope": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "scheme",
+            "paths"
+          ],
+          "properties": {
+            "scheme": {
+              "type": "string",
+              "enum": [
+                "git-inputs-v1"
+              ]
+            },
+            "paths": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    "brief": {
+      "type": "string",
+      "minLength": 1
+    },
+    "acceptance": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/acceptance"
+      }
+    },
+    "allowedPaths": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "evidenceDirectory": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/evidence"
+      }
+    },
+    "priorFindings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "finding",
+          "disposition"
+        ],
+        "properties": {
+          "finding": {
+            "$ref": "#/$defs/finding"
+          },
+          "disposition": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/disposition"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "approvals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "phase",
+          "resultSha256",
+          "reference"
+        ],
+        "properties": {
+          "phase": {
+            "type": "string",
+            "enum": [
+              "investigation",
+              "design",
+              "plan",
+              "implementation",
+              "repair",
+              "review"
+            ]
+          },
+          "resultSha256": {
+            "type": "string",
+            "minLength": 1
+          },
+          "reference": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "taskId",
+        "workflowRunId",
+        "stageId",
+        "attemptId"
+      ],
+      "properties": {
+        "taskId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "workflowRunId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "stageId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "attemptId": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "anchor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "line"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        }
+      }
+    },
+    "acceptance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "criterion",
+        "expected",
+        "resultIds"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "criterion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "expected": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resultIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "acceptanceId",
+        "run",
+        "resultId"
+      ],
+      "properties": {
+        "acceptanceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "run": {
+          "type": "string",
+          "minLength": 1
+        },
+        "resultId": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "status",
+        "statusReason",
+        "severity",
+        "confidence",
+        "title",
+        "anchors",
+        "failure",
+        "remediation"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "open",
+            "resolved",
+            "withdrawn"
+          ]
+        },
+        "statusReason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "critical",
+            "high",
+            "medium",
+            "low"
+          ]
+        },
+        "confidence": {
+          "type": "string",
+          "enum": [
+            "high",
+            "medium",
+            "low"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "anchors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/anchor"
+          },
+          "minItems": 1
+        },
+        "failure": {
+          "type": "string",
+          "minLength": 1
+        },
+        "remediation": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "disposition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "findingId",
+        "disposition",
+        "explanation",
+        "anchors"
+      ],
+      "properties": {
+        "findingId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "disposition": {
+          "type": "string",
+          "enum": [
+            "fixed_claimed",
+            "disputed",
+            "blocked"
+          ]
+        },
+        "explanation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "anchors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/anchor"
+          }
+        }
+      }
+    }
+  }
+}

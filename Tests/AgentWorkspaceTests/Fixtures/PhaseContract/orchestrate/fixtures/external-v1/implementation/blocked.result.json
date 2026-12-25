@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "kind": "external_phase_result",
+  "identity": {
+    "taskId": "task-42",
+    "workflowRunId": "wf-7",
+    "stageId": "implement",
+    "attemptId": "attempt-1"
+  },
+  "phase": "implementation",
+  "input": {
+    "checkout": "display-name",
+    "baseRevision": "4945286fcc057229e8c0e9d78ac9006edafa05fa",
+    "revision": "4945286fcc057229e8c0e9d78ac9006edafa05fa",
+    "changeId": "cced28c6dc3f99c2396a5eaad732bf6b28142335892b1cd0e6af6cdb53f5ccfa",
+    "changeState": "clean"
+  },
+  "status": "blocked",
+  "report": "# Implementation\n\nRaised the limit in `app.py`. The tests could not run.\n",
+  "decisions": [],
+  "blockers": [
+    {
+      "cause": "The test runner is not installed in this workspace.",
+      "needed": "A Python environment that can run test_app."
+    }
+  ],
+  "definition": null,
+  "change": {
+    "changedPaths": [
+      "app.py"
+    ],
+    "deviations": [],
+    "commands": [
+      {
+        "argv": [
+          "python3",
+          "-B",
+          "-m",
+          "unittest",
+          "-v",
+          "test_app"
+        ],
+        "exitCode": null,
+        "summary": "The interpreter could not be launched."
+      }
+    ],
+    "evidence": [],
+    "dispositions": []
+  },
+  "review": null
+}
